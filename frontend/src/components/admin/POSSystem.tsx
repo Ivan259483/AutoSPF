@@ -429,6 +429,7 @@ export function POSSystem({ bookings, services, users, payments, settings, onTra
                 const saved = await BillingService.putBilling(id, {
                     lineItems: cart.map(item => ({ name: item.name, quantity: item.quantity, unitPrice: item.price, isAddon: item.isAddon })),
                     discount: { discountType, value: Number(discountValue) || 0, reason: discountReason },
+                    expectedVersion: billing.version,
                 });
                 if (!saved.success || !saved.data) throw new Error(saved.message || 'Could not save billing');
                 const settled = await OrderService.operateFinalPayment(id, {

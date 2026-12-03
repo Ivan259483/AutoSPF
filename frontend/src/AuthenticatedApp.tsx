@@ -143,6 +143,23 @@ function ScrollToTop() {
     return null;
 }
 
+// Keep optional remote fonts out of lazy CSS chunks. A failed CSS @import can
+// make the browser reject Vite's preload and prevent the workspace from mounting.
+const workspaceFontStyle = 'https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:ital,opsz,wght@0,9..40,300..700;1,9..40,400&family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600;700&family=Manrope:wght@400;600;700;800&family=Plus+Jakarta+Sans:wght@300..800&display=swap';
+
+function WorkspaceFonts() {
+    useEffect(() => {
+        if (document.getElementById('workspace-fonts')) return;
+        const link = document.createElement('link');
+        link.id = 'workspace-fonts';
+        link.rel = 'stylesheet';
+        link.href = workspaceFontStyle;
+        document.head.append(link);
+    }, []);
+
+    return null;
+}
+
 /**
  * Iconify is needed only by the customer and sales workspaces. Loading it after
  * those routes mount keeps it out of the public and authentication critical
@@ -383,6 +400,7 @@ const AuthenticatedApp = () => (
             <AuthProvider>
                 <TooltipProvider>
                     <_AuthenticatedToaster />
+                    <WorkspaceFonts />
                     <IconifyLoader />
                     <SystemStatusGate />
                     <AppRoutes />

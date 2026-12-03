@@ -97,6 +97,7 @@ for (const scenario of ['cash', 'gcash', 'cash-added-tax', 'conflict', 'restrict
       await page.getByRole('button', { name: 'POS', exact: true }).click({ timeout: 20_000 });
       await page.getByRole('button', { name: /Pickup queue/ }).click();
       await page.getByRole('button', { name: /Pickup Fixture.*Saved balance/ }).click();
+      await page.getByRole('heading', { name: 'Billing workspace' }).waitFor();
       const summary = page.getByRole('region', { name: 'Payment Summary' });
       await summary.getByText('Original total', { exact: true }).waitFor();
       await summary.getByText('VAT / Tax', { exact: true }).waitFor();

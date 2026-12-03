@@ -1,7 +1,6 @@
-// Enable in a separate release only after this compatibility revision is live.
-// Rolling back to this revision keeps issued records readable and blocks pending
-// tax-inclusive edits and payments until the enabled revision is restored.
-export const inclusiveVatEnabled = false;
+// Ship the compatibility revision before this revision becomes live. It is the
+// rollback target after tax-inclusive bills have been written.
+export const inclusiveVatEnabled = true;
 
 export const inclusiveVatUnavailable = {
   success: false,
