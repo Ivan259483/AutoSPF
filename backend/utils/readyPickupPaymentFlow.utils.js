@@ -129,6 +129,7 @@ export async function computeOrderFinancialState(orderOrId, timing = null) {
     computed = computeBillingTotals({
       lineItems: billing.lineItems,
       discount: billing.discount || { discountType: 'fixed', value: 0 },
+      taxTreatment: billing.taxTreatment,
       taxVatAmount: billing.taxVatAmount,
       additionalFees: billing.additionalFees,
       downpayment: downpaymentApplied,
@@ -136,8 +137,9 @@ export async function computeOrderFinancialState(orderOrId, timing = null) {
     totalAmount = normalizeMoney(computed.grandTotal);
   }
 
-  if (totalAmount <= 0) totalAmount = financialTotalFromInvoice(invoiceRecord);
-  if (totalAmount <= 0) totalAmount = financialTotalFromOrder(order);
+  if (!computed) {
+    totalAmount = financialTotalFromInvoice(invoiceRecord) || financialTotalFromOrder(order);
+  }
 
   const ledger = summarizeLedgerRows(payments, totalAmount);
   const reservationLedgerTotal = normalizeMoney(payments

@@ -191,7 +191,7 @@ test("customer receipt data maps into the shared official receipt contract", () 
   assert.equal(official.total, 8499);
   assert.equal(official.balanceDue, 0);
   assert.deepEqual(official.lineItems, [
-    { name: "SPF 80 — Essential", qty: 1, unitPrice: 8999 },
+    { name: "SPF 80 — Essential", qty: 1, unitPrice: 8999, amount: 8999 },
   ]);
   const summary = receiptPresentation(official);
   assert.equal(summary.title, "Official Service Receipt");

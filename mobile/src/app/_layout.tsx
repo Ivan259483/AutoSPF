@@ -19,11 +19,12 @@ import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
 import { useFonts } from 'expo-font';
 import React, { useEffect } from 'react';
-import { AppState } from 'react-native';
+import { AppState, StyleSheet, Text, View } from 'react-native';
 import { AuthFontAssets } from '@/constants/authTheme';
 import { ThemeProvider, useTheme } from '@/hooks/useThemeContext';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import GlobalErrorBoundary from '@/components/GlobalErrorBoundary';
+import PremiumButton from '@/components/ui/PremiumButton';
 import PremiumToast from '@/components/ui/PremiumToast';
 import AppLockGuard from '@/components/AppLockGuard';
 import { resolveRouteForRole } from '@/utils/routeResolver';
@@ -51,7 +52,8 @@ void SplashScreen.preventAutoHideAsync().catch(() => {});
 // ── Inner Layout (consumes AuthContext) ────────────────────────────────
 function InnerLayout() {
   const { isDark, colors } = useTheme();
-  const { session, token, profile, initialized, pendingLoginOtp, loginOtpVerified } = useAuth();
+  const { session, token, profile, initialized, pendingLoginOtp, loginOtpVerified,
+    sessionRestoreUnavailable, retrySessionRestore } = useAuth();
   const segments = useSegments();
   const router = useRouter();
   const [authFontsLoaded, authFontsError] = useFonts(AuthFontAssets);
@@ -94,13 +96,27 @@ function InnerLayout() {
     return <FullScreenLoader label="Restoring your session" detail="Securing your AutoSPF+ experience" />;
   }
 
+  if (sessionRestoreUnavailable) {
+    return (
+      <View style={[authRecoveryStyles.screen, { backgroundColor: colors.background }]}>
+        <Text accessibilityRole="header" style={[authRecoveryStyles.title, { color: colors.text }]}>
+          Unable to verify your session
+        </Text>
+        <Text style={[authRecoveryStyles.detail, { color: colors.textSecondary }]}>
+          Check your connection and try again.
+        </Text>
+        <PremiumButton title="Try again" onPress={retrySessionRestore} />
+      </View>
+    );
+  }
+
   // ── Unauthenticated route gate ──────────────────────────────────────────
   // A password-validated OTP challenge may render only the verification
   // screen. It is not a session and cannot render any protected route.
   if (!isAuthed) {
-    const challengeUsable = Boolean(
-      pendingLoginOtp && pendingLoginOtp.challengeExpiresAt > Date.now()
-    );
+    // Recheck at the route decision, since an OTP may expire while the app is suspended.
+    // eslint-disable-next-line react-hooks/purity
+    const challengeUsable = Boolean(pendingLoginOtp && pendingLoginOtp.challengeExpiresAt > Date.now());
     const redirectTarget = challengeUsable
       ? (inLoginOtpScreen ? null : '/(auth)/verify')
       : (inAuthGroup ? null : '/(auth)/login');
@@ -219,6 +235,12 @@ function InnerLayout() {
   );
 }
 
+const authRecoveryStyles = StyleSheet.create({
+  screen: { flex: 1, justifyContent: 'center', paddingHorizontal: 24, gap: 16 },
+  title: { fontSize: 22, fontWeight: '700' },
+  detail: { fontSize: 16 },
+});
+
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
@@ -234,16 +256,20 @@ const queryClient = new QueryClient({
 });
 
 // React Query Network online/offline state management
-NetInfo.addEventListener((state: any) => {
-  onlineManager.setOnline(!!state.isConnected);
-  if (state.isConnected) {
-    // Attempt to drain queue immediately when network connects!
-    processQueue(apiClient);
-  }
-});
+onlineManager.setEventListener(setOnline => NetInfo.addEventListener(state => {
+  setOnline(Boolean(state.isConnected));
+}));
 
 function GlobalWatchers({ children }: { children: React.ReactNode }) {
-  const { token } = useAuth();
+  const { token, profile, session, loginOtpVerified } = useAuth();
+  const canReplayQueue = Boolean(token && isCustomerRole(profile?.role) && (session || loginOtpVerified));
+  useEffect(() => {
+    if (!canReplayQueue) return;
+    return NetInfo.addEventListener(state => {
+      if (state.isConnected) void processQueue(apiClient);
+    });
+  }, [canReplayQueue]);
+
   // Initiates socket connection natively based on user role
   useRealtimeSync();
   // Initializes Expo push registration only after a JWT session exists.

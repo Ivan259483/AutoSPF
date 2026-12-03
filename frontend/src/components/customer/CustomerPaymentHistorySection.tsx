@@ -236,6 +236,9 @@ export function CustomerPaymentHistorySection() {
       >
         {paymentMoney(paymentAmount(transaction))}
       </strong>
+      {transaction.taxSummary && (
+        <small className="whitespace-normal break-words">{transaction.taxSummary.label} · {paymentMoney(transaction.taxSummary.value)}</small>
+      )}
       {!transaction.effectiveAt && <small>Submitted amount</small>}
     </>
   );

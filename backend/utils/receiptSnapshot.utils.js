@@ -15,6 +15,7 @@ const firstText = (...values) => {
 
 export function hydrateReceiptSnapshot(snapshotValue, orderValue) {
   const snapshot = asRecord(snapshotValue);
+  if (snapshot.settlement) return snapshot;
   const order = asRecord(orderValue);
   const snapshotVehicle = asRecord(snapshot.vehicle);
   const linkedVehicle = asRecord(order.vehicle);

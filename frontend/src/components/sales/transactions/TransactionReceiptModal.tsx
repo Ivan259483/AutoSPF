@@ -1,3 +1,4 @@
+import { PaymentDocumentDialog, useIssuedPaymentDocument } from '@/components/sales/billing/PaymentDocument';
 import React, { useEffect, useId, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Printer, Download, CheckCircle2, Clock, XCircle, Car, Phone, Image as ImageIcon } from 'lucide-react';
@@ -49,6 +50,7 @@ const STATUS_CONFIG = {
 
 export default function TransactionReceiptModal({ txn, onClose }: Props) {
   const [showConfirm, setShowConfirm] = useState(false);
+  const { document: issued, loading } = useIssuedPaymentDocument(txn.status === 'completed' ? txn.paymentId : undefined, txn.receiptSnapshot);
   const titleId = useId();
   const statusCfg = STATUS_CONFIG[txn.status as keyof typeof STATUS_CONFIG] || STATUS_CONFIG['pending'];
   const StatusIcon = statusCfg.icon;
@@ -70,6 +72,7 @@ export default function TransactionReceiptModal({ txn, onClose }: Props) {
   const handleDownloadPdf = () => downloadDetailedReceiptPdf(receipt);
 
   useEffect(() => {
+    if (issued) return;
     const appRoot = document.getElementById('root');
     const previousBodyOverflow = document.body.style.overflow;
     const previousRootInert = appRoot?.inert ?? false;
@@ -89,7 +92,9 @@ export default function TransactionReceiptModal({ txn, onClose }: Props) {
       if (appRoot) appRoot.inert = previousRootInert;
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [onClose, showConfirm]);
+  }, [onClose, showConfirm, issued]);
+
+  if (issued) return <PaymentDocumentDialog snapshot={issued} onClose={onClose} />;
 
   return createPortal(
     <div
@@ -309,15 +314,17 @@ export default function TransactionReceiptModal({ txn, onClose }: Props) {
             </button>
           ) : (
             <button
+              disabled={Boolean(txn.paymentId && txn.status === 'completed')}
               onClick={handlePrint}
               className="flex-1 flex items-center justify-center gap-2 btn-primary"
             >
               <Printer size={14} />
-              Print Receipt
+              {loading ? 'Loading receipt…' : txn.paymentId && txn.status === 'completed' ? 'Issued receipt unavailable' : 'Print Receipt'}
             </button>
           )}
 
           <button
+            disabled={Boolean(txn.paymentId && txn.status === 'completed')}
             onClick={handleDownloadPdf}
             className="flex items-center justify-center gap-2 btn-secondary px-4 hidden sm:flex"
           >

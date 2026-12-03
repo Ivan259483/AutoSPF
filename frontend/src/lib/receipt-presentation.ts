@@ -2,8 +2,34 @@ import type { DetailedReceipt } from "./receipt-document";
 
 export type ReceiptSummaryRow = [label: string, amount: number, negative?: boolean];
 
+export function receiptDocumentReferences(receipt: DetailedReceipt) {
+  if (receipt.invoice) {
+    const number = receipt.invoiceNumber || receipt.receiptNumber;
+    return {
+      number, label: 'Invoice Number', relatedLabel: 'Payment Receipt',
+      relatedNumber: number === receipt.receiptNumber ? undefined : receipt.receiptNumber,
+    };
+  }
+  return {
+    number: receipt.receiptNumber,
+    label: receipt.invoiceNumber === receipt.receiptNumber ? 'Shared Invoice Reference' : 'Receipt Number',
+    relatedLabel: 'Service Invoice',
+    relatedNumber: receipt.invoiceNumber !== receipt.receiptNumber ? receipt.invoiceNumber : undefined,
+  };
+}
+
 // Shared wording and amounts for the HTML preview, print and PDF renderers.
 export function receiptPresentation(receipt: DetailedReceipt) {
+  if (receipt.summaryRows) {
+    const reservation = receipt.receiptKind === 'reservation_payment';
+    return {
+      title: receipt.invoice ? 'Service Invoice' : reservation ? 'Reservation Payment Receipt' : !receipt.summaryRows.some(row => row.label === 'Remaining balance') ? 'Payment Receipt' : (receipt.balanceDue || 0) > 0 ? 'Partial Payment Receipt' : 'Final Payment Receipt',
+      eyebrow: receipt.invoice ? 'Service billing' : 'Payment Acknowledgement',
+      rows: receipt.summaryRows.map(({ label, value, negative }): ReceiptSummaryRow => [label, value, negative]),
+      collectedLabel: reservation ? 'Total amount received' : 'Cumulative payments received',
+      collectedAmount: receipt.totalReceived ?? receipt.total,
+    };
+  }
   if (receipt.receiptKind === "reservation_payment") {
     return {
       title: "Reservation Payment Receipt",

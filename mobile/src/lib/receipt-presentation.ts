@@ -38,6 +38,15 @@ export const receiptPaymentStatusLabel = (status?: string) =>
  * billing summary wording/amounts stay identical across web and mobile receipts.
  */
 export function receiptPresentation(receipt: PaymentReceipt) {
+  if (receipt.summaryRows) {
+    const reservation = receipt.receiptKind === 'reservation_payment';
+    return {
+      title: reservation ? 'Reservation Payment Receipt' : !receipt.summaryRows.some(row => row.label === 'Remaining balance') ? 'Payment Receipt' : (receipt.balanceDue || 0) > 0 ? 'Partial Payment Receipt' : 'Final Payment Receipt',
+      eyebrow: 'Payment Acknowledgement', rows: receipt.summaryRows as ReceiptSummaryRow[],
+      collectedLabel: reservation ? 'Total amount received' : 'Cumulative payments received',
+      collectedAmount: receipt.totalReceived ?? receipt.totalPaid,
+    };
+  }
   if (receipt.receiptKind === 'reservation_payment') {
     return {
       title: 'Reservation Payment Receipt',

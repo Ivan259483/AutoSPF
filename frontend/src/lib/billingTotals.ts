@@ -60,6 +60,7 @@ export function computeDiscountAmount(subtotal: number, discount?: BillingDiscou
 export function computeBillingTotals(params: {
   lineItems?: BillingLineItem[];
   discount?: BillingDiscount | null;
+  taxTreatment?: 'exclusive' | 'inclusive';
   taxVatAmount?: number;
   additionalFees?: number;
   downpayment?: number;
@@ -67,6 +68,7 @@ export function computeBillingTotals(params: {
   const {
     lineItems = [],
     discount = { discountType: 'fixed', value: 0 },
+    taxTreatment = 'exclusive',
     taxVatAmount = 0,
     additionalFees = 0,
     downpayment = 0,
@@ -77,7 +79,7 @@ export function computeBillingTotals(params: {
   const taxableBase = Math.max(0, normalizeMoney(subtotal - discountTotal));
   const tax = normalizeMoney(taxVatAmount);
   const fees = normalizeMoney(additionalFees);
-  const grandTotal = Math.max(0, normalizeMoney(taxableBase + tax + fees));
+  const grandTotal = Math.max(0, normalizeMoney(taxableBase + (taxTreatment === 'inclusive' ? 0 : tax) + fees));
   const dp = normalizeMoney(downpayment);
   const balanceDue = Math.max(0, normalizeMoney(grandTotal - Math.min(dp, grandTotal)));
 

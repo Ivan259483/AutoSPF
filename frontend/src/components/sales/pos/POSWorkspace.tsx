@@ -1,10 +1,12 @@
+import { PaymentDocumentDialog } from '@/components/sales/billing/PaymentDocument';
+import type { CustomerPaymentReceipt } from '@/lib/customer-payment-history';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { CheckCircle2, Loader2, RefreshCw } from 'lucide-react';
 import CustomerVehiclePanel, { type CustomerVehiclePanelHandle } from './CustomerVehiclePanel';
 import ServiceCartPanel from './ServiceCartPanel';
 import PaymentSummaryPanel from './PaymentSummaryPanel';
 import ReceiptModal from './ReceiptModal';
-import BillingWorkspace, { type BillingChargesPayload } from '@/components/sales/billing/BillingWorkspace';
+import BillingWorkspace, { type BillingCharges } from '@/components/sales/billing/BillingWorkspace';
 import type { BillingDiscount, BillingDoc } from '@/lib/billing-service';
 import InvoiceA4, { type InvoiceA4Snapshot } from '@/components/sales/billing/InvoiceA4';
 import { Customer, Vehicle, CartItem, formatPeso, formatVehicleTypeLabel } from '@/lib/salesData';
@@ -16,12 +18,13 @@ import {
   extractInvoiceSnapshot,
   fetchInvoiceSnapshot,
 } from '@/lib/billing-service';
-import { computeBillingTotals, type BillingComputed, type BillingLineItem } from '@/lib/billingTotals';
+import { computeBillingTotals, type BillingLineItem } from '@/lib/billingTotals';
 import { toast } from 'sonner';
 import { getSharedSocket } from '@/hooks/useRealtimeSync';
 import { sanitizeVehiclePlate } from '@/lib/vehicle-display';
 import { resolveReceiptPhone } from '@/lib/receipt-phone';
 import { normalizePlateNumber } from '@/lib/plate';
+import { isPosManagerRole, normalizeToCanonical } from '@/lib/roles';
 import { useAuth } from '@/contexts/AuthContext';
 import { VehicleService, mapApiVehicleToPosVehicle } from '@/lib/vehicle-service';
 import { BACKEND_API_URL } from '@/lib/api';
@@ -33,10 +36,6 @@ import {
   posQueueDebug,
 } from '@/lib/pos-pickup-queue';
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
-import {
-  computePosPaymentDisplayTotals,
-  posPaymentTotalsReconcile,
-} from '@/lib/pos-payment-summary';
 
 function resolveVehicleType(pricingCategory?: string | null): VehicleType | null {
   const pricingCategoryMap: Record<string, VehicleType> = {
@@ -51,19 +50,10 @@ function resolveVehicleType(pricingCategory?: string | null): VehicleType | null
   return pricingCategoryMap[String(pricingCategory || '').trim().toUpperCase()] ?? null;
 }
 
-/** When billing + order have no stored reservation, assume ₱500 for booking-linked POS checkout. */
-const BOOKING_RESERVATION_DP_FALLBACK = 500;
-
-type PosBillingCharges = {
-  discount: BillingDiscount;
-  taxVatAmount: number;
-  additionalFees: number;
-  downpayment: number;
-};
-
 type PosCartItem = CartItem & {
   source?: 'manual' | 'pickup_queue';
   orderLinked?: boolean;
+  isAddon?: boolean;
   queuedOrderId?: string;
   billingServiceId?: string | null;
   queueLabel?: string;
@@ -97,8 +87,8 @@ type HydratedQueuedOrderState = {
   customer: Customer;
   vehicle: Vehicle;
   cartItems: PosCartItem[];
-  billingCharges: PosBillingCharges;
-  billingComputed: BillingComputed | null;
+  billingCharges: BillingCharges;
+  billing: BillingDoc;
   queuedContext: QueuedOrderContext;
 };
 
@@ -134,8 +124,9 @@ function logPosQueueLoad(entry: PosQueueLoadLog): void {
   );
 }
 
-const emptyBillingCharges = (): PosBillingCharges => ({
+const emptyBillingCharges = (): BillingCharges => ({
   discount: { discountType: 'fixed', value: 0 },
+  taxTreatment: 'exclusive',
   taxVatAmount: 0,
   additionalFees: 0,
   downpayment: 0,
@@ -144,13 +135,13 @@ const emptyBillingCharges = (): PosBillingCharges => ({
 function chargesFromBillingDoc(
   bd: {
     discount?: BillingDiscount;
+    taxTreatment?: 'exclusive' | 'inclusive';
     taxVatAmount?: number;
     additionalFees?: number;
     downpayment?: number;
   } | null,
-  orderDownPayment: unknown,
-  isBookingOrder: boolean
-): PosBillingCharges {
+
+): BillingCharges {
   const d = bd?.discount;
   return {
     discount: {
@@ -158,13 +149,14 @@ function chargesFromBillingDoc(
       value: Math.max(0, Number(d?.value) || 0),
       reason: d?.reason,
     },
+    taxTreatment: bd?.taxTreatment || 'exclusive',
     taxVatAmount: Math.max(0, Number(bd?.taxVatAmount) || 0),
     additionalFees: Math.max(0, Number(bd?.additionalFees) || 0),
-    downpayment: resolvePosDownpayment(bd?.downpayment, orderDownPayment, isBookingOrder),
+    downpayment: money(bd?.downpayment),
   };
 }
 
-function chargesToPutBody(charges: PosBillingCharges) {
+function chargesToPutBody(charges: BillingCharges) {
   const val = Math.max(0, Number(charges.discount.value) || 0);
   return {
     discount: {
@@ -172,6 +164,7 @@ function chargesToPutBody(charges: PosBillingCharges) {
       value: val,
       reason: charges.discount.reason,
     },
+    taxTreatment: charges.taxTreatment,
     taxVatAmount: charges.taxVatAmount,
     additionalFees: charges.additionalFees,
     downpayment: charges.downpayment,
@@ -196,19 +189,7 @@ function discountAmountFromSavedReceipt(receipt: any, fallback: number): number 
   if (savedDiscount && typeof savedDiscount === 'object') {
     return Math.max(0, Number(savedDiscount.amount) || 0);
   }
-  return Math.max(0, Number(fallback) || 0);
-}
-
-function resolvePosDownpayment(
-  billingDownpayment: unknown,
-  orderDownPaymentAmount: unknown,
-  isBookingOrder: boolean
-): number {
-  const fromBilling = Math.max(0, Number(billingDownpayment) || 0);
-  if (fromBilling > 0) return fromBilling;
-  const fromOrder = Math.max(0, Number(orderDownPaymentAmount) || 0);
-  if (fromOrder > 0) return fromOrder;
-  return isBookingOrder ? BOOKING_RESERVATION_DP_FALLBACK : 0;
+  return Math.max(0, Number(receipt?.discountAmount ?? fallback) || 0);
 }
 
 function money(value: unknown): number {
@@ -318,27 +299,28 @@ function cartItemsFromBillingOrOrder(orderId: string, order: any, billing: Billi
         id: serviceId || `billing-line-${orderId}-${i}`,
         name: li.name || 'Service',
         category: (svc as { category?: string } | undefined)?.category || 'Service',
+        isAddon: li.isAddon,
         price: money(li.unitPrice),
         duration: (svc as { duration?: string } | undefined)?.duration || '',
-        description: 'Included in original booking',
+        description: li.isAddon ? 'Additional service' : 'Included in original booking',
         quantity: Math.max(1, Math.floor(Number(li.quantity)) || 1),
         source: 'pickup_queue',
         orderLinked: true,
         queuedOrderId: orderId,
         billingServiceId: serviceId,
-        queueLabel: 'Included in original booking',
+        queueLabel: li.isAddon ? 'Additional service' : 'Included in original booking',
       };
     });
   }
 
   const rawItems = Array.isArray(order?.items) ? order.items : [];
-  if (rawItems.length > 0) {
+  if (rawItems.some((item: any) => money(item.price) > 0)) {
     return rawItems.map((it: any, i: number) => {
       const product = it.product;
       const serviceId = typeof product === 'object' && product?._id ? String(product._id) : null;
       return {
         id: serviceId || `order-line-${orderId}-${i}`,
-        name: String((typeof product === 'object' && product?.name) || it.name || order?.serviceType || 'Service'),
+        name: String(it.name || (typeof product === 'object' && product?.name) || order?.serviceType || 'Service'),
         category: String((typeof product === 'object' && product?.category) || 'Service'),
         price: money(it.price),
         duration: '',
@@ -353,7 +335,7 @@ function cartItemsFromBillingOrOrder(orderId: string, order: any, billing: Billi
     });
   }
 
-  const total = money(order?.totalPrice ?? order?.totalAmount);
+  const total = money(order?.pricingSnapshot?.quotedPrice || order?.subtotal || order?.serviceTotal || order?.totalPrice || order?.totalAmount);
   if (total <= 0) return [];
   return [
     {
@@ -373,9 +355,19 @@ function cartItemsFromBillingOrOrder(orderId: string, order: any, billing: Billi
   ];
 }
 
+function ConfirmationAmount({ label, value, total = false }: { label: string; value: string; total?: boolean }) {
+  return (
+    <div className={`flex items-start justify-between gap-4 ${total ? 'border-t border-slate-200 pt-2.5' : ''}`}>
+      <dt className={total ? 'font-semibold text-slate-700' : 'text-slate-600'}>{label}</dt>
+      <dd className={`max-w-[65%] break-words text-right font-semibold tabular-nums ${total ? 'text-base text-blue-700' : 'text-slate-900'}`}>{value}</dd>
+    </div>
+  );
+}
+
 // ── Balance / Pickup Queue indicator ─────────────────────────────────────────
 function CheckInQueuePanel({
   bookings,
+  selectedOrderId,
   loading,
   hasLoaded,
   error,
@@ -383,6 +375,7 @@ function CheckInQueuePanel({
   onRefresh,
 }: {
   bookings: any[];
+  selectedOrderId: string;
   loading: boolean;
   hasLoaded: boolean;
   error: string | null;
@@ -390,7 +383,7 @@ function CheckInQueuePanel({
   onRefresh: () => void;
 }) {
   const queueCount = bookings.length;
-  const first = bookings[0] || null;
+  const visibleBooking = bookings.find(row => idString(normalizeQueuedPickupOrder(row).orderId) === selectedOrderId) || bookings[0];
 
   return (
     <div className={`shrink-0 rounded-xl border border-slate-200 bg-white px-3 shadow-[0_1px_6px_rgba(15,23,42,0.05)] ${queueCount > 0 ? 'py-2.5' : 'w-fit max-w-full py-1.5'}`}>
@@ -408,9 +401,9 @@ function CheckInQueuePanel({
           }`}>
             {hasLoaded ? `${queueCount} due` : error ? 'Unavailable' : 'Syncing...'}
           </span>
-          {first && (
+          {visibleBooking && (
             <span className="ml-1 min-w-0 truncate rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800">
-              {(first.customerName || 'Customer').split(' ')[0]} · Sales/POS · {formatPeso(money(first.remainingBalance))}
+              {(visibleBooking.customerName || 'Customer').split(' ')[0]} · Saved balance {formatPeso(money(visibleBooking.remainingBalance))}
             </span>
           )}
         </button>
@@ -468,8 +461,11 @@ export default function POSWorkspace({
   const paymentLockRef = useRef(false);
 
   const [cartItems, setCartItems] = useState<PosCartItem[]>([]);
-  const [billingCharges, setBillingCharges] = useState<PosBillingCharges>(emptyBillingCharges);
-  const [billingComputedLive, setBillingComputedLive] = useState<BillingComputed | null>(null);
+  const [billingCharges, setBillingCharges] = useState<BillingCharges>(emptyBillingCharges);
+  const [loadedBilling, setLoadedBilling] = useState<BillingDoc | null>(null);
+  const [savingCharges, setSavingCharges] = useState(false);
+  const [billingConflict, setBillingConflict] = useState(false);
+  const billingSaveLock = useRef(false);
   const [paymentMethod, setPaymentMethod] = useState<string>('cash');
   const [transactionNotes, setTransactionNotes] = useState('');
   const [showReceipt, setShowReceipt] = useState(false);
@@ -485,6 +481,7 @@ export default function POSWorkspace({
   const [completedTxnId, setCompletedTxnId] = useState<string>('');
   /** Snapshot for receipt after payment (cart is cleared in same flow). */
   const [receiptData, setReceiptData] = useState<{
+    snapshot?: CustomerPaymentReceipt;
     txnId: string;
     cartItems: CartItem[];
     subtotal: number;
@@ -515,28 +512,16 @@ export default function POSWorkspace({
   const unpaidOrdersLoading = queue.isRefreshing || (!queue.hasLoaded && !queue.error);
   const refreshQueue = queue.refresh;
   const [selectedOrderStale, setSelectedOrderStale] = useState(false);
-  const [billingSyncNonce, setBillingSyncNonce] = useState(0);
   const [lastInvoiceSnap, setLastInvoiceSnap] = useState<InvoiceA4Snapshot | null>(null);
   const [lastInvoiceNumber, setLastInvoiceNumber] = useState<string | null>(null);
   const [queuedOrderContext, setQueuedOrderContext] = useState<QueuedOrderContext | null>(null);
   const [pendingQueuedOrder, setPendingQueuedOrder] = useState<any | null>(null);
   const [hydratingOrderId, setHydratingOrderId] = useState<string | null>(null);
   const [queuedOrderLoadFailure, setQueuedOrderLoadFailure] = useState<QueuedOrderLoadFailure | null>(null);
-  const skipNextHydratedBillingPersistRef = useRef(false);
-
-  const handleBillingChargesChange = useCallback((payload: BillingChargesPayload) => {
-    setBillingCharges({
-      discount: payload.discount,
-      taxVatAmount: payload.taxVatAmount,
-      additionalFees: payload.additionalFees,
-      downpayment: payload.downpayment,
-    });
-    if (payload.computed) setBillingComputedLive(payload.computed);
-  }, []);
-
   const resetPosTransaction = useCallback(() => {
     setBillingCharges(emptyBillingCharges());
-    setBillingComputedLive(null);
+    setLoadedBilling(null);
+    setBillingConflict(false);
     setLastInvoiceSnap(null);
     setLastInvoiceNumber(null);
   }, []);
@@ -556,7 +541,8 @@ export default function POSWorkspace({
     setPendingQueuedOrder(null);
     setSelectedOrderStale(false);
     setPaymentStatusUnknown(false);
-    setBillingComputedLive(null);
+    setLoadedBilling(null);
+    setBillingConflict(false);
     setBillingCharges(emptyBillingCharges());
     setLastInvoiceSnap(null);
     setLastInvoiceNumber(null);
@@ -635,11 +621,12 @@ export default function POSWorkspace({
         serviceId: isTintBundle ? null : serviceId,
         name: c.name,
         billingGroup: (svc as { billingGroup?: string } | undefined)?.billingGroup || 'uncategorized',
+        isAddon: c.category === 'Add-on' || Boolean(linkedOrderId && !c.orderLinked) || Boolean(c.isAddon),
         unitPrice: c.price,
         quantity: c.quantity,
       };
     });
-  }, [cartItems, services]);
+  }, [cartItems, services, linkedOrderId]);
 
   const buildHydratedQueuedOrderState = useCallback(
     async (seedRow: any): Promise<HydratedQueuedOrderState> => {
@@ -780,8 +767,8 @@ export default function POSWorkspace({
         customer,
         vehicle: selectedQueuedVehicle,
         cartItems: cart,
-        billingCharges: chargesFromBillingDoc(billing, order?.downPaymentAmount, true),
-        billingComputed: billing.computed ?? null,
+        billingCharges: chargesFromBillingDoc(billing),
+        billing,
         queuedContext: {
           orderId,
           label: ref,
@@ -794,26 +781,6 @@ export default function POSWorkspace({
     },
     [services]
   );
-
-  useEffect(() => {
-    if (!effectiveOrderId || hydratingOrderId || cartItems.length === 0) return undefined;
-    if (skipNextHydratedBillingPersistRef.current) {
-      skipNextHydratedBillingPersistRef.current = false;
-      return undefined;
-    }
-    const t = window.setTimeout(() => {
-      void (async () => {
-        const put = await BillingService.putBilling(effectiveOrderId, {
-          lineItems: buildLineItemsFromCart(),
-        });
-        if (put.success && 'data' in put && put.data?.computed) {
-          setBillingComputedLive(put.data.computed);
-          setBillingCharges(chargesFromBillingDoc(put.data, undefined, true));
-        }
-      })();
-    }, 450);
-    return () => window.clearTimeout(t);
-  }, [effectiveOrderId, hydratingOrderId, cartItems, buildLineItemsFromCart]);
 
   const persistInvoiceAfterCheckout = useCallback(
     async (invoiceNumber: string, snapshotFromCheckout?: InvoiceA4Snapshot) => {
@@ -831,22 +798,6 @@ export default function POSWorkspace({
       }
     },
     []
-  );
-
-  const onBillingCheckoutSuccess = useCallback(
-    async ({ invoiceNumber, snapshot }: { invoiceNumber: string; pdfUrl: string; snapshot?: InvoiceA4Snapshot }) => {
-      await persistInvoiceAfterCheckout(invoiceNumber, snapshot);
-      setCartItems([]);
-      setBillingCharges(emptyBillingCharges());
-      setBillingComputedLive(null);
-      setReceiptData(null);
-      setLinkedOrderId(null);
-      setPosBillingOrderId(null);
-      setQueuedOrderContext(null);
-      setPendingQueuedOrder(null);
-      loadUnpaidOrders();
-    },
-    [loadUnpaidOrders, persistInvoiceAfterCheckout]
   );
 
   const hasActivePosTransaction = useMemo(() => {
@@ -879,15 +830,13 @@ export default function POSWorkspace({
   ]);
 
   const applyHydratedQueuedOrder = useCallback((hydrated: HydratedQueuedOrderState) => {
-    // Hydration already contains the persisted billing document. Do not write
-    // the same line items back immediately just because React state changed.
-    skipNextHydratedBillingPersistRef.current = true;
     setSelectedCustomer(hydrated.customer);
     setSelectedVehicle(hydrated.vehicle);
     setManualVehicleType(null);
     setCartItems(hydrated.cartItems);
     setBillingCharges(hydrated.billingCharges);
-    setBillingComputedLive(hydrated.billingComputed);
+    setLoadedBilling(hydrated.billing);
+    setBillingConflict(false);
     setLinkedOrderId(hydrated.orderId);
     setPosBillingOrderId(null);
     setQueuedOrderContext(hydrated.queuedContext);
@@ -901,7 +850,6 @@ export default function POSWorkspace({
     setCashFieldTouched(false);
     setLastInvoiceSnap(null);
     setLastInvoiceNumber(null);
-    setBillingSyncNonce((n) => n + 1);
   }, []);
 
   const loadQueuedOrder = useCallback(
@@ -1121,6 +1069,7 @@ export default function POSWorkspace({
       computeBillingTotals({
         lineItems,
         discount: billingCharges.discount,
+        taxTreatment: billingCharges.taxTreatment,
         taxVatAmount: billingCharges.taxVatAmount,
         additionalFees: billingCharges.additionalFees,
         downpayment: billingCharges.downpayment,
@@ -1144,44 +1093,7 @@ export default function POSWorkspace({
     if (!effectiveOrderId || cartItems.length === 0) return null;
     const queuedFinancial =
       idString(queuedOrderContext?.orderId) === effectiveOrderId ? queuedOrderContext.financial : null;
-    if (queuedFinancial) {
-      const discountTotal = billingComputedLive?.discountTotal ?? queuedFinancial.discountTotal;
-      const taxVatTotal = billingComputedLive?.taxVatTotal ?? queuedFinancial.taxVatTotal;
-      const additionalFeesTotal = billingComputedLive?.additionalFeesTotal ?? queuedFinancial.additionalFeesTotal;
-      const displayTotals = computePosPaymentDisplayTotals({
-        lineItems: cartItems,
-        discountTotal,
-        taxVatTotal,
-        additionalFeesTotal,
-        amountPaid: queuedFinancial.amountPaid,
-      });
-      if (!posPaymentTotalsReconcile(displayTotals.expectedTotalDue, queuedFinancial.remainingBalance)) {
-        posQueueDebug('[POS Queue] displayed totals do not reconcile with authoritative balance', {
-          ...displayTotals,
-          discountTotal,
-          taxVatTotal,
-          additionalFeesTotal,
-          amountPaid: queuedFinancial.amountPaid,
-          authoritativeTotalDue: queuedFinancial.remainingBalance,
-        });
-      }
-      return {
-        originalTotal: displayTotals.originalTotal,
-        grandTotal: billingComputedLive?.grandTotal ?? queuedFinancial.grandTotal,
-        reservationApplied: queuedFinancial.downpaymentApplied,
-        amountPaid: queuedFinancial.amountPaid,
-        balanceDue: queuedFinancial.remainingBalance,
-        remainingBalance: queuedFinancial.remainingBalance,
-        totalDue: queuedFinancial.totalDue,
-        discountTotal,
-        taxVatTotal,
-        additionalFeesTotal,
-        queued: true,
-      };
-    }
-    const computed =
-      billingComputedLive ??
-      totalsFromCharges(buildLineItemsFromCart() as BillingLineItem[]);
+    const computed = totalsFromCharges(buildLineItemsFromCart() as BillingLineItem[]);
     return {
       originalTotal: computed.subtotal,
       grandTotal: computed.grandTotal,
@@ -1193,12 +1105,11 @@ export default function POSWorkspace({
       discountTotal: computed.discountTotal,
       taxVatTotal: computed.taxVatTotal,
       additionalFeesTotal: computed.additionalFeesTotal,
-      queued: false,
+      queued: Boolean(queuedFinancial),
     };
   }, [
     effectiveOrderId,
     cartItems,
-    billingComputedLive,
     billingCharges.downpayment,
     queuedOrderContext,
     totalsFromCharges,
@@ -1209,9 +1120,73 @@ export default function POSWorkspace({
   const cashReceivedAmount = Math.max(0, Number(cashReceived) || 0);
   const gcashReceivedAmount = Math.max(0, Number(gcashAmountReceived) || 0);
 
+  const billing = loadedBilling?.order === effectiveOrderId ? loadedBilling : null;
+  const savedCharges = chargesFromBillingDoc(billing);
+  const draftBalance = Boolean(billing && walkInTotals && (
+    (billing.computed?.subtotal ?? 0) !== walkInTotals.subtotal ||
+    savedCharges.discount.discountType !== billingCharges.discount.discountType ||
+    savedCharges.discount.value !== billingCharges.discount.value ||
+    (savedCharges.discount.reason || '') !== (billingCharges.discount.reason || '') ||
+    savedCharges.taxTreatment !== billingCharges.taxTreatment ||
+    savedCharges.taxVatAmount !== billingCharges.taxVatAmount ||
+    savedCharges.additionalFees !== billingCharges.additionalFees
+  ));
+  const cashierName = cashier?.name?.trim();
+  const cashierDisplayName = cashierName && !normalizeToCanonical(cashierName) ? cashierName : 'Staff name unavailable';
+  const reservationCredit = billing?.reservationCredit;
+  const showReservationCredit = reservationCredit != null && reservationCredit > 0 && reservationCredit <= billingCharges.downpayment;
+
+  const adjustmentRestriction = !isPosManagerRole(cashier?.role)
+    ? 'Only Sales and Administrator accounts can adjust POS charges.'
+    : billing?.status === 'checked_out'
+      ? 'This bill has already been checked out.'
+      : selectedOrderStale || billingConflict || paymentStatusUnknown
+        ? 'Reload this pickup order before adjusting charges or collecting payment.'
+        : hydratingOrderId || (effectiveOrderId && !billing)
+          ? 'Wait for the order’s billing details to load.'
+          : undefined;
+  const invalidIncludedTax = billingCharges.taxTreatment === 'inclusive' && walkInTotals &&
+    walkInTotals.taxVatTotal > money(walkInTotals.subtotal - walkInTotals.discountTotal);
+
+  const persistBillingDraft = async () => {
+    if (!effectiveOrderId || !billing || adjustmentRestriction || billingSaveLock.current) return null;
+    if (invalidIncludedTax) {
+      toast.error('Included tax cannot exceed the discounted subtotal.');
+      return null;
+    }
+    billingSaveLock.current = true;
+    setSavingCharges(true);
+    try {
+      const result = await BillingService.putBilling(effectiveOrderId, {
+        lineItems: buildLineItemsFromCart(),
+        ...chargesToPutBody(billingCharges),
+        expectedVersion: billing.version,
+      });
+      if (queueSelectionRef.current.effectiveOrderId !== effectiveOrderId) return null;
+      if (!result.success || !result.data) {
+        if ('code' in result && result.code === 'BILLING_CHANGED') setBillingConflict(true);
+        toast.error(result.message || 'Could not save charges.');
+        return null;
+      }
+      const savedBill = result.data;
+      setLoadedBilling(savedBill);
+      setBillingCharges(chargesFromBillingDoc(savedBill));
+      void refreshQueue().then(rows => {
+        // A refresh that started before the PUT may still contain the older balance.
+        const row = rows?.find(item => idString(normalizeQueuedPickupOrder(item).orderId) === effectiveOrderId);
+        if (row && money(row.remainingBalance) !== savedBill.computed?.balanceDue) void refreshQueue();
+      });
+      return result.data;
+    } finally {
+      billingSaveLock.current = false;
+      setSavingCharges(false);
+    }
+  };
+
   const paymentValidationMessage = useMemo(() => {
     if (selectedOrderStale) return 'This queued order is no longer eligible for checkout.';
-    if (hydratingOrderId) return 'Wait for the queued order to finish loading.';
+    if (adjustmentRestriction) return adjustmentRestriction;
+    if (invalidIncludedTax) return 'Included tax cannot exceed the discounted subtotal.';
     if (!selectedCustomer) return 'Select a customer before checkout.';
     if (!selectedVehicle) return 'Select a vehicle before checkout.';
     if (cartItems.length === 0) return 'Add at least one service before checkout.';
@@ -1229,12 +1204,13 @@ export default function POSWorkspace({
     }
     return '';
   }, [
+    adjustmentRestriction,
+    invalidIncludedTax,
     cartItems.length,
     cashReceivedAmount,
     currentPayAmount,
     gcashReceivedAmount,
     gcashReference,
-    hydratingOrderId,
     paymentMethod,
     selectedCustomer,
     selectedOrderStale,
@@ -1249,7 +1225,8 @@ export default function POSWorkspace({
   }, [cashReceivedAmount, currentPayAmount, paymentMethod]);
 
   const paymentSummaryValidationMessage =
-    paymentValidationMessage === cashTenderValidationMessage ? '' : paymentValidationMessage;
+    paymentValidationMessage === cashTenderValidationMessage || paymentValidationMessage === adjustmentRestriction
+      ? '' : paymentValidationMessage;
 
   const handlePaymentMethodChange = useCallback((method: string) => {
     setPaymentMethod(method);
@@ -1270,8 +1247,7 @@ export default function POSWorkspace({
     if (lastInvoiceSnap) return null;
     if (!effectiveOrderId || cartItems.length === 0) return null;
     const lineItems = buildLineItemsFromCart() as BillingLineItem[];
-    const computed =
-      billingComputedLive ?? totalsFromCharges(lineItems);
+    const computed = totalsFromCharges(lineItems);
     const o = activeUnpaidOrder;
     return {
       invoiceNumber: 'Preview',
@@ -1307,6 +1283,7 @@ export default function POSWorkspace({
         billingGroup: li.billingGroup,
       })),
       discount: billingCharges.discount,
+      taxTreatment: billingCharges.taxTreatment,
       taxVatAmount: billingCharges.taxVatAmount,
       additionalFees: billingCharges.additionalFees,
       downpayment: billingCharges.downpayment,
@@ -1318,7 +1295,6 @@ export default function POSWorkspace({
     effectiveOrderId,
     cartItems.length,
     buildLineItemsFromCart,
-    billingComputedLive,
     totalsFromCharges,
     activeUnpaidOrder,
     selectedCustomer,
@@ -1347,13 +1323,13 @@ export default function POSWorkspace({
       void loadUnpaidOrders({ notifyStale: false });
       return;
     }
-    if (paymentValidationMessage || paymentLockRef.current || processing) return;
+    if (paymentValidationMessage || paymentLockRef.current || billingSaveLock.current || processing) return;
     setShowPaymentConfirm(true);
   };
 
   const executeConfirmedPayment = async () => {
-    if (paymentLockRef.current) return;
-    if (!selectedCustomer || !selectedVehicle) {
+    if (paymentLockRef.current || billingSaveLock.current) return;
+    if (paymentValidationMessage || !selectedCustomer || !selectedVehicle) {
       setPaymentValidationAttempted(true);
       return;
     }
@@ -1362,22 +1338,18 @@ export default function POSWorkspace({
     setProcessing(true);
     try {
       if (effectiveOrderId) {
-        const lineItems = buildLineItemsFromCart();
-        const put = await BillingService.putBilling(effectiveOrderId, {
-          lineItems,
-          ...chargesToPutBody(billingCharges),
-        });
-        if (!put.success || !('data' in put) || !put.data) {
-          toast.error((put as { message?: string }).message || 'Could not update billing');
-          setProcessing(false);
+        const savedBill = await persistBillingDraft();
+        if (!savedBill) return;
+        const balanceDue = savedBill.computed?.balanceDue ?? 0;
+        if (balanceDue !== currentPayAmount) {
+          toast.warning('The balance changed after saving. Review the updated amount before collecting payment.');
           return;
         }
-        const balanceDue = put.data.computed?.balanceDue ?? 0;
         const mapPm = (pm: string): 'cash' | 'gcash' =>
           pm === 'gcash' ? 'gcash' : 'cash';
         const pm = mapPm(paymentMethod);
         const chk = await BillingService.checkout(effectiveOrderId, {
-          paymentMethod: pm,
+          paymentMethod: pm, expectedVersion: savedBill.version, expectedBalance: currentPayAmount,
           staffId: cashier?._id || cashier?.id || null,
           cashReceived: pm === 'cash' ? cashReceivedAmount : undefined,
           amountReceived: pm === 'gcash' ? gcashReceivedAmount : undefined,
@@ -1401,12 +1373,8 @@ export default function POSWorkspace({
             });
             return;
           }
-          toast.error(chk.message || 'Checkout failed', {
-            action: {
-              label: 'Retry',
-              onClick: () => { void executeConfirmedPayment(); },
-            },
-          });
+          if ('code' in chk && ['BILLING_CHANGED', 'LEDGER_AMOUNT_MISMATCH'].includes(chk.code)) setBillingConflict(true);
+          toast.error(chk.message || 'Checkout failed. Review the payment before trying again.');
         } else {
           setPaymentStatusUnknown(false);
           const chkData = chk.data;
@@ -1418,11 +1386,11 @@ export default function POSWorkspace({
             chkData.paymentId ||
             ''
           );
-          const discTotal = put.data.computed?.discountTotal ?? 0;
+          const discTotal = savedBill.computed?.discountTotal ?? 0;
           setReceiptData({
-            txnId,
+            txnId, snapshot: savedReceipt.receiptSnapshot,
             cartItems: cartItemsFromSavedReceipt(savedReceipt.items, cartItems),
-            subtotal: Number(savedReceipt.subtotal ?? put.data.computed?.subtotal ?? subtotal),
+            subtotal: Number(savedReceipt.subtotal ?? savedBill.computed?.subtotal ?? subtotal),
             discount: discountAmountFromSavedReceipt(savedReceipt, discTotal),
             vatAmount: Number(savedReceipt.taxVatAmount ?? billingCharges.taxVatAmount),
             total: Number(savedReceipt.amountCollected ?? savedReceipt.total ?? balanceDue),
@@ -1450,7 +1418,8 @@ export default function POSWorkspace({
           }
           setCartItems([]);
           setBillingCharges(emptyBillingCharges());
-          setBillingComputedLive(null);
+          setLoadedBilling(null);
+          setBillingConflict(false);
           setLinkedOrderId(null);
           setPosBillingOrderId(null);
           setQueuedOrderContext(null);
@@ -1518,7 +1487,7 @@ export default function POSWorkspace({
       const mapPm = (pm: string): 'cash' | 'gcash' => (pm === 'gcash' ? 'gcash' : 'cash');
       const pm = mapPm(paymentMethod);
       const chk = await BillingService.checkout(createdOrderId, {
-        paymentMethod: pm,
+        paymentMethod: pm, expectedVersion: put.data.version, expectedBalance: currentPayAmount,
         staffId: cashier?._id || cashier?.id || null,
         cashReceived: pm === 'cash' ? cashReceivedAmount : undefined,
         amountReceived: pm === 'gcash' ? gcashReceivedAmount : undefined,
@@ -1539,7 +1508,7 @@ export default function POSWorkspace({
         ''
       );
       setReceiptData({
-        txnId,
+        txnId, snapshot: savedReceipt.receiptSnapshot,
         cartItems: cartItemsFromSavedReceipt(savedReceipt.items, cartItems),
         subtotal: Number(savedReceipt.subtotal ?? put.data.computed?.subtotal ?? subtotal),
         discount: discountAmountFromSavedReceipt(savedReceipt, put.data.computed?.discountTotal ?? walkInDiscountDisplay),
@@ -1568,7 +1537,8 @@ export default function POSWorkspace({
       }
       setCartItems([]);
       setBillingCharges(emptyBillingCharges());
-      setBillingComputedLive(null);
+      setLoadedBilling(null);
+      setBillingConflict(false);
       setLinkedOrderId(null);
       setPosBillingOrderId(null);
       setQueuedOrderContext(null);
@@ -1619,6 +1589,15 @@ export default function POSWorkspace({
     setPaymentStatusUnknown(false);
   };
 
+  const pickupAdditions = money(buildLineItemsFromCart()
+    .filter(line => line.isAddon)
+    .reduce((sum, line) => sum + line.unitPrice * line.quantity, 0));
+  const confirmationTaxAmount = walkInTotals?.taxVatTotal ?? 0;
+  const confirmationTaxLabel = billingCharges.taxTreatment === 'inclusive' ? 'Tax included in prices'
+    : confirmationTaxAmount > 0 ? 'VAT / tax added' : 'VAT / tax (zero recorded)';
+  const discountLabel = billingCharges.discount.discountType === 'percent'
+    ? `Discount (${billingCharges.discount.value}%)` : 'Fixed discount';
+
   const receiptSnap = receiptData;
   const receiptCartItems = receiptSnap?.cartItems ?? cartItems;
   const receiptSubtotal = receiptSnap?.subtotal ?? subtotal;
@@ -1646,6 +1625,7 @@ export default function POSWorkspace({
       <div className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto lg:overflow-hidden">
         <CheckInQueuePanel
           bookings={unpaidOrders}
+          selectedOrderId={effectiveOrderId}
           loading={unpaidOrdersLoading}
           hasLoaded={queue.hasLoaded}
           error={queue.error}
@@ -1724,9 +1704,14 @@ export default function POSWorkspace({
             >
               <PaymentSummaryPanel
                 cartItems={cartItems}
-                subtotal={subtotal}
+                key={effectiveOrderId || 'walk-in'}
+                subtotal={walkInTotals?.subtotal ?? subtotal}
                 discount={walkInDiscountDisplay}
                 discountConfig={billingCharges.discount}
+                taxTreatment={billingCharges.taxTreatment}
+                adjustmentRestriction={adjustmentRestriction}
+                savingCharges={savingCharges}
+                draftBalance={draftBalance}
                 vatAmount={billingCharges.taxVatAmount}
                 total={total}
                 balanceCheckout={balanceCheckoutPreview}
@@ -1745,8 +1730,8 @@ export default function POSWorkspace({
                 validationMessage={paymentSummaryValidationMessage}
                 onTransactionNotesChange={setTransactionNotes}
                 onDiscountChange={(discount) => setBillingCharges((charges) => ({ ...charges, discount }))}
-                onVatChange={(v) =>
-                  setBillingCharges((c) => ({ ...c, taxVatAmount: Math.max(0, v) }))
+                onTaxChange={(taxVatAmount, taxTreatment) =>
+                  setBillingCharges(current => ({ ...current, taxVatAmount, taxTreatment }))
                 }
                 onPaymentMethodChange={handlePaymentMethodChange}
                 onCashReceivedChange={setCashReceived}
@@ -1756,16 +1741,20 @@ export default function POSWorkspace({
                 onProcessPayment={handleProcessPayment}
               />
             </div>
-            {effectiveOrderId && (
-              <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-2 pr-0.5 min-h-[120px]">
+            {billing && walkInTotals && (
+              <div className="flex min-h-[120px] flex-1 flex-col gap-2 overflow-y-auto pr-0.5">
                 <BillingWorkspace
-                  orderId={effectiveOrderId}
-                  syncNonce={billingSyncNonce}
-                  onCheckoutSuccess={onBillingCheckoutSuccess}
-                  onChargesChange={handleBillingChargesChange}
-                  compact
-                  hideCheckout
-                  autoSaveCharges
+                  charges={billingCharges}
+                  computed={walkInTotals}
+                  lines={cartItems}
+                  status={billing.status}
+                  disabled={Boolean(adjustmentRestriction || savingCharges || processing)}
+                  saving={savingCharges}
+                  onChargesChange={setBillingCharges}
+                  onSave={async () => {
+                    if (await persistBillingDraft()) toast.success('Billing saved');
+                  }}
+                  onRemoveLine={removeFromCart}
                 />
               </div>
             )}
@@ -1807,24 +1796,37 @@ export default function POSWorkspace({
                 </div>
                 <div className="text-center">
                   <DialogTitle className="text-lg font-bold leading-normal text-slate-950">Confirm {paymentMethod === 'gcash' ? 'GCash' : 'Cash'} Payment</DialogTitle>
-                  <p className="mt-1 text-xs text-slate-500">Review the tender details before creating the transaction.</p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    {effectiveOrderId ? 'Confirm the amount and tender. Billing changes are saved before payment.' : 'Review the tender details before creating the transaction.'}
+                  </p>
                 </div>
                 <dl className="mt-5 space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs">
                   <div className="flex items-start justify-between gap-4"><dt className="text-slate-500">Customer</dt><dd className="text-right font-bold text-slate-900">{selectedCustomer?.name || '—'}</dd></div>
                   <div className="flex items-start justify-between gap-4"><dt className="text-slate-500">Vehicle</dt><dd className="max-w-[65%] text-right font-bold text-slate-900">{selectedVehicle ? `${[selectedVehicle.year, selectedVehicle.make, selectedVehicle.model].filter(Boolean).join(' ')}${selectedVehicle.plate ? ` · ${selectedVehicle.plate}` : ''}` : '—'}</dd></div>
-                  <div className="flex items-start justify-between gap-4 border-t border-slate-200 pt-2.5"><dt className="font-semibold text-slate-700">Total</dt><dd className="text-base font-black tabular-nums text-blue-700">{formatPeso(currentPayAmount)}</dd></div>
+                  <ConfirmationAmount label="Original charges" value={formatPeso((walkInTotals?.subtotal ?? 0) - pickupAdditions)} />
+                  {pickupAdditions > 0 && <ConfirmationAmount label="Additional services" value={formatPeso(pickupAdditions)} />}
+                  {(walkInTotals?.additionalFeesTotal ?? 0) > 0 &&
+                    <ConfirmationAmount label="Additional fees" value={formatPeso(walkInTotals?.additionalFeesTotal ?? 0)} />}
+                  {walkInDiscountDisplay > 0 && (
+                    <ConfirmationAmount label={discountLabel} value={`−${formatPeso(walkInDiscountDisplay)}`} />
+                  )}
+                  <ConfirmationAmount label={confirmationTaxLabel} value={formatPeso(confirmationTaxAmount)} />
+                  {showReservationCredit && (
+                    <ConfirmationAmount label="Reservation fee applied" value={`−${formatPeso(reservationCredit)}`} />
+                  )}
+                  {billingCharges.downpayment > (showReservationCredit ? reservationCredit : 0) && (
+                    <ConfirmationAmount label={showReservationCredit ? 'Other previous payments' : 'Previous payments'}
+                      value={`−${formatPeso(billingCharges.downpayment - (showReservationCredit ? reservationCredit : 0))}`} />
+                  )}
+                  <ConfirmationAmount label="Final amount due" value={formatPeso(currentPayAmount)} total />
+                  <ConfirmationAmount label="Current payment" value={formatPeso(currentPayAmount)} />
                   {paymentMethod === 'cash' ? (
                     <>
-                      <div className="flex items-start justify-between gap-4"><dt className="text-slate-500">Cash Received</dt><dd className="font-bold tabular-nums text-slate-900">{formatPeso(cashReceivedAmount)}</dd></div>
-                      <div className="flex items-start justify-between gap-4"><dt className="text-slate-500">Change</dt><dd className="font-bold tabular-nums text-emerald-700">{formatPeso(Math.max(0, cashReceivedAmount - currentPayAmount))}</dd></div>
+                      <ConfirmationAmount label="Cash tendered" value={formatPeso(cashReceivedAmount)} />
+                      <ConfirmationAmount label="Change" value={formatPeso(Math.max(0, cashReceivedAmount - currentPayAmount))} />
                     </>
-                  ) : (
-                    <>
-                      <div className="flex items-start justify-between gap-4"><dt className="text-slate-500">Amount Received</dt><dd className="font-bold tabular-nums text-slate-900">{formatPeso(gcashReceivedAmount)}</dd></div>
-                      <div className="flex items-start justify-between gap-4"><dt className="text-slate-500">GCash reference</dt><dd className="max-w-[65%] break-all text-right font-bold text-slate-900">{gcashReference.trim()}</dd></div>
-                    </>
-                  )}
-                  <div className="flex items-start justify-between gap-4 border-t border-slate-200 pt-2.5"><dt className="text-slate-500">Cashier</dt><dd className="text-right font-semibold text-slate-800">{cashier?.name || 'Signed-in sales staff'}</dd></div>
+                  ) : <ConfirmationAmount label="GCash reference" value={gcashReference.trim()} />}
+                  <ConfirmationAmount label="Cashier" value={cashierDisplayName} />
                 </dl>
                 <div className="mt-5 flex gap-3">
                   <button
@@ -1847,7 +1849,9 @@ export default function POSWorkspace({
           </DialogContent>
         </Dialog>
 
-        {showReceipt && receiptCustomer && selectedVehicle && (
+        {showReceipt && receiptSnap?.snapshot && <PaymentDocumentDialog snapshot={receiptSnap.snapshot}
+          onClose={() => setShowReceipt(false)} onNewTransaction={handleNewTransaction} />}
+        {showReceipt && !receiptSnap?.snapshot && receiptCustomer && selectedVehicle && (
           <ReceiptModal
             txnId={receiptTxnId}
             customer={receiptCustomer}

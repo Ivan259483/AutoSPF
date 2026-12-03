@@ -20,6 +20,7 @@ import rateLimit from 'express-rate-limit';
 import mongoSanitize from 'express-mongo-sanitize';
 import mongoose from 'mongoose';
 import connectDB from './config/database.js';
+import { isAtlasStartupProtected } from './config/atlasStartup.js';
 import errorHandler from './middleware/errorHandler.middleware.js';
 import { initializeMailer } from './utils/mail.utils.js'; // Import mailer
 import { isCloudinaryConfigured, getCloudinaryMissingConfigMessage, getCloudinaryRuntimeDiagnostics } from './utils/cloudinaryStorage.utils.js';
@@ -381,7 +382,8 @@ const startServer = async () => {
     // Connect to MongoDB Atlas
     await connectDB();
     console.log('✅ MongoDB connected successfully');
-    await migrateLegacyUserRoles();
+    const protectStartup = isAtlasStartupProtected();
+    if (!protectStartup) await migrateLegacyUserRoles();
     const startupSystemState = await getSystemState();
     try {
       if (!startupSystemState.protectedAdministratorId) {
@@ -408,10 +410,10 @@ const startServer = async () => {
       // initial binding are exclusively owned by the one-time migration.
       console.error(`[SYSTEM_STATE] Protected administrator validation failed (${error.code || 'UNKNOWN'}): ${error.message}`);
     }
-    if (startupSystemState.mode !== 'archived') {
+    if (!protectStartup && startupSystemState.mode !== 'archived') {
       startExternalCleanupWorker();
     } else {
-      console.log('[SYSTEM_STATE] Archived startup: external cleanup worker remains stopped.');
+      console.log('[SYSTEM_STATE] External cleanup worker remains stopped.');
     }
     // Do not hold the HTTP listener behind provider verification. If the first
     // login arrives while warm-up is still running, initializeMailer() joins
@@ -465,6 +467,11 @@ const startServer = async () => {
         cwd: process.cwd(),
         checkoutRoute: `${proto}://localhost:${config.port}/api/orders/:orderId/billing/checkout`,
       });
+
+      if (protectStartup) {
+        console.log('[STARTUP] Local Atlas connection ready. Startup migration and background workers are disabled.');
+        return;
+      }
 
       // ── Inventory Reservation Expiry Scheduler ──────────────────────
       // Runs every hour to release inventory held for bookings still

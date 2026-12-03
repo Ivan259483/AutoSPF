@@ -1,3 +1,6 @@
+import { issuedStaffDisplayName, presentIssuedReceipt, recordedTaxRow } from './receiptDisplay.utils.js';
+import { readFileSync } from 'node:fs';
+import { invoiceFromIssuedReceipt } from './issuedInvoice.utils.js';
 import { jsPDF } from 'jspdf';
 import { uploadBufferToCloudinary } from './cloudinaryStorage.utils.js';
 import { normalizeMoney } from './billingTotals.js';
@@ -192,47 +195,50 @@ export const generateQCPDF = async (order) => {
   }
 };
 
-export const generateWarrantyPDF = async (order) => {
+export const generateWarrantyPDF = async (order, receipt) => {
   try {
-    const doc = new jsPDF();
+    const doc = new jsPDF({ unit: 'pt', format: 'a4' });
     
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(22);
-    doc.text('AutoSPF+ Warranty & Receipt', 105, 30, { align: 'center' });
+    doc.text('AutoSPF+ Warranty & Receipt', 298, 85, { align: 'center' });
     
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(12);
     
-    let yPos = 50;
-    doc.text(`Order Reference: ${order._id}`, 20, yPos);
-    yPos += 10;
-    doc.text(`Customer: ${order.customer?.name || 'N/A'}`, 20, yPos);
-    yPos += 10;
-    doc.text(`Vehicle: ${order.vehicleMake || ''} ${order.vehicleModel || ''} (${order.vehiclePlate || 'N/A'})`, 20, yPos);
-    yPos += 10;
-    doc.text(`Service: ${order.items?.[0]?.product?.name || order.serviceType || 'AutoSPF+ Premium Detail'}`, 20, yPos);
-    yPos += 10;
-    doc.text(`Completed On: ${new Date().toLocaleDateString()}`, 20, yPos);
+    let yPos = 142;
+    doc.text(`Order Reference: ${order._id}`, 57, yPos);
+    yPos += 26;
+    doc.text(`Customer: ${order.customer?.name || 'N/A'}`, 57, yPos);
+    yPos += 26;
+    doc.text(`Vehicle: ${order.vehicleMake || ''} ${order.vehicleModel || ''} (${order.vehiclePlate || 'N/A'})`, 57, yPos);
+    yPos += 26;
+    doc.text(`Service: ${order.items?.[0]?.product?.name || order.serviceType || 'AutoSPF+ Premium Detail'}`, 57, yPos);
+    yPos += 26;
+    doc.text(`Completed On: ${new Date().toLocaleDateString()}`, 57, yPos);
     
-    yPos += 20;
+    yPos += 52;
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(12);
-    doc.text('Warranty Coverage', 20, yPos);
-    yPos += 10;
+    doc.text('Warranty Coverage', 57, yPos);
+    yPos += 26;
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(10);
     const warrantyText = `Your service includes a 5-year active warranty against bubbling, peeling, or severe yellowing of the PPF. Physical damage, rock chips penetrating the film, and chemical abuse are strictly not covered. Please bring your vehicle back for a 2-week follow-up wash and spot check to maintain your warranty validity.`;
-    const splitWarranty = doc.splitTextToSize(warrantyText, 170);
-    doc.text(splitWarranty, 20, yPos);
+    const splitWarranty = doc.splitTextToSize(warrantyText, 480);
+    doc.text(splitWarranty, 57, yPos);
     
-    yPos += 40;
+    yPos += 113;
     doc.setFont('helvetica', 'bold');
-    doc.text('AutoSPF+ Management', 150, yPos);
-    doc.line(140, yPos + 2, 200, yPos + 2);
+    doc.text('AutoSPF+ Management', 425, yPos);
+    doc.line(397, yPos + 5, 567, yPos + 5);
     doc.setFont('helvetica', 'normal');
-    doc.text('Authorized Signature', 152, yPos + 8);
+    doc.text('Authorized Signature', 431, yPos + 20);
     
-    const pdfBuffer = doc.output('arraybuffer');
+    if (receipt) doc.addPage();
+    const pdfBuffer = receipt
+      ? buildInvoicePdfBuffer(invoiceFromIssuedReceipt(receipt), 'Final Payment Receipt', doc)
+      : doc.output('arraybuffer');
     const uploadedUrl = await uploadBufferToCloudinary(Buffer.from(pdfBuffer), {
       filename: `warranty_${order._id}.pdf`,
       contentType: 'application/pdf',
@@ -249,8 +255,8 @@ export const generateWarrantyPDF = async (order) => {
  * A4 sales invoice from InvoiceRecord.snapshot (see billing.controller buildInvoiceSnapshot).
  * @returns {Buffer}
  */
-export const buildInvoicePdfBuffer = (snapshot) => {
-  const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+const receiptLogo = readFileSync(new URL('../public/images/receipt-logo.png', import.meta.url));
+export const buildInvoicePdfBuffer = (snapshot, title = 'Service Invoice', doc = new jsPDF({ unit: 'pt', format: 'a4' })) => {
   const pageW = doc.internal.pageSize.getWidth();
   const pageH = doc.internal.pageSize.getHeight();
   const margin = 44;
@@ -273,8 +279,9 @@ export const buildInvoicePdfBuffer = (snapshot) => {
   };
   const right = (text, x = pageW - margin, yy = y) => doc.text(String(text || ''), x, yy, { align: 'right' });
 
-  const issuedAt = snapshot.issuedAt ? new Date(snapshot.issuedAt) : new Date();
-  const paidAt = snapshot.paidAt || snapshot.payment?.paidAt ? new Date(snapshot.paidAt || snapshot.payment?.paidAt) : null;
+  const issuedAt = snapshot.issuedAt ? new Date(snapshot.issuedAt) : null;
+  const paidDate = snapshot.settlement?.paymentDate || snapshot.paidAt || snapshot.payment?.paidAt;
+  const paidAt = paidDate ? new Date(paidDate) : null;
   const vehicle = snapshot.vehicle || {};
   /** Re-resolve at render time so old snapshots with internal hex in `plate` still print cleanly. */
   const plateForPdf = resolvePlainVehiclePlate(
@@ -291,7 +298,7 @@ export const buildInvoicePdfBuffer = (snapshot) => {
     return '';
   };
   const customerPhone = firstText(snapshot.customerPhone);
-  const vehicleInfo = [vehicle.year, vehicle.make, vehicle.model].filter(Boolean).join(' ');
+  const vehicleInfo = vehicle.description || [vehicle.year, vehicle.make, vehicle.model].filter(Boolean).join(' ');
   const vehicleColor = firstText(
     vehicle.color,
     vehicle.colorName,
@@ -308,16 +315,27 @@ export const buildInvoicePdfBuffer = (snapshot) => {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(22);
   doc.setTextColor(29, 78, 216);
-  doc.text(COMPANY_BRANDING.brandName, margin, y);
+  doc.setFillColor(19, 36, 61);
+  doc.roundedRect(margin, y - 20, 67, 40, 4, 4, 'F');
+  doc.addImage(receiptLogo, 'PNG', margin + 4, y - 17, 59, 34);
+  doc.text(COMPANY_BRANDING.brandName, margin + 76, y);
   doc.setTextColor(15, 23, 42);
-  right('Official Digital Receipt');
+  doc.setFontSize(17);
+  right(title);
   y += 18;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
   doc.setTextColor(100, 116, 139);
-  doc.text(COMPANY_BRANDING.tagline, margin, y);
-  right(snapshot.invoiceNumber || payment.posInvoiceId || '');
+  doc.text(COMPANY_BRANDING.tagline, margin + 76, y);
+  const settled = presentIssuedReceipt(snapshot.settlement);
+  const isInvoice = title === 'Service Invoice';
+  const invoiceNumber = settled?.invoiceNumber || snapshot.invoiceNumber;
+  const documentNumber = (isInvoice ? invoiceNumber : settled?.receiptNumber) || snapshot.invoiceNumber || payment.posInvoiceId;
+  if (documentNumber) {
+    const numberLabel = isInvoice ? 'Invoice number' : settled?.invoiceNumber === documentNumber ? 'Shared invoice reference' : 'Receipt number';
+    right(`${numberLabel}: ${documentNumber}`);
+  }
   y += 13;
   doc.text(COMPANY_BRANDING.address, margin, y);
   if (snapshot.bookingReference) right(`Booking ${snapshot.bookingReference}`);
@@ -332,7 +350,10 @@ export const buildInvoicePdfBuffer = (snapshot) => {
   const boxW = (contentW - 18) / 2;
   const drawInfoBox = (x, title, rows) => {
     const startY = y;
-    const height = 30 + rows.length * 16;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    const wrapped = rows.map(([, value]) => doc.splitTextToSize(String(value || '-'), boxW - 96));
+    const height = 30 + wrapped.reduce((height, lines) => height + 16 + (lines.length - 1) * 11, 0);
     doc.setDrawColor(226, 232, 240);
     doc.roundedRect(x, startY, boxW, height, 8, 8);
     doc.setFont('helvetica', 'bold');
@@ -340,29 +361,33 @@ export const buildInvoicePdfBuffer = (snapshot) => {
     doc.setTextColor(148, 163, 184);
     doc.text(title.toUpperCase(), x + 12, startY + 18);
 
-    rows.forEach(([label, value], index) => {
-      const rowY = startY + 36 + index * 16;
+    let rowY = startY + 36;
+    rows.forEach(([label], index) => {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(9);
       doc.setTextColor(100, 116, 139);
       doc.text(label, x + 12, rowY);
       doc.setFont('helvetica', 'bold');
       doc.setTextColor(15, 23, 42);
-      const split = doc.splitTextToSize(String(value || '-'), boxW - 96);
-      right(split[0] || '-', x + boxW - 12, rowY);
+      doc.text(wrapped[index], x + boxW - 12, rowY, { align: 'right' });
+      rowY += 16 + (wrapped[index].length - 1) * 11;
     });
     return height;
   };
 
   const detailsRows = [
-    ['Date', issuedAt.toLocaleDateString('en-PH', { year: 'numeric', month: 'long', day: 'numeric' })],
-    ['Time', issuedAt.toLocaleTimeString('en-PH', { hour: '2-digit', minute: '2-digit' })],
+    ['Date', issuedAt?.toLocaleDateString('en-PH', { timeZone: 'Asia/Manila', year: 'numeric', month: 'long', day: 'numeric' }) || '-'],
+    ['Time', issuedAt?.toLocaleTimeString('en-PH', { timeZone: 'Asia/Manila', hour: '2-digit', minute: '2-digit' }) || '-'],
     ['Order no.', snapshot.orderNumber || '-'],
   ];
   if (paidAt && Number.isFinite(paidAt.getTime())) {
-    detailsRows.push(['Paid', paidAt.toLocaleString('en-PH')]);
+    detailsRows.push(['Paid', paidAt.toLocaleString('en-PH', { timeZone: 'Asia/Manila' })]);
   }
-  if (payment.staff?.name) detailsRows.push(['Served by', payment.staff.name]);
+  const linkedNumber = isInvoice ? settled?.receiptNumber : invoiceNumber;
+  if (linkedNumber && linkedNumber !== documentNumber) {
+    detailsRows.push([isInvoice ? 'Payment receipt' : 'Service invoice', linkedNumber]);
+  }
+  detailsRows.push(['Served by', issuedStaffDisplayName(settled?.staffName, payment.staff?.name) || 'Staff name unavailable']);
 
   const customerRows = [['Customer', snapshot.customerName || 'Customer']];
   if (customerPhone) customerRows.push(['Phone', customerPhone]);
@@ -393,7 +418,7 @@ export const buildInvoicePdfBuffer = (snapshot) => {
     const qty = Number(li.quantity || 1);
     const unit = Number(li.unitPrice || 0);
     const total = li.lineTotal ?? unit * qty;
-    const nameLines = doc.splitTextToSize(String(li.name || 'Service'), contentW - 250);
+    const nameLines = doc.splitTextToSize(String((li.isAddon ? 'Additional service - ' : '') + (li.name || 'Service')), contentW - 250);
     const rowH = Math.max(18, nameLines.length * 12 + 4);
     ensure(rowH + 10);
 
@@ -412,108 +437,52 @@ export const buildInvoicePdfBuffer = (snapshot) => {
     y += 10;
   }
 
-  ensure(160);
-  const summaryX = pageW - margin - 250;
-  const dp = normalizeMoney(snapshot.downpayment || 0);
-  const collected = normalizeMoney(
-    payment.amountCollected ??
-      payment.amountPaid ??
-      computed.balanceDue ??
-      computed.grandTotal ??
-      0
-  );
-  const grandTotal = normalizeMoney(computed.grandTotal ?? computed.subtotal ?? 0);
-  const disc = Number(computed.discountTotal || 0);
-  const tax = Number(computed.taxVatTotal || 0);
-  const fees = Number(computed.additionalFeesTotal || 0);
-
-  /** Readable breakdown: parts → service total → prior reservation credit → amount taken at POS. */
-  const summaryRows = [];
-  const sub = Number(computed.subtotal || 0);
-  summaryRows.push(['Subtotal', sub]);
-  if (disc > 0) summaryRows.push(['Discount', -disc]);
-  if (tax !== 0) summaryRows.push(['VAT / Tax', tax]);
-  if (fees !== 0) summaryRows.push(['Additional fees', fees]);
-
-  const showServiceTotal =
-    dp > 0 || disc > 0 || tax !== 0 || fees !== 0 || Math.abs(grandTotal - sub) > 0.01;
-  if (showServiceTotal) {
-    summaryRows.push(['Service total (after discount & fees)', grandTotal]);
-  }
-  if (dp > 0) summaryRows.push(['Less reservation / downpayment (paid earlier)', -dp]);
-
-  const summaryRowsFiltered = summaryRows.filter(([label, value]) => {
-    if (String(label).includes('Service total')) return showServiceTotal;
-    return Number(value || 0) !== 0;
-  });
-
-  const amountColumnW = 200;
-  const labelMaxW = pageW - margin - summaryX - amountColumnW - 8;
-
-  const drawSummaryLabelValue = (label, valueText, opts = {}) => {
-    const fs = opts.fontSize ?? 10;
-    const labelRgb = opts.labelColor || [71, 85, 105];
-    const valueRgb = opts.valueColor || [15, 23, 42];
-    doc.setFontSize(fs);
-    doc.setFont('helvetica', 'normal');
-    doc.setTextColor(...labelRgb);
-    const labelLines = doc.splitTextToSize(String(label), Math.max(80, labelMaxW));
-    doc.text(labelLines, summaryX, y);
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(...valueRgb);
-    right(valueText, pageW - margin, y);
-    const lineGap = fs >= 14 ? 17 : 13;
-    y += Math.max(lineGap, labelLines.length * lineGap);
-  };
-
-  for (const [label, value] of summaryRowsFiltered) {
-    const valueStr = Number(value) < 0 ? `-${money(Math.abs(Number(value)))}` : money(value);
-    drawSummaryLabelValue(label, valueStr);
-  }
-
-  y += 4;
-  doc.setDrawColor(203, 213, 225);
-  doc.line(summaryX, y, pageW - margin, y);
-  y += 22;
-  drawSummaryLabelValue('Balance collected (this visit)', money(collected), {
-    fontSize: 15,
-    labelColor: [29, 78, 216],
-    valueColor: [29, 78, 216],
-  });
-  if (dp > 0 && grandTotal > 0) {
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8);
-    doc.setTextColor(148, 163, 184);
-    const settled = normalizeMoney(collected + dp);
-    const note = `Online reservation ${money(dp)} + amount above = ${money(settled)} service total.`;
-    doc.text(note, summaryX, y, { maxWidth: pageW - margin - summaryX });
-    y += 22;
-  } else {
-    y += 4;
-  }
-
-  const balanceRemaining = Number(payment.balanceRemaining ?? 0);
-  if (balanceRemaining > 0) {
-    doc.setFontSize(10);
-    doc.setTextColor(71, 85, 105);
-    doc.text('Balance Remaining', summaryX, y);
-    right(money(balanceRemaining));
-    y += 18;
-  }
-
-  y += 12;
-  rule();
-  y += 18;
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(10);
-  doc.setTextColor(71, 85, 105);
-  doc.text('Payment Method', margin, y);
-  doc.text('Payment Status', margin + 190, y);
+  const taxRow = recordedTaxRow(computed.taxVatTotal, snapshot.taxTreatment);
+  const summaryRows = settled ? [
+    ...settled.summaryRows.map(({ label, value, negative }) => [label, negative ? -value : value]),
+    ['Cumulative payments received', settled.totalReceived],
+  ] : [
+    ['Subtotal', computed.subtotal],
+    ['Discount', computed.discountTotal ? -computed.discountTotal : null],
+    [taxRow?.label, taxRow?.value],
+    ['Additional fees', computed.additionalFeesTotal || null],
+    ['Final service bill', computed.grandTotal],
+    ['Previous payments', snapshot.downpayment || null],
+    ['Outstanding before payment', computed.balanceDue],
+    ['Current payment applied', payment.amountCollected ?? payment.amountPaid],
+    ['Cumulative payments received', payment.amountCollected != null && snapshot.downpayment != null
+      ? normalizeMoney(payment.amountCollected + snapshot.downpayment) : null],
+    ['Remaining balance', payment.balanceRemaining],
+    ['Cash tendered', payment.cashReceived], ['Change returned', payment.changeGiven],
+  ];
+  const summaryX = margin + contentW * 0.32;
+  const rows = summaryRows.filter(([, value]) => value != null);
+  ensure(35 + rows.length * 16);
   doc.setFont('helvetica', 'bold');
-  doc.setTextColor(15, 23, 42);
-  doc.text(String(payment.method || 'unknown').replace(/_/g, ' ').toUpperCase(), margin, y + 16);
-  doc.text(String(payment.status || snapshot.paymentStatus || 'paid').toUpperCase(), margin + 190, y + 16);
-  y += 48;
+  doc.setFontSize(10);
+  doc.setTextColor(29, 65, 103);
+  doc.text('BILLING SUMMARY', summaryX, y);
+  y += 20;
+  for (const [label, value] of rows) {
+    doc.setFont('helvetica', label === 'Final service bill' || label === 'Remaining balance' ? 'bold' : 'normal');
+    doc.text(label, summaryX, y);
+    right(value < 0 ? `-${money(-value)}` : money(value));
+    y += 16;
+  }
+  ensure(70);
+  rule();
+  y += 20;
+  const method = settled?.paymentMethod || payment.method;
+  const status = settled?.paymentStatus || payment.status || snapshot.paymentStatus;
+  doc.text(`Payment method: ${method || 'Unrecorded'}     Payment status: ${status || 'Unrecorded'}`, margin, y);
+  y += 17;
+  const notes = settled?.notes || [snapshot.discount?.reason, payment.paymentReference].filter(Boolean).join(' / ');
+  if (notes) {
+    const lines = doc.splitTextToSize(notes, contentW);
+    ensure(lines.length * 13 + 16);
+    doc.text(lines, margin, y);
+    y += lines.length * 13 + 12;
+  }
 
   ensure(42);
   rule();
@@ -525,7 +494,7 @@ export const buildInvoicePdfBuffer = (snapshot) => {
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
   doc.setTextColor(100, 116, 139);
-  doc.text('This serves as your official digital receipt. Keep this copy for your records.', pageW / 2, y, { align: 'center' });
+  doc.text('Keep this document for your records.', pageW / 2, y, { align: 'center' });
 
   return Buffer.from(doc.output('arraybuffer'));
 };

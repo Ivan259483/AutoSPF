@@ -1,3 +1,4 @@
+import { presentIssuedReceipt, recordedTaxRow } from '../utils/receiptDisplay.utils.js';
 import crypto from 'crypto';
 import mongoose from 'mongoose';
 import Stripe from 'stripe';
@@ -15,7 +16,8 @@ import { logActivity } from '../utils/logActivity.utils.js';
 import { onOrderStatusChange } from '../utils/workflow.utils.js';
 import { notifyCustomerReceiptReady } from '../utils/customerReceiptNotification.utils.js';
 import { createCustomerPaymentConfirmedNotification } from '../utils/customerStageNotifications.utils.js';
-import { normalizeMoney, computeDiscountAmount, computeBillingTotals } from '../utils/billingTotals.js';
+import { issueServiceReceipt } from '../utils/issuedReceipt.utils.js';
+import { normalizeMoney, computeBillingTotals } from '../utils/billingTotals.js';
 import {
   countGatePhotos,
   REQUIRED_GATE_PHOTOS,
@@ -75,6 +77,7 @@ import PaymentReconciliationEvent from '../models/paymentReconciliationEvent.mod
 import { getSystemState } from '../services/systemState.service.js';
 import { beginTrackedSystemMutation } from '../middleware/systemLifecycle.middleware.js';
 import {
+  customerReceiptEligible,
   findCustomerPaymentInvoiceMetadata,
   reservationReceiptNumber,
 } from './customerReceipt.controller.js';
@@ -122,6 +125,8 @@ const CUSTOMER_PAYMENT_HISTORY_SELECT = [
   'discountAmount',
   'grandTotal',
   'invoiceRecord',
+  'receiptSnapshot',
+  'taxVatAmount',
   'createdAt',
 ].join(' ');
 const CUSTOMER_PAYMENT_HISTORY_SUMMARY_SELECT =
@@ -169,31 +174,6 @@ const checkoutConflict = (message, code = CHECKOUT_DUPLICATE_ERROR_CODE) => {
   err.statusCode = 409;
   err.code = code;
   return err;
-};
-
-const buildCheckoutReference = ({
-  order,
-  invoiceRecordId,
-  billingVersion,
-  grandTotal,
-  amountCollected,
-  metadataExtra = {},
-}) => {
-  const provided = String(metadataExtra.checkoutReference || '').trim();
-  if (provided) return provided;
-  const orderId = order?._id?.toString?.() || String(order?._id || 'unknown-order');
-  const checkoutScope = invoiceRecordId
-    ? `invoice:${invoiceRecordId}`
-    : billingVersion
-      ? `billing-v:${billingVersion}`
-      : 'direct-pos';
-  return [
-    'pos-checkout',
-    orderId,
-    checkoutScope,
-    normalizeMoney(grandTotal).toFixed(2),
-    normalizeMoney(amountCollected).toFixed(2),
-  ].join(':');
 };
 
 const isPickupQueueCheckoutContext = (order) => {
@@ -642,7 +622,13 @@ export const createStripePaymentIntent = async (req, res, next) => {
 
     const invoiceId = order.invoiceId || generateInvoiceId();
     if (!order.invoiceId) {
-      order.invoiceId = invoiceId;
+      if (billingVersion) {
+    order.items = allItems.map(item => ({
+      product: item.serviceId || undefined, name: item.name, price: item.price, quantity: item.quantity,
+    }));
+    order.serviceType = allItems.map(item => item.name).join(', ');
+  }
+  order.invoiceId = invoiceId;
       await order.save();
     }
 
@@ -716,7 +702,13 @@ export const createStripeCheckoutSession = async (req, res, next) => {
 
     const invoiceId = order.invoiceId || generateInvoiceId();
     if (!order.invoiceId) {
-      order.invoiceId = invoiceId;
+      if (billingVersion) {
+    order.items = allItems.map(item => ({
+      product: item.serviceId || undefined, name: item.name, price: item.price, quantity: item.quantity,
+    }));
+    order.serviceType = allItems.map(item => item.name).join(', ');
+  }
+  order.invoiceId = invoiceId;
       await order.save();
     }
 
@@ -831,7 +823,13 @@ export const createLocalPaymentPlaceholder = async (req, res, next) => {
 
     const invoiceId = order.invoiceId || generateInvoiceId();
     if (!order.invoiceId) {
-      order.invoiceId = invoiceId;
+      if (billingVersion) {
+    order.items = allItems.map(item => ({
+      product: item.serviceId || undefined, name: item.name, price: item.price, quantity: item.quantity,
+    }));
+    order.serviceType = allItems.map(item => item.name).join(', ');
+  }
+  order.invoiceId = invoiceId;
       await order.save();
     }
 
@@ -1219,6 +1217,11 @@ export const getMyPayments = async (req, res, next) => {
 
     const normalizationStartedAt = performance.now();
     const payments = populatedPayments.map((payment) => {
+      const saved = payment.receiptSnapshot;
+      const invoice = invoices.get(String(payment._id));
+      const taxSummary = customerReceiptEligible(payment) && payment.transactionType !== 'reservation_fee'
+        ? recordedTaxRow(saved?.tax ?? invoice?.taxAmount ?? payment.taxVatAmount, saved?.taxTreatment ?? invoice?.taxTreatment)
+        : null;
       const transaction = buildLedgerTransaction(payment, {
         orderPayments: byOrder.get(String(payment.order?._id || payment.order || '')) || [],
       });
@@ -1240,10 +1243,12 @@ export const getMyPayments = async (req, res, next) => {
         method: transaction.method,
         vehicleInfo: transaction.vehicleInfo,
         vehiclePlate: transaction.vehiclePlate,
-        services: transaction.services,
-        outstandingBalance: transaction.outstandingBalance,
-        receiptAvailable: Boolean(reservationReceiptNumber(payment)) || invoices.has(String(payment._id)),
-        receiptNumber: reservationReceiptNumber(payment) || invoices.get(String(payment._id))?.invoiceNumber || null,
+        services: saved?.receiptKind === 'reservation_payment' && saved.servicePackage
+          ? [{ name: saved.servicePackage }] : transaction.services,
+        ...(taxSummary && { taxSummary }),
+        outstandingBalance: saved?.bookingBalanceAtIssue ?? saved?.balanceDue ?? transaction.outstandingBalance,
+        receiptAvailable: (customerReceiptEligible(payment) && Boolean(payment.receiptSnapshot)) || Boolean(reservationReceiptNumber(payment)) || invoices.has(String(payment._id)),
+        receiptNumber: (customerReceiptEligible(payment) && payment.receiptSnapshot?.receiptNumber) || reservationReceiptNumber(payment) || invoices.get(String(payment._id))?.invoiceNumber || null,
       };
     });
     const postedPayments = summaryRows.filter((payment) =>
@@ -1597,6 +1602,7 @@ export const runPosCheckoutCore = async ({
   subtotal: subtotalIn,
   discountAmount: discountAmountIn,
   discount,
+  taxTreatment = 'exclusive',
   taxVatAmount = 0,
   additionalFees = 0,
   downpayment = 0,
@@ -1622,6 +1628,10 @@ export const runPosCheckoutCore = async ({
   const subtotal = normalizeMoney(subtotalIn);
   const discountAmount = normalizeMoney(discountAmountIn);
   const taxVat = normalizeMoney(taxVatAmount);
+  if (!['inclusive', 'exclusive'].includes(taxTreatment) ||
+      (taxTreatment === 'inclusive' && taxVat > normalizeMoney(subtotal - discountAmount))) {
+    throw Object.assign(new Error('Invalid tax treatment or included tax exceeds the discounted charges.'), { statusCode: 400 });
+  }
   const fees = normalizeMoney(additionalFees);
   const grandTotal = normalizeMoney(grandTotalIn);
   const requestedBalance = normalizeMoney(balanceDueIn);
@@ -1650,14 +1660,7 @@ export const runPosCheckoutCore = async ({
     throw err;
   }
 
-  const checkoutReference = buildCheckoutReference({
-    order,
-    invoiceRecordId,
-    billingVersion,
-    grandTotal,
-    amountCollected,
-    metadataExtra,
-  });
+  const checkoutReference = `pos-final:${order._id}`;
 
   const checkoutStatus = String(order.status || '').toLowerCase().replace(/-/g, '_');
   if (checkoutStatus === 'released' || checkoutStatus === 'completed') {
@@ -1772,7 +1775,7 @@ export const runPosCheckoutCore = async ({
     stepMs: (Number(process.hrtime.bigint() - inventoryScanStartedAt) / 1e6).toFixed(1),
   });
 
-  const resolvedStaffId = staffId || req.user?.id || null;
+  const resolvedStaffId = req.user?.id || null;
   let staffUser = null;
   if (resolvedStaffId) {
     staffUser = await timedPosPaymentStep(
@@ -1795,8 +1798,22 @@ export const runPosCheckoutCore = async ({
   logCheckoutPhase(trace, 'payment creation', 'start');
   const paymentCreateStartedAt = process.hrtime.bigint();
   try {
+    const issuedAt = new Date();
+    const receiptSnapshot = issueServiceReceipt({
+      order, staffName: staffUser?.name || req.user?.name, issuedAt, invoiceId,
+      invoiceNumber: metadataExtra.invoiceRecordNumber, items: allItems, priorLedger: existingLedgerRows,
+      financials: {
+        subtotal, discount: discountAmount, discountDetails: discount ? {
+          discountType: discount.discountType, value: discount.value, reason: discount.reason,
+        } : null,
+        tax: taxVat, taxTreatment, additionalFees: fees, serviceTotal: grandTotal,
+        priorPayments: dp, totalPaid: amountCollected, balanceDue: balanceRemaining,
+        paymentMethod, splitPayments, cashReceived: ['cash', 'split'].includes(paymentMethod) && cashReceived != null ? Number(cashReceived) : null,
+        changeGiven, paymentReference: paymentMethod === 'gcash' ? normalizedPaymentReference : null,
+      },
+    });
     payment = await Payment.create({
-      invoiceId,
+      receiptSnapshot, invoiceId,
       order: order._id,
       customer: order.customer?._id || order.customer,
       vehicle: order.vehicle || null,
@@ -1823,10 +1840,10 @@ export const runPosCheckoutCore = async ({
       paymentReference: paymentMethod === 'gcash' ? normalizedPaymentReference : null,
       checkoutReference,
       idempotencyKey: metadataExtra.idempotencyKey || null,
-      staffAssigned: resolvedStaffId,
+      staffAssigned: staffId || resolvedStaffId,
       submittedAt: new Date(),
       reviewedAt: new Date(),
-      effectiveAt: new Date(),
+      effectiveAt: issuedAt,
       reviewedBy: resolvedStaffId,
       discount: discount && discount.value > 0 ? discount : null,
       splitPayments: paymentMethod === 'split' ? splitPayments : [],
@@ -1891,6 +1908,12 @@ export const runPosCheckoutCore = async ({
     throw error;
   }
 
+  if (billingVersion) {
+    order.items = allItems.map(item => ({
+      product: item.serviceId || undefined, name: item.name, price: item.price, quantity: item.quantity,
+    }));
+    order.serviceType = allItems.map(item => item.name).join(', ');
+  }
   order.invoiceId = invoiceId;
   order.paymentStatus = balanceRemaining <= 0 ? 'paid' : 'partially_paid';
   order.paymentMethod = paymentMethod;
@@ -2173,6 +2196,7 @@ export const runPosCheckoutCore = async ({
   const linkedVehicle =
     order.vehicle && typeof order.vehicle === 'object' ? order.vehicle : {};
   const receiptData = {
+    receiptSnapshot: presentIssuedReceipt(payment.receiptSnapshot),
     transactionId: invoiceId,
     paymentId: payment._id,
     customerName: order.customer?.name || order.customerName || 'Walk-in Customer',
@@ -2259,6 +2283,7 @@ export const createPOSTransaction = async (req, res, next) => {
       paymentReference,
       addons = [],
       splitPayments = [],
+      taxTreatment = 'exclusive',
       taxVatAmount: bodyTax = 0,
       additionalFees: bodyFees = 0,
       downpayment: bodyDp = 0,
@@ -2299,8 +2324,8 @@ export const createPOSTransaction = async (req, res, next) => {
           ? String(i.serviceId || i.id)
           : null,
         name: i.name,
-        price: Number(i.price),
-        quantity: i.quantity || 1,
+        price: normalizeMoney(i.price),
+        quantity: Math.max(1, Math.floor(Number(i.quantity)) || 1),
         isAddon: false,
       })),
       ...addons.map((a) => ({
@@ -2308,32 +2333,33 @@ export const createPOSTransaction = async (req, res, next) => {
           ? String(a.serviceId || a.id)
           : null,
         name: a.name,
-        price: Number(a.price),
-        quantity: a.quantity || 1,
+        price: normalizeMoney(a.price),
+        quantity: Math.max(1, Math.floor(Number(a.quantity)) || 1),
         isAddon: true,
       })),
     ];
 
     const lineItemsForTotals = allItems.map((i) => ({
       unitPrice: normalizeMoney(i.price),
-      quantity: i.quantity || 1,
+      quantity: Math.max(1, Math.floor(Number(i.quantity)) || 1),
     }));
-    const subtotalRaw = lineItemsForTotals.reduce((sum, li) => sum + li.unitPrice * li.quantity, 0);
-    const subtotal = normalizeMoney(subtotalRaw);
+
     const discountForCalc =
       discount && Number(discount.value) > 0 ? discount : { discountType: 'fixed', value: 0 };
-    const discountAmount = normalizeMoney(computeDiscountAmount(subtotal, discountForCalc));
+
     const taxVat = normalizeMoney(bodyTax);
     const fees = normalizeMoney(bodyFees);
     const dp = normalizeMoney(bodyDp);
     const computed = computeBillingTotals({
       lineItems: lineItemsForTotals,
       discount: discountForCalc,
+      taxTreatment,
       taxVatAmount: taxVat,
       additionalFees: fees,
       downpayment: dp,
     });
 
+    const { subtotal, discountTotal: discountAmount } = computed;
     const discountObj = discount && Number(discount.value) > 0 ? discount : null;
 
     const { payment, receiptData, inventoryWarnings, invoiceId } = await runPosCheckoutCore({
@@ -2343,6 +2369,7 @@ export const createPOSTransaction = async (req, res, next) => {
       subtotal,
       discountAmount,
       discount: discountObj,
+      taxTreatment,
       taxVatAmount: taxVat,
       additionalFees: fees,
       downpayment: dp,
@@ -2435,6 +2462,7 @@ export const getReceiptData = async (req, res, next) => {
       : {};
 
     const receiptData = {
+      receiptSnapshot: presentIssuedReceipt(payment.receiptSnapshot),
       transactionId: payment.invoiceId,
       paymentId: payment._id,
       customerName: payment.customer?.name || payment.order?.customerName || 'Walk-in Customer',

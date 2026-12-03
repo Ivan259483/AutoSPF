@@ -93,7 +93,7 @@ export function OfficialPaymentReceipt({ receipt }: { receipt: PaymentReceipt })
           <Text style={styles.receiptTitle}>{presentation.title}</Text>
           <Text style={styles.digitalCopy}>Digital Copy</Text>
           <View style={styles.metaBlock}>
-            <DetailLine label="Receipt Number" value={receipt.receiptNumber} />
+            <DetailLine label={receipt.invoiceNumber === receipt.receiptNumber ? 'Shared Invoice Reference' : 'Receipt Number'} value={receipt.receiptNumber} />
             <DetailLine label="Booking Reference" value={bookingReference} />
             <DetailLine label="Date Issued" value={issued.date} />
           </View>
@@ -107,7 +107,8 @@ export function OfficialPaymentReceipt({ receipt }: { receipt: PaymentReceipt })
               <DetailLine label="Time Issued" value={issued.time} />
               {receipt.paymentDate ? <DetailLine label="Payment Date" value={`${paid.date} ${paid.time}`} /> : null}
               <DetailLine label="Order Number" value={receipt.orderNumber} />
-              <DetailLine label="Served By" value={receipt.staffName || companyName} />
+              {receipt.invoiceNumber && receipt.invoiceNumber !== receipt.receiptNumber && <DetailLine label="Service Invoice" value={receipt.invoiceNumber} />}
+              <DetailLine label="Served By" value={receipt.staffName || 'Staff name unavailable'} />
             </View>
           </View>
 
@@ -137,7 +138,7 @@ export function OfficialPaymentReceipt({ receipt }: { receipt: PaymentReceipt })
               key={`${line.name}-${index}`}
               style={[styles.tableRow, index === receipt.lineItems.length - 1 && styles.tableRowLast]}
             >
-              <Text style={[styles.tableServiceText, styles.colService]}>{line.name}</Text>
+              <Text style={[styles.tableServiceText, styles.colService]}>{line.isAddon ? 'Additional service · ' : ''}{line.name}</Text>
               <Text style={[styles.tableCellText, styles.colQty]}>{line.quantity}</Text>
               <Text style={[styles.tableCellText, styles.colUnit]}>{formatPeso(line.unitPrice)}</Text>
               <Text style={[styles.tableAmountText, styles.colAmount]}>{formatPeso(line.amount)}</Text>
@@ -154,7 +155,7 @@ export function OfficialPaymentReceipt({ receipt }: { receipt: PaymentReceipt })
                 <Text style={styles.paymentItemValue}>{receiptPaymentMethodLabel(receipt.paymentMethod)}</Text>
               </View>
               <View style={[styles.paymentItem, styles.paymentItemBordered]}>
-                <Text style={styles.paymentItemLabel}>Payment Status</Text>
+                <Text style={styles.paymentItemLabel}>{receipt.receiptKind === 'reservation_payment' ? 'Reservation fee status' : 'Payment status'}</Text>
                 <View style={[styles.statusPill, paidStatus && styles.statusPillPaid]}>
                   <Text style={[styles.statusPillText, paidStatus && styles.statusPillTextPaid]}>{paymentStatus}</Text>
                 </View>
@@ -177,7 +178,7 @@ export function OfficialPaymentReceipt({ receipt }: { receipt: PaymentReceipt })
               <SummaryRowView key={row.label} {...row} />
             ))}
             <SummaryRowView label={presentation.collectedLabel} value={presentation.collectedAmount} highlight />
-            {receipt.balanceDue ? <SummaryRowView label="Remaining Balance" value={receipt.balanceDue} /> : null}
+            {!receipt.summaryRows && receipt.balanceDue ? <SummaryRowView label="Remaining Balance" value={receipt.balanceDue} /> : null}
           </View>
         </View>
 

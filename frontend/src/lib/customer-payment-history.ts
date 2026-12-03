@@ -15,13 +15,16 @@ export interface CustomerPaymentTransaction {
   vehicleInfo: string;
   vehiclePlate: string;
   services: { name: string }[];
+  taxSummary?: { label: string; value: number };
   receiptAvailable: boolean;
   receiptNumber: string | null;
 }
 
 export interface CustomerPaymentReceipt {
+  summaryRows?: { label: string; value: number; negative?: boolean }[];
   receiptKind?: "reservation_payment" | "official_service";
   receiptNumber: string;
+  invoiceNumber?: string;
   transactionNumber: string;
   transactionType: string;
   bookingReference?: string;
@@ -44,10 +47,13 @@ export interface CustomerPaymentReceipt {
   company: { name: string; address: string; phone: string; email: string };
   lineItems: {
     name: string;
+    isAddon?: boolean;
     quantity: number;
     unitPrice: number;
     amount: number;
   }[];
+  originalBookingTotal?: number | null;
+  discountDetails?: { discountType?: "fixed" | "percent"; value?: number; reason?: string } | null;
   subtotal: number;
   discount: number;
   tax: number;
@@ -71,8 +77,10 @@ export function officialReceiptFromCustomerPayment(
       receipt.serviceTotal - receipt.priorPayments - receipt.totalPaid,
   );
   return {
+    summaryRows: receipt.summaryRows,
     receiptKind: receipt.receiptKind || (receipt.transactionType === "reservation_fee" ? "reservation_payment" : "official_service"),
     receiptNumber: receipt.receiptNumber,
+    invoiceNumber: receipt.invoiceNumber,
     orderNumber: receipt.orderNumber,
     bookingReference: receipt.bookingReference,
     issuedAt: receipt.issuedAt || receipt.paymentDate,
@@ -86,7 +94,8 @@ export function officialReceiptFromCustomerPayment(
     vehicleColor: receipt.vehicle.color,
     vehicleClass: receipt.vehicle.classification,
     lineItems: receipt.lineItems.map((line) => ({
-      name: line.name,
+      name: line.isAddon ? `Additional service · ${line.name}` : line.name,
+      amount: line.amount,
       qty: line.quantity,
       unitPrice: line.unitPrice,
     })),

@@ -1,3 +1,5 @@
+import { PaymentDocumentDialog } from '@/components/sales/billing/PaymentDocument';
+import type { CustomerPaymentReceipt } from '@/lib/customer-payment-history';
 import { useRef } from 'react';
 import { jsPDF } from 'jspdf';
 import { X, Printer, Download } from 'lucide-react';
@@ -5,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { resolveReceiptPhone } from '@/lib/receipt-phone';
 
 export interface ReceiptData {
+    receiptSnapshot?: CustomerPaymentReceipt;
     transactionId: string;
     paymentId?: string;
     customerName: string;
@@ -79,6 +82,7 @@ const firstDisplayValue = (...values: unknown[]) => {
 
 export function POSReceipt({ receipt, businessName = 'AutoSPF+', businessAddress, businessPhone, onClose }: POSReceiptProps) {
     const receiptRef = useRef<HTMLDivElement>(null);
+    if (receipt.receiptSnapshot) return <PaymentDocumentDialog snapshot={receipt.receiptSnapshot} onClose={onClose} />;
     const customerPhone = resolveReceiptPhone(receipt);
     const discountAmount = receipt.discount?.amount ?? receipt.discountAmount ?? 0;
     const taxAmount = receipt.taxVatAmount ?? receipt.taxAmount ?? 0;

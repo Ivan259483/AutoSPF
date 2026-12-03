@@ -10,6 +10,8 @@ process.env.ENCRYPTION_KEY ||= '12345678901234567890123456789012';
 process.env.RESEND_API_KEY ||= 're_test_mobile_customer_auth';
 process.env.RESEND_FROM_EMAIL ||= 'security@example.test';
 process.env.NODE_ENV = 'test';
+// This suite creates lifecycle state in its isolated MongoMemoryServer.
+process.env.LOCAL_ATLAS_SAFE_START = 'false';
 
 const nativeFetch = globalThis.fetch.bind(globalThis);
 const sentEmails = [];

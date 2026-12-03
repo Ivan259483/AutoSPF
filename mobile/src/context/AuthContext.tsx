@@ -24,6 +24,23 @@ const SENSITIVE_CUSTOMER_STORAGE_KEYS = [
   BOOKING_DRAFT_STORAGE_KEY,
 ];
 
+function isRejectedSession(error: unknown): boolean {
+  const failure = error as {
+    code?: string;
+    response?: { status?: number; data?: { code?: string; message?: string } };
+  } | null;
+  const status = failure?.response?.status;
+  const code = failure?.response?.data?.code || failure?.code;
+  return status === 401
+    || (status === 404 && failure?.response?.data?.message === 'User not found')
+    || (
+      (status === 403 || status === undefined)
+      && ['MOBILE_CUSTOMER_ONLY', 'ACCOUNT_INACTIVE', 'USER_DELETED',
+        'ACCOUNT_PENDING_VERIFICATION', 'auth/user-disabled', 'auth/user-token-expired',
+        'auth/invalid-user-token', 'auth/user-not-found'].includes(code || '')
+    );
+}
+
 type AuthResult = {
   success: boolean;
   message?: string;
@@ -62,6 +79,8 @@ type AuthContextType = {
   profile: MobileProfile | null;
   token: string | null;
   initialized: boolean;
+  sessionRestoreUnavailable: boolean;
+  retrySessionRestore: () => void;
   pendingLoginOtp: PendingLoginOtp | null;
   loginOtpVerified: boolean;
   signIn: (email: string, password: string) => Promise<AuthResult>;
@@ -83,6 +102,8 @@ const AuthContext = createContext<AuthContextType>({
   profile: null,
   token: null,
   initialized: false,
+  sessionRestoreUnavailable: false,
+  retrySessionRestore: () => {},
   pendingLoginOtp: null,
   loginOtpVerified: false,
   signIn: async () => ({ success: false }),
@@ -134,6 +155,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [profile, setProfile] = useState<MobileProfile | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [initialized, setInitialized] = useState(false);
+  const [sessionRestoreUnavailable, setSessionRestoreUnavailable] = useState(false);
+  const [restoreAttempt, setRestoreAttempt] = useState(0);
   const [pendingLoginOtp, setPendingLoginOtp] = useState<PendingLoginOtp | null>(null);
   const [loginOtpVerified, setLoginOtpVerified] = useState(false);
   const signOutPromiseRef = useRef<Promise<void> | null>(null);
@@ -144,39 +167,36 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     aiScanStore.reset();
   }, [queryClient]);
 
-  useEffect(() => {
-    setAuthInvalidHandler(async ({ path, message }) => {
-      if (__DEV__) {
-        console.warn(`[AuthContext] Invalid session detected from ${path}: ${message}`);
+  const rejectSession = useCallback(async () => {
+    const cleanupResults = await Promise.allSettled([
+      authService.clearLocalSession(),
+      clearQueue(),
+      AsyncStorage.multiRemove(SENSITIVE_CUSTOMER_STORAGE_KEYS),
+    ]);
+    cleanupResults.forEach((result) => {
+      if (result.status === 'rejected' && __DEV__) {
+        console.warn('[AuthContext] Forced sign-out cleanup warning:', getApiErrorMessage(result.reason));
       }
-      const cleanupResults = await Promise.allSettled([
-        authService.clearLocalSession(),
-        clearQueue(),
-        AsyncStorage.multiRemove(SENSITIVE_CUSTOMER_STORAGE_KEYS),
-      ]);
-      cleanupResults.forEach((result) => {
-        if (result.status === 'rejected' && __DEV__) {
-          console.warn(
-            '[AuthContext] Forced sign-out cleanup warning:',
-            getApiErrorMessage(result.reason)
-          );
-        }
-      });
-
-      clearCustomerRuntimeState();
-      setSession(null);
-      setUser(null);
-      setToken(null);
-      setBackendUser(null);
-      setProfile(null);
-      setPendingLoginOtp(null);
-      setLoginOtpVerified(false);
     });
 
-    return () => {
-      setAuthInvalidHandler(null);
-    };
+    clearCustomerRuntimeState();
+    setSession(null);
+    setUser(null);
+    setToken(null);
+    setBackendUser(null);
+    setProfile(null);
+    setPendingLoginOtp(null);
+    setLoginOtpVerified(false);
+    setSessionRestoreUnavailable(false);
   }, [clearCustomerRuntimeState]);
+
+  useEffect(() => {
+    setAuthInvalidHandler(({ path }) => {
+      if (__DEV__) console.warn(`[AuthContext] Invalid session detected from ${path}`);
+      return rejectSession();
+    });
+    return () => setAuthInvalidHandler(null);
+  }, [rejectSession]);
 
   const applyState = (
     firebaseUser: FirebaseUser | null,
@@ -190,73 +210,75 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setProfile(toProfile(firebaseUser, nextBackendUser));
   };
 
+  const retrySessionRestore = () => {
+    setInitialized(false);
+    setRestoreAttempt(attempt => attempt + 1);
+  };
+
   useEffect(() => {
+    let subscribed = true;
+    let generation = 0;
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (!firebaseUser) {
-        // No Firebase session — check if an email/password user has a cached JWT.
-        // Email-registered users never have a Firebase account; their session
-        // lives only in SecureStore (token + backendUser).
-        try {
+      const attempt = ++generation;
+      const isCurrent = () => subscribed && attempt === generation;
+      try {
+        if (firebaseUser) {
+          const restored = await authService.bootstrapFromFirebaseUser(firebaseUser);
+          if (!isCurrent()) return;
+          setPendingLoginOtp(null);
+          setLoginOtpVerified(false);
+          await authStorage.clearPendingLoginOtp();
+          if (!isCurrent()) return;
+          applyState(firebaseUser, restored.token, restored.backendUser);
+        } else {
           const [cachedToken, cachedChallenge, cachedOtpVerified] = await Promise.all([
             authStorage.getToken(),
             authStorage.getPendingLoginOtp(),
             authStorage.isLoginOtpVerified(),
           ]);
+          if (!isCurrent()) return;
           if (cachedToken && cachedOtpVerified) {
-            if (__DEV__) console.log('[AuthContext] Validating stored email session with backend');
             const restored = await authService.restoreStoredSession();
+            if (!isCurrent()) return;
+            await authStorage.clearPendingLoginOtp();
+            if (!isCurrent()) return;
             setPendingLoginOtp(null);
             setLoginOtpVerified(true);
-            await authStorage.clearPendingLoginOtp();
             applyState(null, restored.token, restored.backendUser);
           } else {
-            if (cachedToken) {
-              await authService.clearLocalSession();
-            }
+            if (cachedToken) await authService.clearLocalSession();
+            if (!isCurrent()) return;
             applyState(null, null, null);
             setLoginOtpVerified(false);
-            if (cachedChallenge && cachedChallenge.challengeExpiresAt > Date.now()) {
-              setPendingLoginOtp(cachedChallenge);
-            } else {
-              setPendingLoginOtp(null);
-              if (cachedChallenge) await authStorage.clearPendingLoginOtp();
-            }
+            const liveChallenge = cachedChallenge && cachedChallenge.challengeExpiresAt > Date.now();
+            setPendingLoginOtp(liveChallenge ? cachedChallenge : null);
+            if (cachedChallenge && !liveChallenge) await authStorage.clearPendingLoginOtp();
           }
-        } catch (error) {
-          if (__DEV__) console.warn('[AuthContext] Stored session rejected:', getApiErrorMessage(error));
-          await authService.clearLocalSession().catch(() => {});
-          await clearQueue().catch(() => {});
+        }
+        if (isCurrent()) setSessionRestoreUnavailable(false);
+      } catch (error) {
+        if (!isCurrent()) return;
+        if (__DEV__) console.warn('[AuthContext] Session validation failed:', getApiErrorMessage(error));
+        if (isRejectedSession(error)) {
+          await rejectSession();
+        } else {
+          // Keep the persisted session and offline queue. Protected routes
+          // remain gated until the live account can be verified.
           applyState(null, null, null);
           setPendingLoginOtp(null);
           setLoginOtpVerified(false);
+          setSessionRestoreUnavailable(true);
         }
-        setInitialized(true);
-        return;
-      }
-
-      try {
-        setPendingLoginOtp(null);
-        setLoginOtpVerified(false);
-        await authStorage.clearPendingLoginOtp();
-        const bootstrapped = await authService.bootstrapFromFirebaseUser(firebaseUser);
-        applyState(firebaseUser, bootstrapped.token, bootstrapped.backendUser);
-      } catch (error) {
-        const msg = getApiErrorMessage(error);
-        console.warn('[AuthContext] Bootstrap failed:', msg);
-        // Session restoration is fail-closed: protected routes never render
-        // from cached role data when the authoritative check did not succeed.
-        await authService.clearLocalSession().catch(() => {});
-        await clearQueue().catch(() => {});
-        applyState(null, null, null);
       } finally {
-        setInitialized(true);
+        if (isCurrent()) setInitialized(true);
       }
     });
 
     return () => {
+      subscribed = false;
       unsubscribe();
     };
-  }, []);
+  }, [rejectSession, restoreAttempt]);
 
   const signIn = async (email: string, password: string): Promise<AuthResult> => {
     try {
@@ -487,23 +509,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const refreshProfile = async (): Promise<void> => {
-    if (!user) {
-      // Email/password user — validate the stored JWT and current DB role.
-      try {
-        const restored = await authService.restoreStoredSession();
-        applyState(null, restored.token, restored.backendUser);
-      } catch (error) {
-        console.warn('Failed to refresh email user profile:', getApiErrorMessage(error));
-        await signOut();
-      }
-      return;
-    }
-
+    if (!token) return;
     try {
-      const result = await authService.bootstrapFromFirebaseUser(user);
-      applyState(user, result.token, result.backendUser);
+      const restored = await authService.restoreStoredSession();
+      applyState(user, restored.token, restored.backendUser);
     } catch (error) {
-      console.warn('Failed to refresh profile:', getApiErrorMessage(error));
+      if (__DEV__) console.warn('[AuthContext] Profile validation failed:', getApiErrorMessage(error));
+      if (isRejectedSession(error)) await rejectSession();
     }
   };
 
@@ -588,6 +600,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         profile,
         token,
         initialized,
+        sessionRestoreUnavailable,
+        retrySessionRestore,
         pendingLoginOtp,
         loginOtpVerified,
         signIn,

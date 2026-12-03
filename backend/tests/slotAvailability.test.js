@@ -1588,6 +1588,10 @@ test('lowering capacity does not block approval of an appointment that already o
   assert.equal(approvedPayment.status, 'succeeded');
   assert.equal(approvedPayment.amountVerified, 500);
   assert.equal(approvedPayment.metadata.remainingBalance, 500);
+  assert.equal(approvedPayment.receiptSnapshot.originalBookingTotal, 1000);
+  assert.equal(approvedPayment.receiptSnapshot.bookingBalanceAtIssue, 500);
+  assert.equal(approvedPayment.receiptSnapshot.totalPaid, 500);
+  assert.equal(approvedPayment.receiptSnapshot.staffName, administrator.name);
 
   const slot = (await getSlotsForDate(MONDAY)).slots.find(
     (row) => row.time === '08:00',

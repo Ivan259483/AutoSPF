@@ -10,7 +10,10 @@ import ChatConversation from '../models/chatConversation.model.js';
 import Notification from '../models/notification.model.js';
 import Setting from '../models/setting.model.js';
 import InventoryTransaction from '../models/inventoryTransaction.model.js';
+import Billing from '../models/billing.model.js';
+import { computeBillingTotals } from '../utils/billingTotals.js';
 import Payment from '../models/payment.model.js';
+import { issueReservationReceipt, issueOrderPaymentReceipt, issueServiceReceipt } from '../utils/issuedReceipt.utils.js';
 import InvoiceRecord from '../models/invoiceRecord.model.js';
 import emailService from '../utils/emailService.utils.js';
 import { getIO } from '../utils/socket.utils.js';
@@ -818,7 +821,7 @@ async function attachLatestReceiptRecords(orderRows = []) {
           order: { $in: receiptOrderIds },
         })
           .select(
-            '_id order invoiceId items subtotal discount discountAmount taxVatAmount additionalFees ' +
+            '_id order invoiceId items receiptSnapshot subtotal discount discountAmount taxVatAmount additionalFees ' +
             'downpayment grandTotal amount amountSubmitted amountVerified amountPaid balanceRemaining method status ' +
             'transactionType paymentReference submittedAt reviewedAt reviewedBy reviewReason staffAssigned createdAt'
           )
@@ -3342,6 +3345,7 @@ export const assignDetailerAndMarkPaid = async (req, res, next) => {
       const ledger = summarizeLedgerRows(ledgerRows, getOrderServiceTotal(order));
       if (ledger.outstandingBalance > 0) {
         await createVerifiedLedgerPayment({
+          issueReceipt: (payment, rows, before) => issueOrderPaymentReceipt(order, req.user.name, payment, rows, before),
           order,
           amount: ledger.outstandingBalance,
           expectedAmount: ledger.outstandingBalance,
@@ -4572,6 +4576,7 @@ export const operateCheckIn = async (req, res, next) => {
     }
     if (additionalAmountDue > 0) {
       await createVerifiedLedgerPayment({
+        issueReceipt: (payment, rows, before) => issueOrderPaymentReceipt(order, req.user.name, payment, rows, before),
         order,
         amount: additionalAmountDue,
         expectedAmount: additionalAmountDue,
@@ -4742,7 +4747,7 @@ export const operateFinalPayment = async (req, res, next) => {
   try {
     const { id } = req.params;
     const { finalPaymentAmount, paymentMethod } = req.body;
-    let order = await Order.findById(id);
+    const order = await Order.findById(id).populate('customer', 'name email phone').populate('vehicle', 'year make model plateNumber color vehicleType');
 
     if (!order) return res.status(404).json({ message: 'Order not found' });
     // Allow 'received', 'in_progress', 'completed' to move to 'paid' early if they want, but typically 'completed'
@@ -4752,7 +4757,16 @@ export const operateFinalPayment = async (req, res, next) => {
 
     const prevPayStatus = order.status;
     const ledgerRows = await getOrderLedger(order._id);
-    const ledger = summarizeLedgerRows(ledgerRows, getOrderServiceTotal(order));
+    const billing = await Billing.findOne({ order: id });
+    const prior = summarizeLedgerRows(ledgerRows).netVerified;
+    const totals = billing?.lineItems?.length ? computeBillingTotals({
+      lineItems: billing.lineItems, discount: billing.discount, taxTreatment: billing.taxTreatment,
+      taxVatAmount: billing.taxVatAmount, additionalFees: billing.additionalFees, downpayment: prior,
+    }) : null;
+    if (req.body.expectedVersion != null && req.body.expectedVersion !== billing?.version) {
+      return res.status(409).json({ success: false, message: 'Billing changed. Review the updated charges.' });
+    }
+    const ledger = summarizeLedgerRows(ledgerRows, totals?.grandTotal ?? getOrderServiceTotal(order));
     if (ledger.outstandingBalance <= 0) {
       return res.status(409).json({ success: false, message: 'This booking has no outstanding balance.' });
     }
@@ -4772,7 +4786,39 @@ export const operateFinalPayment = async (req, res, next) => {
         message: 'Payment method is required and must be cash or gcash.',
       });
     }
-    await createVerifiedLedgerPayment({
+    const cash = canonicalPaymentMethod === 'cash' && req.body.cashReceived != null ? Number(req.body.cashReceived) : null;
+    const reference = canonicalPaymentMethod === 'gcash' ? String(req.body.paymentReference || '').trim() : null;
+    if (cash != null && (!Number.isFinite(cash) || cash < submitted)) {
+      return res.status(400).json({ success: false, message: 'Insufficient cash received.' });
+    }
+    if (totals && billing.taxTreatment === 'inclusive' && totals.taxVatTotal > totals.subtotal - totals.discountTotal) {
+      return res.status(400).json({ success: false, message: 'Included tax exceeds the discounted charges.' });
+    }
+    const items = billing?.lineItems?.map(line => ({
+      name: line.name, serviceId: line.serviceId, price: line.unitPrice, quantity: line.quantity, isAddon: line.isAddon,
+    })) || [];
+    if (totals) {
+      order.subtotal = totals.subtotal;
+      order.discountAmount = totals.discountTotal;
+      order.taxVatAmount = totals.taxVatTotal;
+      order.additionalFees = totals.additionalFeesTotal;
+      order.totalAmount = order.totalPrice = order.serviceTotal = totals.grandTotal;
+      order.items = items.map(item => ({ ...item, product: item.serviceId || undefined }));
+    }
+    const payment = await createVerifiedLedgerPayment({
+      items, paymentReference: reference || undefined,
+      issueReceipt: (entry, rows, before) => totals ? issueServiceReceipt({
+        order, staffName: req.user.name, issuedAt: entry.effectiveAt, invoiceId: entry.invoiceId, items, priorLedger: rows,
+        financials: {
+          subtotal: totals.subtotal, discount: totals.discountTotal, discountDetails: billing.discount?.toObject?.() || billing.discount,
+          tax: totals.taxVatTotal, taxTreatment: billing.taxTreatment, additionalFees: totals.additionalFeesTotal,
+          serviceTotal: totals.grandTotal, priorPayments: before.netVerified, totalPaid: entry.amountPaid,
+          balanceDue: entry.balanceRemaining, paymentMethod: canonicalPaymentMethod, paymentReference: reference,
+          cashReceived: cash, changeGiven: cash == null ? null : roundMoney(cash - submitted),
+        },
+      }) : issueOrderPaymentReceipt(order, req.user.name, {
+        ...entry, cashReceived: cash, changeGiven: cash == null ? null : roundMoney(cash - entry.amountPaid),
+      }, rows, before),
       order,
       amount: ledger.outstandingBalance,
       expectedAmount: ledger.outstandingBalance,
@@ -4780,8 +4826,15 @@ export const operateFinalPayment = async (req, res, next) => {
       actorId: req.user.id,
       provider: 'pos',
       transactionType: ledger.netVerified > 0 ? 'service_balance' : 'full_service_payment',
+      checkoutReference: `pos-final:${order._id}`,
       metadata: { finalPayment: true, orderNumber: order.orderNumber },
     });
+    if (totals) {
+      billing.downpayment = prior;
+      billing.computed = totals;
+      billing.status = 'checked_out';
+      await billing.save();
+    }
     const closedTracking = closeCustomerLiveTracking(order, {
       reason: LIVE_TRACKING_CLOSE_REASONS.PAYMENT_SETTLED,
       closedBy: req.user?.name || req.user?.id || 'POS',
@@ -4792,7 +4845,7 @@ export const operateFinalPayment = async (req, res, next) => {
 
     // Auto-generate Warranty + Receipt PDF right at Payment Stage
     try {
-      const warrantyUrl = await generateWarrantyPDF(order);
+      const warrantyUrl = await generateWarrantyPDF(order, payment.receiptSnapshot);
       if (warrantyUrl) {
         if (!order.warrantyAndReceipt) order.warrantyAndReceipt = {};
         order.warrantyAndReceipt.warrantyPdf = warrantyUrl;
@@ -4822,7 +4875,7 @@ export const operateFinalPayment = async (req, res, next) => {
       referenceId: order._id,
     });
 
-    res.json({ success: true, data: order });
+    res.json({ success: true, data: order, paymentId: payment._id, receiptSnapshot: payment.receiptSnapshot });
   } catch (error) {
     next(error);
   }
@@ -5378,6 +5431,14 @@ export const approveBooking = async (req, res, next) => {
         bookingStatusAtReview: 'confirmed',
         remainingBalance: reservationRemainingBalance(transactionOrder, approvedAmount),
       };
+      await transactionOrder.populate([
+        { path: 'customer', select: 'name email phone', options: { session } },
+        { path: 'vehicle', select: 'year make model color plateNumber vehicleType', options: { session } },
+      ]);
+      if (!reservationPayment.receiptSnapshot) {
+        reservationPayment.set('receiptSnapshot', issueReservationReceipt(transactionOrder, reservationPayment, req.user.name),
+          { overwriteImmutable: true });
+      }
       reservationPayment.statusHistory.push({
         status: 'succeeded',
         amountSubmitted: reservationPayment.amountSubmitted,

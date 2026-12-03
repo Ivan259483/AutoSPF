@@ -1,0 +1,179 @@
+AutoSPF+   |   POS receipt financial consistency
+Engineering verification, 3 December 2026
+
+Scope and architecture
+The Billing document holds editable charges and the backend calculator computes the draft.
+Payment is the verified ledger entry for money received. InvoiceRecord holds the numbered
+service invoice for Billing Workspace checkout. Direct POS and the completed-work payment
+route can use the issued payment number without creating an extra invoice. The customer
+payment endpoint returns a document for one payment. The order-level PDF endpoint returns
+a settled service payment receipt. Reservation acknowledgements have their own number
+and remain accessible independently of completion, vehicle release or subsequent refunds.
+
+Findings and corrections
+* A checked-out bill could reapply ledger credit on read. An invoice preview could present
+  the amount outstanding before collection as a balance still due. Issued summaries now
+  distinguish both balances, current payment and cumulative receipts.
+* Some renderers fetched current booking or catalog data to reconstruct historical amounts.
+  The web dashboard even fetched the receipt PDF, discarded it and generated another one
+  from booking data. It now displays the authenticated PDF response.
+* The old Admin preview printed a VAT-inclusive claim for every payment. Payment history
+  and receipt views now use the saved tax treatment. A tax amount included in the price
+  contributes zero additional tax to the final bill.
+* Several paths lacked the discount reason, tax treatment, credit composition, authorized
+  cashier name or exact tender details at issuance. New payments capture those fields,
+  agreed lines, separate pickup additions, customer and vehicle identity, booking and order
+  references, timestamps, and the issued document number. The cashier and the assigned
+  technician can be different people. Billing changes and checkout use valid POS audit events.
+* Web, Sales and Admin print paths and the mobile presentation use the same monetary rows.
+  The invoice is labelled Service Invoice. Payment acknowledgements distinguish reservation,
+  partial and final payments. A legacy service payment with an unknown balance has a generic
+  payment receipt title. History uses the verified current payment for each ledger row.
+* The reservation fee acknowledgement records the verified fee and fee status. The total
+  received on that document is the fee received at that time. It can show the agreed booking
+  total and balance recorded at issuance. A later POS change cannot rewrite those amounts.
+
+Financial data flow
+1. Approved billing lines supply the unit price, quantity and amount. Where a booking has
+   only an agreed package quote, the package can appear as one line. Pickup additions stay
+   separate. These lines feed the existing backend calculator.
+2. Discount reduces the subtotal once. Additive tax and additional fees increase the bill.
+   Included tax is disclosed within the discounted price. The configured tax amount is in
+   pesos. Receipt issuance does not infer a VAT rate or VAT registration. Billing edits
+   continue to require the application's existing POS roles.
+3. Verified payments less posted refunds determine net prior credit. The service bill less
+   prior credit is the outstanding balance before payment. Current payment reduces that
+   balance. Cash tendered and change are recorded separately. GCash carries its recorded
+   transaction reference. The current and previous amounts are added once for the cumulative
+   receipts display.
+4. New successful payments freeze their financial and identity snapshot. The service invoice
+   links to the same settlement. Final checkout uses a stable order-specific unique payment
+   reference. Billing checkout checks the reviewed version and balance when supplied.
+   The concurrency test submitted two different retry keys and found one final payment and
+   one invoice. The partial receipt remained identical after final payment.
+
+Isolated numerical checks
+The discounted cash fixture used a booked charge of PHP 1,000.00, two additions of PHP 135.55,
+a 10% discount of PHP 127.11, PHP 10.00 in fees and PHP 45.25 in tax. With added tax the bill
+was PHP 1,199.24. Prior credit was PHP 200.00, current payment PHP 999.24, cash tendered
+PHP 1,050.00, change PHP 50.76 and remaining balance zero. With the same tax included, the
+bill was PHP 1,153.99 and the GCash payment was PHP 953.99. These are test data.
+
+The partial-payment fixture started with a PHP 1,000.00 bill, PHP 200.00 reservation and
+PHP 100.00 installment. The installment receipt showed PHP 300.00 cumulative and PHP 700.00
+remaining. Settlement then applied PHP 700.00, showed both previous payments separately,
+and returned PHP 50.00 from PHP 750.00 in cash.
+
+Historical handling and access
+Receipt reads do not backfill financial records. For older payments the service uses the
+exact linked invoice and verified ledger entries. It only attributes prior credits to a
+reservation when they reconcile. Missing at-issuance booking balances are omitted. Old
+profiles can supply missing descriptive fields where the original receipt did not save
+them. Their historical text cannot be guaranteed. A transaction without sufficient evidence
+for an issued document can appear in history with its receipt unavailable. Customer receipt
+reads check the owner of the payment and its order. The staff document route is role-gated.
+
+Verification
+57 backend tests passed (56 in the financial suite and one reservation-approval route test).
+51 frontend tests and four mobile tests passed. Across the 112 distinct targeted cases,
+zero failed or skipped. A subsequent run of overlapping cases is counted only once.
+The web production build, mobile TypeScript check and working diff whitespace check passed.
+
+Backend suite names
+bookingReservationTransaction, customerPaymentHistory, financialLedgerAnalytics,
+paymentMethodPersistence, pendingPaymentsSummary, readyPickupQueue, receiptPhoneResolver,
+reservationPaymentPolicy and the reservation approval fixture in slotAvailability.
+
+Frontend suite names
+customerPaymentHistory, customerPaymentPresentation, posPaymentSummary, receiptFinancialDocuments,
+salesPaymentProof, transactionPayment, salesAnalyticsContracts and salesSync.
+Mobile suite name
+customerPaymentHistoryParity.
+
+Backend financial suites cover reservation approval, previous payments, discounts, additive
+and included tax, authorized adjustments, additional services, cash/change, GCash reference,
+partial and full payment, price and identity changes, legacy gaps, document access, duplicate
+submission and concurrent checkout. The completed-work path exercises warranty document
+generation with the upload transport mocked. All financial mutations used disposable local
+MongoDB instances. No external payment provider or production database was used.
+Web tests cover POS review, customer and sales presentation, monetary rows and A4 output.
+Native mobile tests compare payment-history totals and receipt presentation with the shared
+contract. A 375-pixel viewport, browser print PDFs from web and mobile HTML, the downloadable
+web PDF and the backend invoice PDFs were checked. The reservation and ordinary final fixtures
+fit a single A4 page. The 25-line fixture used two printed pages or three downloadable PDF
+pages, retaining every line, credit and total. The logo, navy/orange styling and original
+receipt sections remain visible. HTML uses the peso symbol and PDF renderers can use PHP.
+
+Release checks and limits
+* A physical printer and the native iOS/Android print or share sheet still need a device
+  smoke test. Live GCash settlement, warranty hosting, and production deployments were
+  outside the isolated run. Tax settings were audited from source, without reading Atlas.
+* Frontend production build and mobile typecheck pass. Repository-wide frontend typecheck
+  reports the same 61 diagnostic locations and codes as the HEAD comparison with the same
+  installed dependencies. They include chart components, redesign imports and duplicate
+  translation keys. No business tax rate was chosen for the installation.
+* The business must verify its registered legal name, address, TIN and branch code, VAT or
+  non-VAT status and treatment, authorized invoice numbering, and the registration or permit
+  applicable to its invoicing system. The settings model defaults the tax rate to zero and
+  the registration identifiers to empty values. Those defaults do not establish the business's
+  registration. This engineering verification does not establish BIR compliance.
+  BIR Revenue Memorandum Circular 77-2024
+  https://bir-cdn.bir.gov.ph/BIR/pdf/RMC%20No.%2077-2024.pdf
+  BIR secondary registration
+  https://www.bir.gov.ph/secondary-registration
+
+Files changed for this task, relative to the repository root
+backend/controllers/billing.controller.js
+backend/controllers/customerReceipt.controller.js
+backend/controllers/invoice.controller.js
+backend/controllers/order.controller.js
+backend/controllers/payment.controller.js
+backend/models/activityLog.model.js
+backend/models/billing.model.js
+backend/models/payment.model.js
+backend/public/images/receipt-logo.png
+backend/routes/payment.routes.js
+backend/services/financialLedger.service.js
+backend/services/pendingPayments.service.js
+backend/tests/customerPaymentHistory.test.js
+backend/tests/readyPickupQueue.test.js
+backend/tests/slotAvailability.test.js
+backend/utils/billingTotals.js
+backend/utils/issuedInvoice.utils.js
+backend/utils/issuedReceipt.utils.js
+backend/utils/pdf.utils.js
+backend/utils/readyPickupPaymentFlow.utils.js
+backend/utils/receiptSnapshot.utils.js
+frontend/src/components/admin/BillingPanel.tsx
+frontend/src/components/admin/POSReceipt.tsx
+frontend/src/components/admin/POSSystem.tsx
+frontend/src/components/customer/PaymentHistory.tsx
+frontend/src/components/sales/billing/BillingWorkspace.tsx
+frontend/src/components/sales/billing/InvoiceA4.tsx
+frontend/src/components/sales/billing/PaymentDocument.tsx
+frontend/src/components/sales/pos/POSWorkspace.tsx
+frontend/src/components/sales/pos/PaymentSummaryPanel.tsx
+frontend/src/components/sales/transactions/TransactionReceiptModal.tsx
+frontend/src/components/sales/transactions/TransactionsTable.tsx
+frontend/src/hooks/useSalesAnalytics.ts
+frontend/src/lib/billing-service.ts
+frontend/src/lib/billingTotals.ts
+frontend/src/lib/customer-payment-history.ts
+frontend/src/lib/order-service.ts
+frontend/src/lib/payment-service.ts
+frontend/src/lib/receipt-document.ts
+frontend/src/lib/receipt-presentation.ts
+frontend/src/lib/salesData.ts
+frontend/src/pages/CustomerDashboard.tsx
+frontend/tests/customerPaymentHistory.test.ts
+frontend/tests/receiptFinancialDocuments.test.mjs
+mobile/src/app/(screens)/payments.tsx
+mobile/src/components/payments/OfficialPaymentReceipt.tsx
+mobile/src/lib/receipt-html.ts
+mobile/src/lib/receipt-presentation.ts
+mobile/src/services/api/paymentService.ts
+mobile/tests/customerPaymentHistoryParity.test.mjs
+docs/fixes/pos-receipt-financial-consistency.txt
+
+Final verdict
+POS_RECEIPT_FINANCIAL_CONSISTENCY_READY_FOR_TEST

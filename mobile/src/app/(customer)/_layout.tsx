@@ -4,7 +4,7 @@
  */
 
 import React, { useEffect } from 'react';
-import { Tabs } from 'expo-router';
+import { Tabs, type BottomTabBarProps } from 'expo-router/js-tabs';
 import {
   View,
   TouchableOpacity,
@@ -159,33 +159,28 @@ function TabBarButton({
     transform: [{ scale: scale.value }],
   }));
 
-  const handlePress = () => {
-
-    onPress();
-  };
-
   const label = TAB_LABELS[route] || route;
 
   return (
     <TouchableOpacity
-      onPress={handlePress}
+      onPress={onPress}
       onPressIn={() => {
         if (reducedMotion) return;
-        scale.value = withTiming(Motion.scale.compactPress, {
+        scale.set(withTiming(Motion.scale.compactPress, {
           duration: reducedMotionDuration(reducedMotion, Motion.duration.instant),
           easing: Motion.easing.standard,
-        });
+        }));
       }}
       onPressOut={() => {
-        scale.value = withTiming(1, {
+        scale.set(withTiming(1, {
           duration: reducedMotionDuration(reducedMotion, Motion.duration.fast),
           easing: Motion.easing.enter,
-        });
+        }));
       }}
       activeOpacity={0.84}
       style={styles.tabButton}
       accessibilityRole="tab"
-      accessibilityState={{ selected:isFocused }}
+      accessibilityState={{ selected: isFocused }}
       accessibilityLabel={label}
     >
       <Animated.View style={[styles.tabButtonInner, animStyle]}>
@@ -212,13 +207,13 @@ function TabBarButton({
 
 const VISIBLE_TAB_NAMES = new Set(['index', 'book', 'track', 'scan', 'settings']);
 
-function CustomTabBar({ state, navigation }: any) {
+function CustomTabBar({ state, emitter, navigateToTab }: BottomTabBarProps) {
   const insets = useSafeAreaInsets();
 
-  const visibleRoutes = (state.routes as any[]).filter((r) =>
+  const visibleRoutes = state.routes.filter((r) =>
     VISIBLE_TAB_NAMES.has(r.name)
   );
-  const activeRouteName = (state.routes as any[])[state.index]?.name as string;
+  const activeRouteName = state.routes[state.index]?.name;
 
   if (activeRouteName === 'book') return null;
 
@@ -247,8 +242,13 @@ function CustomTabBar({ state, navigation }: any) {
         {visibleRoutes.map((route) => {
           const isFocused = activeRouteName === route.name;
           const onPress = () => {
-            if (!isFocused) {
-              navigation.navigate(route.name);
+            const event = emitter.emit({
+              type: 'tabPress',
+              target: route.key,
+              canPreventDefault: true,
+            });
+            if (!isFocused && !event.defaultPrevented) {
+              navigateToTab(route.key);
             }
           };
           return (

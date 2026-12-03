@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import {
   Search, Filter, Download, Eye, Printer, ChevronUp, ChevronDown,
-  ChevronsUpDown, Calendar, X, Receipt, RotateCcw,
+  ChevronsUpDown, Calendar, X, Receipt, RotateCcw, MoreHorizontal, FileText, Banknote, Smartphone,
 } from 'lucide-react';
 import {
   Transaction, TransactionStatus,
@@ -11,13 +11,21 @@ import {
   formatTransactionTypeLabel, formatBookingStatusLabel, formatManilaDateKey, SALES_TIME_ZONE,
 } from '@/lib/salesData';
 import TransactionReceiptModal from './TransactionReceiptModal';
+import { TransactionDetailsDialog } from './TransactionDetailsDialog';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
+import InvoiceA4, { type InvoiceA4Snapshot } from '@/components/sales/billing/InvoiceA4';
+import { fetchInvoiceSnapshot } from '@/lib/billing-service';
+import { useAuth } from '@/contexts/AuthContext';
+import { isPosManagerRole } from '@/lib/roles';
 import { useSalesContext } from '@/contexts/SalesAnalyticsContext';
-import { printDetailedReceipt, receiptFromTransaction } from '@/lib/receipt-document';
+import { downloadDetailedReceiptPdf, printDetailedReceipt, receiptFromTransaction } from '@/lib/receipt-document';
 import SalesStatCard from '@/components/sales/ui/SalesStatCard';
-import { SALES_ACCENTS, hashToSalesAccent } from '@/components/sales/ui/salesTheme';
+import { SALES_ACCENTS } from '@/components/sales/ui/salesTheme';
 import api from '@/lib/api';
 import { buildRefundRequest, getRefundValidationError } from '@/lib/salesAnalyticsContracts';
 import type { SalesAnalyticsReport } from '@/types/salesAnalytics';
+import './transactions-table.css';
 
 type SortKey = keyof Transaction | '';
 type SortDir = 'asc' | 'desc';
@@ -124,6 +132,12 @@ const getStatusBadge = (txn: Transaction) => {
   };
 };
 
+const SORT_OPTIONS = [
+  ['dateTime', 'Date and time'], ['id', 'Transaction ID'], ['customerName', 'Customer'],
+  ['vehiclePlate', 'Vehicle'], ['transactionType', 'Transaction type'], ['total', 'Amount'],
+  ['paymentMethod', 'Payment method'], ['status', 'Payment status'], ['bookingStatus', 'Booking status'], ['staffName', 'Staff'],
+] as const;
+
 const ITEMS_PER_PAGE_OPTIONS = [5, 10, 20, 50];
 
 const defaultDateRange = () => {
@@ -143,16 +157,20 @@ export default function TransactionsTable() {
   const [dateTo, setDateTo] = useState(initialDateRange.to);
   const [sortKey, setSortKey] = useState<SortKey>('dateTime');
   const [sortDir, setSortDir] = useState<SortDir>('desc');
-  const [page, setPage] = useState(1);
+  const [requestedPage, setPage] = useState(1);
   const [perPage, setPerPage] = useState(10);
   const [selectedRows, setSelectedRows] = useState<Set<string>>(new Set());
   const [receiptTxn, setReceiptTxn] = useState<Transaction | null>(null);
+  const [detailsTxn, setDetailsTxn] = useState<Transaction | null>(null);
+  const [invoiceNumber, setInvoiceNumber] = useState<string | null>(null);
+  const [invoiceResult, setInvoiceResult] = useState<{ number: string; snapshot: InvoiceA4Snapshot | null } | null>(null);
+  const { user } = useAuth();
   const [refundTxn, setRefundTxn] = useState<Transaction | null>(null);
   const [refundAmount, setRefundAmount] = useState('');
   const [refundReason, setRefundReason] = useState('');
   const [refundConfirmed, setRefundConfirmed] = useState(false);
   const [refundSubmitting, setRefundSubmitting] = useState(false);
-  const [rangeReport, setRangeReport] = useState<SalesAnalyticsReport | null>(null);
+  const [reportResult, setReportResult] = useState<{ from: string; to: string; report: SalesAnalyticsReport | null } | null>(null);
 
   const { transactions: TRANSACTIONS, isLoading, hasLedger, ledgerError, isLedgerRefreshing, refetch } = useSalesContext();
 
@@ -164,12 +182,29 @@ export default function TransactionsTable() {
       signal: controller.signal,
       meta: { suppressCancelLog: true, suppressErrorToast: true },
     } as any).then((response) => {
-      if (response.data?.success) setRangeReport(response.data.data as SalesAnalyticsReport);
-    }).catch((error) => {
-      if (error?.code !== 'ERR_CANCELED') console.error('Failed to load transaction range summary:', error);
+      if (!controller.signal.aborted) {
+        setReportResult({ from: dateFrom, to: dateTo, report: response.data?.success ? response.data.data : null });
+      }
+    }).catch(() => {
+      if (!controller.signal.aborted) setReportResult({ from: dateFrom, to: dateTo, report: null });
     });
     return () => controller.abort();
   }, [TRANSACTIONS, dateFrom, dateTo]);
+
+  useEffect(() => {
+    if (!invoiceNumber) return;
+    let current = true;
+    fetchInvoiceSnapshot(invoiceNumber)
+      .then(snapshot => { if (current) setInvoiceResult({ number: invoiceNumber, snapshot }); })
+      .catch(() => { if (current) setInvoiceResult({ number: invoiceNumber, snapshot: null }); });
+    return () => { current = false; };
+  }, [invoiceNumber]);
+
+  const openInvoice = (number: string) => {
+    setDetailsTxn(null);
+    setInvoiceResult(null);
+    setInvoiceNumber(number);
+  };
 
   const openRefund = (transaction: Transaction) => {
     setRefundTxn(transaction);
@@ -233,22 +268,33 @@ export default function TransactionsTable() {
   }, [TRANSACTIONS, search, statusFilter, pmFilter, dateFrom, dateTo, sortKey, sortDir]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / perPage));
+  const page = Math.min(requestedPage, totalPages);
   const paginated = filtered.slice((page - 1) * perPage, page * perPage);
 
   const handleSort = (key: SortKey) => {
+    setPage(1);
     if (sortKey === key) setSortDir(sortDir === 'asc' ? 'desc' : 'asc');
     else { setSortKey(key); setSortDir('asc'); }
   };
 
+  const allPageSelected = paginated.length > 0 && paginated.every(transaction => selectedRows.has(transaction.id));
   const toggleRow = (id: string) => {
-    const next = new Set(selectedRows);
-    if (next.has(id)) next.delete(id); else next.add(id);
-    setSelectedRows(next);
+    setSelectedRows(current => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   };
-
   const toggleAll = () => {
-    if (selectedRows.size === paginated.length) setSelectedRows(new Set());
-    else setSelectedRows(new Set(paginated.map((t) => t.id)));
+    setSelectedRows(current => {
+      const next = new Set(current);
+      paginated.forEach(transaction => {
+        if (allPageSelected) next.delete(transaction.id);
+        else next.add(transaction.id);
+      });
+      return next;
+    });
   };
 
   const exportTransactionsCSV = (txns: Transaction[]) => {
@@ -292,11 +338,19 @@ export default function TransactionsTable() {
     || dateTo !== initialDateRange.to
   );
 
-  // KPI cards intentionally represent the entire selected date range; search,
-  // status, and payment-method filters only affect the table and Filtered card.
-  const rangeRevenue = rangeReport?.kpis.netCollectedRevenue || 0;
-  const pendingTotal = rangeReport?.secondary.pendingVerification || 0;
-  const pendingCount = rangeReport?.secondary.pendingVerificationCount || 0;
+  const rangeMatches = reportResult?.from === dateFrom && reportResult.to === dateTo;
+  const rangeReport = rangeMatches ? reportResult.report : null;
+  const rangeLabel = rangeReport ? 'Selected dates' : rangeMatches ? 'Summary unavailable' : 'Loading date range…';
+  const methodTotal = (method: string) => rangeReport?.paymentMethods.find(row => row.method === method)?.amount ?? 0;
+  const invoiceSnapshot = invoiceResult?.number === invoiceNumber ? invoiceResult.snapshot : undefined;
+
+  const sortHeader = (label: string, key: SortKey) => (
+    <th scope="col" aria-sort={sortKey === key ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined} className="px-3 py-3">
+      <button type="button" onClick={() => handleSort(key)} className="inline-flex items-center rounded font-semibold hover:text-blue-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600">
+        {label}<SortIcon col={key} />
+      </button>
+    </th>
+  );
 
   return (
     <>
@@ -305,24 +359,21 @@ export default function TransactionsTable() {
         <button type="button" onClick={() => void refetch()} disabled={isLedgerRefreshing} className="font-semibold underline disabled:opacity-50">Retry</button>
       </div>}
       {/* Summary Strip */}
-      <div className="mb-5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {[
-          {
-            key: 'ts-today',
-            title: 'Revenue in Range',
-            value: formatPeso(rangeRevenue),
-            sub: `${dateRangeTransactions.length} transaction${dateRangeTransactions.length !== 1 ? 's' : ''}`,
-            accent: SALES_ACCENTS.orange,
-            icon: <Receipt size={17} className="text-slate-500" />,
-          },
-          { key: 'ts-pending',  title: 'Pending',       value: formatPeso(pendingTotal),      sub: `${pendingCount} awaiting verification`, accent: SALES_ACCENTS.orange, icon: <Calendar size={17} className="text-slate-500" /> },
-          { key: 'ts-total',    title: 'Total Records', value: String(dateRangeTransactions.length), sub: 'Selected date range', accent: SALES_ACCENTS.purple, icon: <Receipt size={17} className="text-slate-500" /> },
-          { key: 'ts-filtered', title: 'Filtered',      value: String(filtered.length),        sub: 'Current view',              accent: SALES_ACCENTS.teal, icon: <Filter size={17} className="text-slate-500" /> },
+          { key: 'net', title: 'Net Payments Received', value: rangeReport?.kpis.netCollectedRevenue,
+            sub: rangeReport ? 'Selected dates · after refunds' : rangeLabel, accent: SALES_ACCENTS.blue, icon: <Receipt size={17} /> },
+          { key: 'pending', title: 'Pending Payments', value: rangeReport?.secondary.pendingVerification,
+            sub: rangeReport ? `${rangeReport.secondary.pendingVerificationCount} awaiting verification` : rangeLabel, accent: SALES_ACCENTS.orange, icon: <Calendar size={17} /> },
+          { key: 'cash', title: 'Cash Collected', value: methodTotal('cash'), sub: rangeReport ? 'Selected dates · after refunds' : rangeLabel,
+            accent: SALES_ACCENTS.green, icon: <Banknote size={17} /> },
+          { key: 'gcash', title: 'GCash Collected', value: methodTotal('gcash'), sub: rangeReport ? 'Selected dates · after refunds' : rangeLabel,
+            accent: SALES_ACCENTS.blue, icon: <Smartphone size={17} /> },
         ].map((s) => (
           <SalesStatCard
             key={s.key}
             title={s.title}
-            metric={hasLedger ? s.value : '—'}
+            metric={rangeReport && s.value != null ? formatPeso(s.value) : '—'}
             label={s.sub}
             accent={s.accent}
             icon={s.icon}
@@ -334,9 +385,9 @@ export default function TransactionsTable() {
       {/* Main table — large radius + soft rim + depth (smooth bordering) */}
       <div className="rounded-3xl border border-slate-200/45 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04),inset_0_1px_0_rgba(255,255,255,0.85),0_12px_40px_-12px_rgba(15,23,42,0.1),0_4px_16px_-4px_rgba(15,23,42,0.06)] ring-1 ring-slate-900/[0.03] overflow-hidden isolate">
         {/* Toolbar */}
-        <div className="px-5 sm:px-6 py-4 flex flex-wrap items-center gap-3 border-b border-slate-100/90 bg-gradient-to-b from-slate-50/90 via-slate-50/40 to-white">
+        <div className="px-5 sm:px-6 py-3 flex flex-wrap items-center gap-2 border-b border-slate-100/90 bg-gradient-to-b from-slate-50/90 via-slate-50/40 to-white">
           {/* Search */}
-          <div className="relative flex-1 min-w-52 group">
+          <div className="relative min-w-[min(100%,13rem)] flex-1 group">
             <Search
               size={16}
               strokeWidth={2.25}
@@ -344,6 +395,7 @@ export default function TransactionsTable() {
             />
             <input
               type="text"
+              aria-label="Search transactions"
               placeholder="Search by ID, customer, plate, service…"
               value={search}
               onChange={(e) => {
@@ -357,6 +409,7 @@ export default function TransactionsTable() {
           {/* Status Filter */}
           <div className="relative">
             <select
+              aria-label="Filter payment status"
               value={statusFilter}
               onChange={(e) => { setStatusFilter(e.target.value as TransactionStatus | 'all'); setPage(1); }}
               className="input-base py-2 pr-8 text-sm appearance-none cursor-pointer min-w-36 rounded-xl border-slate-200/70 shadow-sm shadow-slate-200/20"
@@ -371,6 +424,7 @@ export default function TransactionsTable() {
           {/* Payment Method Filter */}
           <div className="relative">
             <select
+              aria-label="Filter payment method"
               value={pmFilter}
               onChange={(e) => { setPmFilter(e.target.value as TransactionPaymentFilter); setPage(1); }}
               className="input-base py-2 pr-8 text-sm appearance-none cursor-pointer min-w-40 rounded-xl border-slate-200/70 shadow-sm shadow-slate-200/20"
@@ -383,7 +437,7 @@ export default function TransactionsTable() {
           </div>
 
           {/* Date Range */}
-          <div className="flex items-center gap-1.5 rounded-xl border border-slate-200/70 bg-white px-3 py-1.5 text-slate-600 shadow-sm shadow-slate-200/15">
+          <div className="flex max-w-full items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-slate-600">
             <Calendar size={14} className="shrink-0" />
             <input
               aria-label="Transactions from date"
@@ -391,7 +445,7 @@ export default function TransactionsTable() {
               value={dateFrom}
               max={dateTo || undefined}
               onChange={(event) => { setDateFrom(event.target.value); setPage(1); }}
-              className="w-[118px] bg-transparent text-xs font-medium outline-none"
+              className="w-[104px] min-w-0 bg-transparent text-xs font-medium outline-none"
             />
             <span className="text-slate-400">–</span>
             <input
@@ -400,7 +454,7 @@ export default function TransactionsTable() {
               value={dateTo}
               min={dateFrom || undefined}
               onChange={(event) => { setDateTo(event.target.value); setPage(1); }}
-              className="w-[118px] bg-transparent text-xs font-medium outline-none"
+              className="w-[104px] min-w-0 bg-transparent text-xs font-medium outline-none"
             />
           </div>
 
@@ -414,13 +468,26 @@ export default function TransactionsTable() {
             </button>
           )}
 
-          <div className="ml-auto flex items-center gap-2">
-            <button
-              onClick={() => exportTransactionsCSV(filtered)}
-              className="flex items-center gap-2 btn-secondary py-2 rounded-xl border-slate-200/70 shadow-sm shadow-slate-200/15"
-            >
-              <Download size={14} />
-              Export CSV
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-slate-100 px-4 py-2 text-xs">
+          <p role="status" className="text-slate-600">
+            {filtered.length} of {dateRangeTransactions.length} transactions in selected dates
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor="transactions-sort" className="font-medium text-slate-600">Sort by</label>
+            <select id="transactions-sort" value={sortKey}
+              onChange={event => { setSortKey(event.target.value as SortKey); setPage(1); }}
+              className="h-8 min-w-0 rounded-lg border border-slate-200 bg-white px-2 text-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600">
+              {SORT_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+            <button type="button" aria-label={sortDir === 'asc' ? 'Change to descending sort' : 'Change to ascending sort'}
+              onClick={() => handleSort(sortKey)} className="grid size-8 shrink-0 place-items-center rounded-lg border border-slate-200 text-blue-800 hover:bg-blue-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600">
+              {sortDir === 'asc' ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+            </button>
+            <button type="button" onClick={() => exportTransactionsCSV(filtered)}
+              className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 font-semibold text-blue-900 hover:bg-blue-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600">
+              <Download size={14} /> Export CSV
             </button>
           </div>
         </div>
@@ -447,48 +514,38 @@ export default function TransactionsTable() {
           </div>
         )}
 
-        {/* Table */}
-        <div className="overflow-x-auto scrollbar-thin">
-          <table className="w-full text-sm border-collapse">
-            <thead>
-              <tr className="bg-gradient-to-b from-slate-50/95 to-slate-50/60 border-b border-slate-200/50">
-                <th className="pl-5 sm:pl-6 pr-2 py-3.5 text-left w-10">
-                  <input
-                    type="checkbox"
-                    checked={selectedRows.size === paginated.length && paginated.length > 0}
-                    onChange={toggleAll}
-                    className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500/30"
-                  />
+        <div className="sales-transactions-scroll scrollbar-thin focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600"
+          role="region" aria-label="Scrollable transaction table" tabIndex={0}>
+          <table className="sales-transactions-table text-sm" aria-label="Sales transactions">
+            <colgroup>
+              <col style={{ width: '12.25rem' }} /><col style={{ width: '19%' }} /><col />
+              <col style={{ width: '7.8rem' }} /><col style={{ width: '8.25rem' }} />
+              <col style={{ width: '8.25rem' }} /><col style={{ width: '5.25rem' }} />
+            </colgroup>
+            <thead className="bg-slate-50 text-left text-[11px] uppercase tracking-wide text-slate-700">
+              <tr>
+                <th scope="col" className="transaction-id-cell px-3 py-3"
+                  aria-sort={sortKey === 'id' ? (sortDir === 'asc' ? 'ascending' : 'descending') : undefined}>
+                  <div className="flex items-center gap-2.5">
+                    <input type="checkbox" aria-label="Select all transactions on this page" checked={allPageSelected}
+                      disabled={paginated.length === 0} onChange={toggleAll} className="size-4 shrink-0 accent-blue-700" />
+                    <button type="button" onClick={() => handleSort('id')} className="rounded font-semibold hover:text-blue-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600">
+                      Transaction ID<SortIcon col="id" />
+                    </button>
+                  </div>
                 </th>
-                {[
-                  { key: 'col-id', label: 'Transaction ID', sortKey: 'id' as SortKey },
-                  { key: 'col-customer', label: 'Customer', sortKey: 'customerName' as SortKey },
-                  { key: 'col-vehicle', label: 'Vehicle', sortKey: 'vehiclePlate' as SortKey },
-                  { key: 'col-services', label: 'Services', sortKey: '' as SortKey },
-                  { key: 'col-type', label: 'Transaction Type', sortKey: 'transactionType' as SortKey },
-                  { key: 'col-amount', label: 'Amount', sortKey: 'total' as SortKey },
-                  { key: 'col-pm', label: 'Payment', sortKey: 'paymentMethod' as SortKey },
-                  { key: 'col-status', label: 'Payment Status', sortKey: 'status' as SortKey },
-                  { key: 'col-booking-status', label: 'Booking Status', sortKey: 'bookingStatus' as SortKey },
-                  { key: 'col-datetime', label: 'Date & Time', sortKey: 'dateTime' as SortKey },
-                  { key: 'col-staff', label: 'Staff', sortKey: 'staffName' as SortKey },
-                  { key: 'col-actions', label: '', sortKey: '' as SortKey },
-                ].map((col) => (
-                  <th
-                    key={col.key}
-                    onClick={() => col.sortKey && handleSort(col.sortKey)}
-                    className={`px-3 sm:px-4 py-3.5 text-left text-[11px] font-semibold text-slate-500 uppercase tracking-wider whitespace-nowrap first:pl-2 last:pr-5 sm:last:pr-6 ${col.sortKey ? 'cursor-pointer hover:text-slate-800 select-none transition-colors' : ''}`}
-                  >
-                    {col.label}
-                    {col.sortKey && <SortIcon col={col.sortKey} />}
-                  </th>
-                ))}
+                {sortHeader('Customer & vehicle', 'customerName')}
+                {sortHeader('Service & booking', 'transactionType')}
+                {sortHeader('Amount', 'total')}
+                {sortHeader('Payment', 'paymentMethod')}
+                {sortHeader('Date & time', 'dateTime')}
+                <th scope="col" className="transaction-actions-cell px-2 py-3 text-center">Actions</th>
               </tr>
             </thead>
             <tbody>
               {isLoading ? (
                 <tr>
-                  <td colSpan={13} className="px-6 py-16 text-center">
+                  <td colSpan={7} className="px-6 py-16 text-center">
                     <div className="flex flex-col items-center gap-3">
                       <div className="w-8 h-8 rounded-full border-2 border-slate-200 border-t-blue-600 animate-spin mx-auto" />
                       <p className="text-sm font-semibold text-slate-700">Loading transactions...</p>
@@ -496,10 +553,10 @@ export default function TransactionsTable() {
                   </td>
                 </tr>
               ) : !hasLedger && ledgerError ? (
-                <tr><td colSpan={13} className="px-6 py-16 text-center text-sm text-slate-500">Transactions are unavailable. Retry loading the ledger.</td></tr>
+                <tr><td colSpan={7} className="px-6 py-16 text-center text-sm text-slate-500">Transactions are unavailable. Retry loading the ledger.</td></tr>
               ) : paginated.length === 0 ? (
                 <tr>
-                  <td colSpan={13} className="px-6 py-16 text-center">
+                  <td colSpan={7} className="px-6 py-16 text-center">
                     <div className="flex flex-col items-center gap-3">
                       <div className="w-12 h-12 rounded-full bg-slate-100 flex items-center justify-center">
                         <Receipt size={22} className="text-slate-400" />
@@ -519,184 +576,107 @@ export default function TransactionsTable() {
                   </td>
                 </tr>
               ) : (
-                paginated.map((txn) => {
+                paginated.map(txn => {
                   const statusBadge = getStatusBadge(txn);
+                  const discount = txn.receiptSnapshot?.discountDetails;
+                  const invoiceReference = txn.receiptSnapshot?.invoiceNumber;
+                  const idPrefix = txn.id.slice(0, -7);
+                  const idSuffix = txn.id.slice(-7);
+                  const booking = txn.receiptSnapshot?.bookingReference || txn.bookingReference || txn.bookingId;
+                  const canRefund = isPosManagerRole(user?.role) && txn.transactionType !== 'refund' &&
+                    txn.statusRaw === 'succeeded' && Number(txn.refundableBalance) > 0;
                   return (
-                  <tr
-                    key={`txn-row-${txn.id}`}
-                    className={`txn-row group border-b border-slate-100/70 last:border-b-0 transition-colors duration-200 ${
-                      selectedRows.has(txn.id)
-                        ? 'bg-blue-50/55 ring-1 ring-inset ring-blue-100/50'
-                        : 'bg-white hover:bg-gray-50'
-                    }`}
-                  >
-                    {/* Checkbox */}
-                    <td className="pl-5 sm:pl-6 pr-2 py-3.5 align-middle">
-                      <input
-                        type="checkbox"
-                        checked={selectedRows.has(txn.id)}
-                        onChange={() => toggleRow(txn.id)}
-                        className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500/30"
-                      />
-                    </td>
-
-                    {/* Transaction ID — hairline via shadow (smoother than 1px border on curves) */}
-                    <td className="px-3 sm:px-4 py-3.5 whitespace-nowrap align-middle">
-                      <div>
-                        <span className="inline-flex items-center font-mono text-[11px] font-semibold text-blue-900 tracking-tight antialiased bg-gradient-to-b from-sky-50 to-blue-50/90 px-3 py-1.5 rounded-full shadow-[inset_0_1px_0_rgba(255,255,255,0.95),inset_0_-1px_0_rgba(37,99,235,0.04),0_0_0_1px_rgba(186,230,253,0.85),0_1px_3px_rgba(30,58,138,0.07)]">
-                          {txn.id}
+                    <tr key={txn.id} data-selected={selectedRows.has(txn.id)}>
+                      <th scope="row" className="transaction-id-cell px-3 py-3 text-left font-normal">
+                        <div className="flex items-center gap-2.5">
+                          <input type="checkbox" aria-label={`Select ${txn.id}`} checked={selectedRows.has(txn.id)}
+                            onChange={() => toggleRow(txn.id)} className="size-4 shrink-0 accent-blue-700" />
+                          <div className="min-w-0 flex-1">
+                            <button type="button" title={txn.id} aria-label={`View transaction details for ${txn.id}`}
+                              onClick={() => setDetailsTxn(txn)}
+                              className="flex max-w-full rounded-md bg-blue-50 px-2 py-1.5 text-left font-mono text-[11px] font-semibold text-blue-900 hover:bg-blue-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600">
+                              <span className="min-w-0 truncate">{idPrefix}</span><span className="shrink-0">{idSuffix}</span>
+                            </button>
+                            {booking && <p className="mt-1 truncate text-[11px] text-slate-600" title={`Booking ${booking}`}>{booking}</p>}
+                          </div>
+                        </div>
+                      </th>
+                      <td className="px-3 py-3">
+                        <p className="break-words text-xs font-semibold text-slate-900">{txn.customerName}</p>
+                        {txn.customerPhone && <p className="mt-0.5 text-[11px] text-slate-600">{txn.customerPhone}</p>}
+                        <p className="mt-1 break-words text-[11px] text-slate-600">
+                          <span className="font-mono font-semibold text-slate-800">{txn.vehiclePlate}</span>{txn.vehicleInfo && ` · ${txn.vehicleInfo}`}
+                        </p>
+                      </td>
+                      <td className="px-3 py-3">
+                        <p className="break-words text-xs font-semibold text-slate-800">{txn.services[0]?.name || '—'}</p>
+                        {txn.services.length > 1 && <button type="button" onClick={() => setDetailsTxn(txn)}
+                          className="mt-1 rounded text-[11px] font-medium text-blue-800 underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600">
+                          +{txn.services.length - 1} more {txn.services.length === 2 ? 'service' : 'services'}
+                        </button>}
+                        <p className="mt-1 text-[11px] text-slate-600">{formatTransactionTypeLabel(txn.transactionType)}</p>
+                        {txn.bookingStatus && <p className="text-[11px] text-slate-600">{formatBookingStatusLabel(txn.bookingStatus)}</p>}
+                      </td>
+                      <td className="px-3 py-3">
+                        <p className={`whitespace-nowrap font-bold tabular-nums ${txn.transactionType === 'refund' ? 'text-rose-700' :
+                          txn.status === 'pending' ? 'text-amber-800' : 'text-emerald-700'}`}>
+                          {txn.transactionType === 'refund'
+                            ? formatPeso(txn.signedAmount || -Math.abs(txn.amountVerified || txn.total))
+                            : txn.status === 'pending' ? formatPeso(txn.amountSubmitted || txn.total)
+                              : formatPeso(txn.amountVerified || txn.signedAmount || txn.total)}
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-slate-600">
+                          {txn.transactionType === 'refund' ? 'Refund posted' : txn.status === 'pending' ? 'Submitted' : 'Verified'}
+                        </p>
+                        {txn.discount > 0 && <p className="mt-1 text-[11px] font-medium text-slate-700">
+                          {discount?.discountType === 'percent' ? `${discount.value}% discount` : discount?.discountType === 'fixed' ? 'Fixed discount' : 'Discount'}
+                          <span className="block tabular-nums">−{formatPeso(txn.discount)}</span>
+                        </p>}
+                      </td>
+                      <td className="px-3 py-3">
+                        <span className={`pm-badge inline-block rounded-full px-2 py-0.5 text-[11px] font-medium ${PM_BADGE_COLORS[txn.paymentMethod]}`}>
+                          {getPaymentMethodLabel(txn.paymentMethod)}
                         </span>
-                        {txn.bookingId ? <p className="mt-1 pl-1 font-mono text-[9px] text-slate-400">Booking {txn.bookingId}</p> : null}
-                      </div>
-                    </td>
-
-                    {/* Customer */}
-                    <td className="px-3 sm:px-4 py-3.5 whitespace-nowrap align-middle">
-                      <div className="flex items-center gap-2.5">
-                        <div
-                          className="w-8 h-8 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 text-white ring-2 ring-white shadow-sm"
-                          style={{ backgroundColor: hashToSalesAccent(txn.customerName) }}
-                        >
-                          {txn.customerName.split(' ').map((n) => n[0]).slice(0, 2).join('')}
-                        </div>
-                        <div>
-                          <p className="text-xs font-semibold text-slate-900 leading-tight">{txn.customerName}</p>
-                          <p className="text-[10px] text-slate-500 mt-0.5">{txn.customerPhone}</p>
-                        </div>
-                      </div>
-                    </td>
-
-                    {/* Vehicle */}
-                    <td className="px-3 sm:px-4 py-3.5 whitespace-nowrap align-middle">
-                      <p className="text-xs font-bold text-slate-900 font-mono tracking-wide">{txn.vehiclePlate}</p>
-                      <p className="text-[10px] text-slate-500 max-w-[140px] truncate mt-0.5">{txn.vehicleInfo}</p>
-                    </td>
-
-                    {/* Services */}
-                    <td className="px-3 sm:px-4 py-3.5 max-w-[200px] align-middle">
-                      <div className="flex flex-col gap-1">
-                        {txn.services.length === 0 ? (
-                          <span className="inline-flex w-fit text-[10px] font-medium text-slate-500 bg-slate-50/95 px-2 py-0.5 rounded-full shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_0_0_1px_rgba(226,232,240,0.9)]">
-                            —
-                          </span>
-                        ) : (
-                          <>
-                            {txn.services.slice(0, 3).map((s, si) => (
-                              <span
-                                key={`svc-cell-${txn.id}-${si}`}
-                                className="inline-flex max-w-full truncate rounded-full bg-slate-50/95 text-slate-700 px-2.5 py-1 text-[10px] font-medium leading-snug antialiased shadow-[inset_0_1px_0_rgba(255,255,255,0.88),0_0_0_1px_rgba(226,232,240,0.85),0_1px_2px_rgba(15,23,42,0.04)]"
-                                title={s.name}
-                              >
-                                {s.name}
-                              </span>
-                            ))}
-                            {txn.services.length > 3 && (
-                              <span className="text-[10px] font-medium text-slate-400 pl-0.5">+{txn.services.length - 3} more</span>
-                            )}
-                          </>
-                        )}
-                      </div>
-                    </td>
-
-                    {/* Transaction Type */}
-                    <td className="px-3 sm:px-4 py-3.5 whitespace-nowrap align-middle">
-                      <span className="text-xs font-semibold text-slate-700">{formatTransactionTypeLabel(txn.transactionType)}</span>
-                    </td>
-
-                    {/* Amount */}
-                    <td className="px-3 sm:px-4 py-3.5 whitespace-nowrap align-middle">
-                      <p className={`text-sm font-bold font-tabular ${
-                        txn.transactionType === 'refund' ? 'text-rose-600' :
-                        txn.status === 'pending' ? 'text-amber-600' : 'text-emerald-700'
-                      }`}>
-                        {txn.transactionType === 'refund'
-                          ? formatPeso(txn.signedAmount || -Math.abs(txn.amountVerified || txn.total))
-                          : txn.status === 'pending'
-                            ? formatPeso(txn.amountSubmitted || txn.total)
-                            : formatPeso(txn.amountVerified || txn.signedAmount || txn.total)}
-                      </p>
-                      <p className="mt-0.5 text-[10px] text-slate-400">
-                        {txn.transactionType === 'refund' ? 'Refund posted' : txn.status === 'pending' ? 'Submitted' : 'Verified'}
-                      </p>
-                      {txn.discount > 0 && (
-                        <p className="text-[10px] text-emerald-600">−{formatPeso(txn.discount)} disc.</p>
-                      )}
-                    </td>
-
-                    {/* Payment Method */}
-                    <td className="px-3 sm:px-4 py-3.5 whitespace-nowrap align-middle">
-                      <span className={`pm-badge px-2.5 py-1 rounded-full text-[11px] font-medium ${PM_BADGE_COLORS[txn.paymentMethod]}`}>
-                        {getPaymentMethodLabel(txn.paymentMethod)}
-                      </span>
-                    </td>
-
-                    {/* Status — soft edge (no hard border stroke) */}
-                    <td className="px-3 sm:px-4 py-3.5 whitespace-nowrap align-middle">
-                      <div className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 antialiased ${statusBadge.className}`}>
-                        <span
-                          className="w-1.5 h-1.5 rounded-full shrink-0 ring-2 ring-white"
-                          style={{ backgroundColor: statusBadge.dot }}
-                        />
-                        <span className="text-[11px] font-semibold tracking-tight">
+                        <div className={`mt-1.5 flex w-fit items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusBadge.className}`}>
+                          <span className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: statusBadge.dot }} />
                           {formatTransactionStatusLabel(txn.status, txn.statusRaw)}
-                        </span>
-                      </div>
-                    </td>
-
-                    {/* Booking Status */}
-                    <td className="px-3 sm:px-4 py-3.5 whitespace-nowrap align-middle">
-                      <span className="inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700">
-                        {formatBookingStatusLabel(txn.bookingStatus)}
-                      </span>
-                    </td>
-
-                    {/* Date & Time */}
-                    <td className="px-3 sm:px-4 py-3.5 whitespace-nowrap align-middle">
-                      <p className="text-xs text-slate-700">
-                        {new Date(txn.dateTime).toLocaleDateString('en-PH', { timeZone: SALES_TIME_ZONE, month: 'short', day: 'numeric', year: 'numeric' })}
-                      </p>
-                      <p className="text-[10px] text-slate-400">
-                        {new Date(txn.dateTime).toLocaleTimeString('en-PH', { timeZone: SALES_TIME_ZONE, hour: '2-digit', minute: '2-digit' })}
-                      </p>
-                    </td>
-
-                    {/* Staff */}
-                    <td className="px-3 sm:px-4 py-3.5 whitespace-nowrap align-middle">
-                      <p className="text-xs text-slate-600">{txn.staffName}</p>
-                    </td>
-
-                    {/* Actions */}
-                    <td className="pl-2 pr-5 sm:pr-6 py-3.5 whitespace-nowrap align-middle">
-                      <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity duration-200">
-                        <button
-                          type="button"
-                          onClick={() => setReceiptTxn(txn)}
-                          className="txn-row-icon-btn rounded-full p-2 text-slate-400 hover:text-blue-600 hover:bg-blue-500/[0.09] active:bg-blue-500/[0.14]"
-                          title="View Receipt"
-                        >
-                          <Eye size={14} strokeWidth={1.75} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => printDetailedReceipt(receiptFromTransaction(txn))}
-                          className="txn-row-icon-btn rounded-full p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-500/[0.08] active:bg-slate-500/[0.12]"
-                          title="Print Receipt"
-                        >
-                          <Printer size={14} strokeWidth={1.75} />
-                        </button>
-                        {txn.transactionType !== 'refund' && txn.statusRaw === 'succeeded' && Number(txn.refundableBalance) > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => openRefund(txn)}
-                            className="txn-row-icon-btn rounded-full p-2 text-slate-400 hover:bg-rose-500/[0.08] hover:text-rose-600"
-                            title="Create refund"
-                          >
-                            <RotateCcw size={14} strokeWidth={1.75} />
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
+                        </div>
+                      </td>
+                      <td className="px-3 py-3">
+                        <p className="text-xs text-slate-800">{txn.dateTime && new Date(txn.dateTime).toLocaleDateString('en-PH', { timeZone: SALES_TIME_ZONE, month: 'short', day: 'numeric', year: 'numeric' })}</p>
+                        <p className="mt-0.5 text-[11px] text-slate-600">{txn.dateTime && new Date(txn.dateTime).toLocaleTimeString('en-PH', { timeZone: SALES_TIME_ZONE, hour: '2-digit', minute: '2-digit' })}</p>
+                        <p className="mt-1 break-words text-[11px] text-slate-600">{txn.receiptSnapshot?.staffName || txn.staffName}</p>
+                      </td>
+                      <td className="transaction-actions-cell px-2 py-3 text-center">
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <button type="button" aria-label={`Actions for ${txn.id}`}
+                              className="inline-flex size-10 items-center justify-center rounded-lg border border-blue-200 bg-blue-50 text-blue-900 hover:bg-blue-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700">
+                              <MoreHorizontal size={21} aria-hidden="true" />
+                            </button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" className="min-w-48 border-slate-200 bg-white text-slate-900 shadow-xl [&_[role=menuitem]]:min-h-9 [&_[role=menuitem]]:gap-2 [&_[role=menuitem]]:focus:bg-blue-50 [&_[role=menuitem]]:focus:text-slate-900">
+                            <DropdownMenuItem onSelect={() => setDetailsTxn(txn)}><Eye size={16} /> View transaction details</DropdownMenuItem>
+                            {txn.transactionType !== 'refund' && <>
+                              <DropdownMenuItem onSelect={() => setReceiptTxn(txn)}><Receipt size={16} /> View receipt</DropdownMenuItem>
+                              {invoiceReference && (
+                                <DropdownMenuItem onSelect={() => openInvoice(invoiceReference)}><FileText size={16} /> View invoice</DropdownMenuItem>
+                              )}
+                              {txn.status === 'completed' && (
+                                <>
+                                  <DropdownMenuItem onSelect={() => txn.receiptSnapshot ? printDetailedReceipt(receiptFromTransaction(txn)) : setReceiptTxn(txn)}><Printer size={16} /> Print receipt</DropdownMenuItem>
+                                  <DropdownMenuItem onSelect={() => txn.receiptSnapshot ? void downloadDetailedReceiptPdf(receiptFromTransaction(txn)) : setReceiptTxn(txn)}><Download size={16} /> Download PDF</DropdownMenuItem>
+                                </>
+                              )}
+                            </>}
+                            {canRefund && <>
+                              <DropdownMenuSeparator className="bg-slate-200" />
+                              <DropdownMenuItem onSelect={() => openRefund(txn)} className="text-rose-800"><RotateCcw size={16} /> Create refund</DropdownMenuItem>
+                            </>}
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </td>
+                    </tr>
                   );
                 })
               )}
@@ -705,11 +685,12 @@ export default function TransactionsTable() {
         </div>
 
         {/* ── Pagination Footer ── */}
-        <div className="px-5 sm:px-6 py-3.5 flex items-center justify-between gap-4 border-t border-slate-100/90 bg-gradient-to-b from-slate-50/50 to-slate-50/20 min-h-[52px]">
+        <div className="px-5 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100/90 bg-gradient-to-b from-slate-50/50 to-slate-50/20 min-h-[52px]">
           {/* Left: rows-per-page + count */}
-          <div className="flex items-center gap-2.5 text-xs text-slate-500 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-600">
             <span className="whitespace-nowrap">Rows per page:</span>
             <select
+              aria-label="Rows per page"
               value={perPage}
               onChange={(e) => { setPerPage(Number(e.target.value)); setPage(1); }}
               className="w-16 py-1.5 px-2 text-xs rounded-lg border border-slate-200/90 bg-white text-slate-700 outline-none cursor-pointer transition-[border-color,box-shadow] focus:border-blue-300 focus:ring-2 focus:ring-blue-500/15"
@@ -729,6 +710,7 @@ export default function TransactionsTable() {
           {/* Right: page nav */}
           <div className="flex items-center gap-1 shrink-0">
             <button
+              aria-label="First page"
               onClick={() => setPage(1)}
               disabled={page === 1}
               className="px-2 py-1.5 text-xs rounded-lg border border-slate-200/80 bg-white hover:bg-slate-50 disabled:opacity-30 disabled:cursor-not-allowed transition-all duration-150 text-slate-500 shadow-sm"
@@ -772,6 +754,7 @@ export default function TransactionsTable() {
             >Next ›</button>
 
             <button
+              aria-label="Last page"
               onClick={() => setPage(totalPages)}
               disabled={page === totalPages}
               className="px-2 py-1.5 text-xs rounded-lg border border-slate-200/80 bg-white hover:bg-slate-50 disabled:opacity-30 disabled:cursor-not-allowed transition-all duration-150 text-slate-500 shadow-sm"
@@ -781,15 +764,10 @@ export default function TransactionsTable() {
       </div>
 
       {refundTxn && (
-        <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-slate-950/35 p-4 backdrop-blur-[2px]" onMouseDown={() => !refundSubmitting && setRefundTxn(null)}>
-          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl" onMouseDown={(event) => event.stopPropagation()}>
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h2 className="text-lg font-bold text-slate-950">Post a refund</h2>
-                <p className="mt-1 text-sm text-slate-500">The original verified payment remains intact. This creates a separate negative ledger row.</p>
-              </div>
-              <button type="button" disabled={refundSubmitting} onClick={() => setRefundTxn(null)} className="rounded-xl p-2 text-slate-400 hover:bg-slate-100"><X size={17} /></button>
-            </div>
+        <Dialog open onOpenChange={open => { if (!open && !refundSubmitting) setRefundTxn(null); }}>
+          <DialogContent className="max-h-[90dvh] w-[calc(100%-1.5rem)] max-w-md gap-0 overflow-y-auto bg-white text-slate-900" aria-describedby={undefined}>
+            <DialogTitle className="pr-6">Post a refund</DialogTitle>
+            <p className="mt-1 text-sm text-slate-600">The refund posts as a separate ledger entry.</p>
 
             <div className="mt-5 rounded-2xl bg-slate-50 p-4 text-sm">
               <div className="flex justify-between gap-3"><span className="text-slate-500">Payment</span><span className="font-mono font-semibold text-slate-800">{refundTxn.id}</span></div>
@@ -841,10 +819,24 @@ export default function TransactionsTable() {
                 {refundSubmitting ? 'Posting…' : Number(refundAmount) === Number(refundTxn.refundableBalance) ? 'Post full refund' : 'Post partial refund'}
               </button>
             </div>
-          </div>
-        </div>
+          </DialogContent>
+        </Dialog>
       )}
 
+      {detailsTxn && <TransactionDetailsDialog transaction={detailsTxn} onClose={() => setDetailsTxn(null)}
+        onViewReceipt={() => { setReceiptTxn(detailsTxn); setDetailsTxn(null); }} onViewInvoice={openInvoice} />}
+      {invoiceNumber && (
+        <Dialog open onOpenChange={open => { if (!open) setInvoiceNumber(null); }}>
+          <DialogContent className="max-h-[90dvh] w-[calc(100%-1.5rem)] max-w-4xl overflow-auto" aria-describedby={undefined}>
+            <DialogTitle className="pr-6">Service invoice</DialogTitle>
+            {invoiceSnapshot ? <InvoiceA4 snapshot={invoiceSnapshot} /> : (
+              <p role="status" className="text-sm">
+                {invoiceResult?.number === invoiceNumber ? 'The issued invoice is unavailable.' : 'Loading invoice…'}
+              </p>
+            )}
+          </DialogContent>
+        </Dialog>
+      )}
       {/* Receipt Modal */}
       {receiptTxn && (
         <TransactionReceiptModal

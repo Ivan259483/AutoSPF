@@ -69,10 +69,6 @@ import {
   CustomerServicesSkeleton,
 } from '../components/customer/CustomerSkeleton';
 import { compressImageForBookingProof, compressProfilePhoto } from '../lib/compress-image-for-upload';
-import {
-  createDetailedReceiptPdfBlob,
-  receiptFromBooking,
-} from '../lib/receipt-document';
 import VehicleGarageForm from '@/components/shared/VehicleGarageForm';
 import { CustomerSidebarAnimatedIcon } from '@/components/customer/CustomerSidebarAnimatedIcon';
 import {
@@ -775,26 +771,9 @@ export default function CustomerDashboard() {
     try {
       await ensureBackendAuthToken();
       const { BillingService } = await import('../lib/billing-service');
-      await BillingService.getOrderReceiptPdfBlob(resolvedOrderId);
-
-      const booking = myBookingsRef.current.find((candidate) => {
-        const row = candidate as Record<string, unknown>;
-        return (
-          bookingRowId(candidate) === resolvedOrderId ||
-          String(row.orderNumber || '') === orderId ||
-          String(row.bookingReference || '') === orderId
-        );
-      });
-      if (!booking) {
-        throw new Error('Receipt details are unavailable. Try refreshing Payment History.');
-      }
-
-      const receipt = receiptFromBooking(booking);
-      const pdfBlob = await createDetailedReceiptPdfBlob(receipt);
+      const pdfBlob = await BillingService.getOrderReceiptPdfBlob(resolvedOrderId);
       toast.dismiss(t);
-      setOrderReceiptPdfName(
-        `AutoSPF-Receipt-${String(receipt.receiptNumber || resolvedOrderId).replace(/[^a-z0-9_-]+/gi, '-')}.pdf`,
-      );
+      setOrderReceiptPdfName(`AutoSPF-Receipt-${resolvedOrderId}.pdf`);
       setOrderReceiptPdfUrl((prev) => {
         if (prev) URL.revokeObjectURL(prev);
         const next = URL.createObjectURL(pdfBlob);

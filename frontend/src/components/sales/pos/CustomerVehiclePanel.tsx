@@ -480,7 +480,7 @@ const CustomerVehiclePanel = forwardRef<CustomerVehiclePanelHandle, Props>(funct
             <p>Assigned: {formatHandoffTime(normalized.readyForPaymentAt)}</p>
           </div>
           <div className="flex flex-wrap items-end justify-between gap-2 border-t border-slate-100 pt-2.5">
-            <div><p className="text-[11px] font-medium text-slate-500">Remaining balance</p><p className="mt-0.5 text-base font-bold tabular-nums text-slate-900">{formatPeso(balance)}</p></div>
+            <div><p className="text-[11px] font-medium text-slate-500">{kind === 'queue' ? 'Saved balance' : 'Remaining balance'}</p><p className="mt-0.5 text-base font-bold tabular-nums text-slate-900">{formatPeso(balance)}</p></div>
             <span className={`inline-flex items-center gap-1 rounded-lg px-3 py-2 text-xs font-semibold ${disabledReason ? 'bg-slate-100 text-slate-500' : 'bg-slate-900 text-white'}`}>
               {isLoading ? <Loader2 size={12} className="animate-spin" /> : null}{disabledReason || 'Load to POS'}
             </span>

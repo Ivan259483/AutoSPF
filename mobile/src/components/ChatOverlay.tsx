@@ -110,7 +110,7 @@ export default function ChatScreen({ onClose }: ChatScreenProps) {
   const [contactPhone, setContactPhone] = useState('');
   const [handoffBusy, setHandoffBusy] = useState(false);
   const scrollRef = useRef<React.ComponentRef<typeof KeyboardChatScrollView>>(null);
-  const inputRef = useRef<TextInput>(null);
+  const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const hasInitialized = useRef(false);
   const isNearBottomRef = useRef(true);
 

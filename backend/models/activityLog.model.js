@@ -49,6 +49,8 @@ const activityLogSchema = new mongoose.Schema({
       'payment_failed',
       'payment_completed',
       'invoice_generated',
+      'billing_update',
+      'billing_checkout',
       'refund_processed',
       'pos_transaction',
       'price_override',

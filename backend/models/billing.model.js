@@ -11,6 +11,7 @@ const lineItemSchema = new mongoose.Schema(
     },
     unitPrice: { type: Number, required: true, min: 0 },
     quantity: { type: Number, default: 1, min: 1 },
+    isAddon: { type: Boolean, default: false },
     vehicleTier: { type: String, default: '' },
   },
   { _id: true }
@@ -58,6 +59,7 @@ const billingSchema = new mongoose.Schema(
     lineItems: { type: [lineItemSchema], default: [] },
     discount: { type: discountSchema, default: () => ({}) },
     /** VAT/tax as fixed peso amount (simpler than rate for MVP) */
+    taxTreatment: { type: String, enum: ['exclusive', 'inclusive'], default: 'exclusive' },
     taxVatAmount: { type: Number, default: 0, min: 0 },
     additionalFees: { type: Number, default: 0, min: 0 },
     downpayment: { type: Number, default: 0, min: 0 },
@@ -67,7 +69,7 @@ const billingSchema = new mongoose.Schema(
     events: { type: [billingEventSchema], default: [] },
     dedupeByServiceId: { type: Boolean, default: true },
   },
-  { timestamps: true }
+  { timestamps: true, optimisticConcurrency: true }
 );
 
 billingSchema.index({ order: 1, version: -1 });

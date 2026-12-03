@@ -585,7 +585,7 @@ function TimelineStep({
   const { width: windowWidth } = useWindowDimensions();
   const [galleryStartIndex, setGalleryStartIndex] = useState<number | null>(null);
   const [galleryPage, setGalleryPage] = useState(0);
-  const galleryScrollRef = useRef<ScrollView>(null);
+  const galleryScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const insetsModal = useSafeAreaInsets();
   const reducedMotion = useReducedMotion();
 

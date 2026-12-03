@@ -67,7 +67,7 @@ function AuthInput(
     style,
     ...props
   }: AuthInputProps,
-  ref: React.Ref<TextInput>,
+  ref: React.Ref<React.ComponentRef<typeof TextInput>>,
 ) {
   const reduceMotion = useReducedMotion();
   const isLoginBrand = appearance === 'loginBrand';

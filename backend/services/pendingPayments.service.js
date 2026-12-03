@@ -32,6 +32,7 @@ function totalServiceAmount(order, billing) {
     const computed = computeBillingTotals({
       lineItems: billing.lineItems,
       discount: billing.discount || { discountType: 'fixed', value: 0 },
+      taxTreatment: billing.taxTreatment,
       taxVatAmount: billing.taxVatAmount,
       additionalFees: billing.additionalFees,
       downpayment: billing.downpayment,
@@ -128,7 +129,7 @@ export async function getPendingPaymentsSummary(timing = {}) {
   const orderIds = orders.map((order) => order._id);
   const [billings, settledPayments] = await Promise.all([
     timeOperation({ ...timing, kind: 'db', name: 'pendingPayments.billings' }, () => Billing.find({ order: { $in: orderIds } })
-      .select('order lineItems discount taxVatAmount additionalFees downpayment version updatedAt')
+      .select('order lineItems discount taxTreatment taxVatAmount additionalFees downpayment version updatedAt')
       .sort({ version: -1, updatedAt: -1 })
       .lean()),
     timeOperation({ ...timing, kind: 'db', name: 'pendingPayments.payments' }, () =>

@@ -79,130 +79,9 @@ export const authenticate = async (req, res, next) => {
 
     const token = authHeader.split(' ')[1];
 
+    let decoded;
     try {
-      const decoded = jwt.verify(token, config.jwtSecret);
-      // `role` in JWT is from login time and may be stale; live role is applied from MongoDB below.
-      if (!decoded.id) {
-        console.error('[AUTH_ERROR] Malformed token payload (missing id):', decoded);
-        return res.status(401).json({
-          success: false,
-          message: 'Invalid token payload: missing user ID',
-        });
-      }
-
-      // STRICT VERIFICATION: Ensure user actually still exists and has not been deleted/deactivated.
-      // Always use live MongoDB role/name/email — JWT embeds role from login time and goes stale after admin edits.
-      const [userDoc, systemState] = await Promise.all([
-        loadLiveAuthUser(decoded.id, req, res),
-        req.systemState ? Promise.resolve(req.systemState) : getSystemState(),
-      ]);
-      if (!userDoc) {
-        return res.status(401).json({ success: false, message: 'User account no longer exists.' });
-      }
-      if (userDoc.isDeleted) {
-        return res.status(401).json({ success: false, message: 'This account has been deleted by an administrator.', code: 'USER_DELETED' });
-      }
-      if (!userDoc.isActive) {
-        return res.status(403).json({ success: false, message: 'Your account has been deactivated.', code: 'ACCOUNT_INACTIVE' });
-      }
-      if (
-        userDoc.lockUntil &&
-        userDoc.lockUntil > new Date() &&
-        !isLoginLockoutExemptEmail(userDoc.email)
-      ) {
-        return res.status(423).json({ success: false, message: 'Your account is temporarily locked.' });
-      }
-
-      const liveRole = migrateLegacyUserRole(userDoc.role);
-      if (!liveRole || !isValidUserRole(liveRole)) {
-        return res.status(401).json({ success: false, message: 'Invalid account role.' });
-      }
-      if (isMobileClientRequest(req) && !isCustomerRole(liveRole)) {
-        return res.status(403).json({
-          success: false,
-          code: MOBILE_CUSTOMER_ONLY_CODE,
-          message: MOBILE_CUSTOMER_ONLY_MESSAGE,
-        });
-      }
-      if (isMobileClientRequest(req) && decoded.clientType !== MOBILE_CLIENT_TYPE) {
-        return res.status(401).json({
-          success: false,
-          code: MOBILE_SESSION_REQUIRED_CODE,
-          message: 'This session is not valid for the Customer Mobile App. Please sign in again.',
-        });
-      }
-      if (requiresStaffTwoFactor(liveRole) && !userDoc.isVerified) {
-        return res.status(403).json({
-          success: false,
-          message: 'Verify your staff account email before continuing.',
-          code: 'ACCOUNT_PENDING_VERIFICATION',
-        });
-      }
-      if (isCustomerRole(liveRole) && !userDoc.isVerified) {
-        return res.status(403).json({
-          success: false,
-          message: 'Verify your account email before continuing.',
-          code: 'ACCOUNT_PENDING_VERIFICATION',
-        });
-      }
-      // Customer JWTs minted before the mandatory second-factor rollout (or
-      // outside a verified identity flow) cannot authorize protected APIs.
-      // Password sessions receive otpVerified only after atomic OTP consume.
-      const customerIdentityVerified =
-        decoded.otpVerified === true
-        || decoded.federatedVerified === true
-        || decoded.emailLinkVerified === true;
-      if (isCustomerRole(liveRole) && !customerIdentityVerified) {
-        return res.status(401).json({
-          success: false,
-          message: 'Email verification is required to complete sign-in.',
-          code: 'CUSTOMER_OTP_REQUIRED',
-        });
-      }
-      if (
-        requiresStaffTwoFactor(liveRole)
-        && decoded.authLevel !== STAFF_2FA_AUTH_LEVEL
-      ) {
-        return res.status(401).json({
-          success: false,
-          message: 'Staff two-factor authentication is required.',
-          code: 'STAFF_2FA_REQUIRED',
-        });
-      }
-      if (!authVersionMatches(decoded.authVersion, userDoc.authVersion)) {
-        return res.status(401).json({
-          success: false,
-          message: 'This session is no longer valid. Sign in again.',
-          code: requiresStaffTwoFactor(liveRole) ? 'STAFF_SESSION_REVOKED' : 'SESSION_REVOKED',
-        });
-      }
-      if (!globalSessionEpochMatches(decoded.globalSessionEpoch, systemState.globalSessionEpoch)) {
-        return res.status(401).json({
-          success: false,
-          message: 'All sessions were revoked by a system management operation. Sign in again.',
-          code: 'GLOBAL_SESSION_REVOKED',
-        });
-      }
-      const protectedAdministrator = await isProtectedAdministrator(userDoc, systemState);
-      if (
-        systemState.mode === 'archived'
-        && !protectedAdministrator
-      ) {
-        return res.status(423).json({
-          success: false,
-          message: 'This system is archived. Only the protected administrator may sign in.',
-          code: 'SYSTEM_ARCHIVED',
-        });
-      }
-
-      req.systemState = systemState;
-      req.user = {
-        ...decoded,
-        role: liveRole,
-        email: userDoc.email || decoded.email,
-        name: userDoc.name || decoded.name,
-      };
-      next();
+      decoded = jwt.verify(token, config.jwtSecret);
     } catch (verifyError) {
       console.error('[AUTH_ERROR] Token verification failed:', verifyError.message);
       
@@ -219,6 +98,128 @@ export const authenticate = async (req, res, next) => {
         message: 'Invalid token',
       });
     }
+    // `role` in JWT is from login time and may be stale; live role is applied from MongoDB below.
+    if (!decoded.id) {
+      console.error('[AUTH_ERROR] Malformed token payload (missing id):', decoded);
+      return res.status(401).json({
+        success: false,
+        message: 'Invalid token payload: missing user ID',
+      });
+    }
+
+    // STRICT VERIFICATION: Ensure user actually still exists and has not been deleted/deactivated.
+    // Always use live MongoDB role/name/email — JWT embeds role from login time and goes stale after admin edits.
+    const [userDoc, systemState] = await Promise.all([
+      loadLiveAuthUser(decoded.id, req, res),
+      req.systemState ? Promise.resolve(req.systemState) : getSystemState(),
+    ]);
+    if (!userDoc) {
+      return res.status(401).json({ success: false, message: 'User account no longer exists.' });
+    }
+    if (userDoc.isDeleted) {
+      return res.status(401).json({ success: false, message: 'This account has been deleted by an administrator.', code: 'USER_DELETED' });
+    }
+    if (!userDoc.isActive) {
+      return res.status(403).json({ success: false, message: 'Your account has been deactivated.', code: 'ACCOUNT_INACTIVE' });
+    }
+    if (
+      userDoc.lockUntil &&
+      userDoc.lockUntil > new Date() &&
+      !isLoginLockoutExemptEmail(userDoc.email)
+    ) {
+      return res.status(423).json({ success: false, message: 'Your account is temporarily locked.' });
+    }
+
+    const liveRole = migrateLegacyUserRole(userDoc.role);
+    if (!liveRole || !isValidUserRole(liveRole)) {
+      return res.status(401).json({ success: false, message: 'Invalid account role.' });
+    }
+    if (isMobileClientRequest(req) && !isCustomerRole(liveRole)) {
+      return res.status(403).json({
+        success: false,
+        code: MOBILE_CUSTOMER_ONLY_CODE,
+        message: MOBILE_CUSTOMER_ONLY_MESSAGE,
+      });
+    }
+    if (isMobileClientRequest(req) && decoded.clientType !== MOBILE_CLIENT_TYPE) {
+      return res.status(401).json({
+        success: false,
+        code: MOBILE_SESSION_REQUIRED_CODE,
+        message: 'This session is not valid for the Customer Mobile App. Please sign in again.',
+      });
+    }
+    if (requiresStaffTwoFactor(liveRole) && !userDoc.isVerified) {
+      return res.status(403).json({
+        success: false,
+        message: 'Verify your staff account email before continuing.',
+        code: 'ACCOUNT_PENDING_VERIFICATION',
+      });
+    }
+    if (isCustomerRole(liveRole) && !userDoc.isVerified) {
+      return res.status(403).json({
+        success: false,
+        message: 'Verify your account email before continuing.',
+        code: 'ACCOUNT_PENDING_VERIFICATION',
+      });
+    }
+    // Customer JWTs minted before the mandatory second-factor rollout (or
+    // outside a verified identity flow) cannot authorize protected APIs.
+    // Password sessions receive otpVerified only after atomic OTP consume.
+    const customerIdentityVerified =
+      decoded.otpVerified === true
+      || decoded.federatedVerified === true
+      || decoded.emailLinkVerified === true;
+    if (isCustomerRole(liveRole) && !customerIdentityVerified) {
+      return res.status(401).json({
+        success: false,
+        message: 'Email verification is required to complete sign-in.',
+        code: 'CUSTOMER_OTP_REQUIRED',
+      });
+    }
+    if (
+      requiresStaffTwoFactor(liveRole)
+      && decoded.authLevel !== STAFF_2FA_AUTH_LEVEL
+    ) {
+      return res.status(401).json({
+        success: false,
+        message: 'Staff two-factor authentication is required.',
+        code: 'STAFF_2FA_REQUIRED',
+      });
+    }
+    if (!authVersionMatches(decoded.authVersion, userDoc.authVersion)) {
+      return res.status(401).json({
+        success: false,
+        message: 'This session is no longer valid. Sign in again.',
+        code: requiresStaffTwoFactor(liveRole) ? 'STAFF_SESSION_REVOKED' : 'SESSION_REVOKED',
+      });
+    }
+    if (!globalSessionEpochMatches(decoded.globalSessionEpoch, systemState.globalSessionEpoch)) {
+      return res.status(401).json({
+        success: false,
+        message: 'All sessions were revoked by a system management operation. Sign in again.',
+        code: 'GLOBAL_SESSION_REVOKED',
+      });
+    }
+    const protectedAdministrator = await isProtectedAdministrator(userDoc, systemState);
+    if (
+      systemState.mode === 'archived'
+      && !protectedAdministrator
+    ) {
+      return res.status(423).json({
+        success: false,
+        message: 'This system is archived. Only the protected administrator may sign in.',
+        code: 'SYSTEM_ARCHIVED',
+      });
+    }
+
+    req.systemState = systemState;
+    req.user = {
+      ...decoded,
+      role: liveRole,
+      email: userDoc.email || decoded.email,
+      name: userDoc.name || decoded.name,
+    };
+    next();
   } catch (error) {
     console.error('[AUTH_CRITICAL] Authentication middleware error:', error);
     res.status(500).json({

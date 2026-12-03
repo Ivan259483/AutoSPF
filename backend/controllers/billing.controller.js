@@ -1,10 +1,11 @@
+import { presentIssuedReceipt } from '../utils/receiptDisplay.utils.js';
 import crypto from 'crypto';
 import mongoose from 'mongoose';
 import Order from '../models/order.model.js';
 import Billing from '../models/billing.model.js';
 import Payment from '../models/payment.model.js';
 import InvoiceRecord from '../models/invoiceRecord.model.js';
-import { computeBillingTotals, normalizeMoney } from '../utils/billingTotals.js';
+import { agreedBookingLines, computeBillingTotals, normalizeMoney } from '../utils/billingTotals.js';
 import { runPosCheckoutCore } from './payment.controller.js';
 import { logActivity } from '../utils/logActivity.utils.js';
 import { buildInvoicePdfBuffer } from '../utils/pdf.utils.js';
@@ -15,12 +16,13 @@ import {
   resolveReceiptPhoneForClient,
   USER_PHONE_SELECT_FIELDS,
 } from '../utils/phone-client.utils.js';
-import { hydrateReceiptSnapshot } from '../utils/receiptSnapshot.utils.js';
+import { readIssuedInvoiceSnapshot, invoiceFromIssuedReceipt } from '../utils/issuedInvoice.utils.js';
 import { resolveCustomerReceiptCoverage } from '../utils/customerReceiptDetails.utils.js';
 import { normalizePosPaymentMethod } from '../utils/paymentMethod.utils.js';
 import { normalizeLifecycleKey } from '../constants/orderLifecycle.js';
 import {
   LEDGER_BALANCE_SELECT_FIELDS,
+  netReservationCredit,
   getOrderLedger,
   getOrderServiceTotal,
   summarizeLedgerRows,
@@ -36,7 +38,7 @@ import {
 
 const RECEIPT_CUSTOMER_SELECT = `name email ${USER_PHONE_SELECT_FIELDS}`;
 const RECEIPT_VEHICLE_SELECT = 'year make model color plateNumber vehicleType';
-const BILLING_ORDER_SELECT = '_id orderNumber bookingReference downPaymentAmount totalPrice totalAmount serviceTotal pricingSnapshot';
+const BILLING_ORDER_SELECT = '_id orderNumber bookingReference downPaymentAmount totalPrice totalAmount serviceTotal pricingSnapshot items serviceType subtotal paymentStatus';
 const CHECKOUT_ORDER_BLOB_EXCLUSIONS = [
   '-trackerStageMedia.photoUrl',
   '-paymentProofUrl',
@@ -143,6 +145,7 @@ function mapLineItem(raw) {
     billingGroup,
     unitPrice: normalizeMoney(raw.unitPrice),
     quantity: Math.max(1, Math.floor(Number(raw.quantity)) || 1),
+    isAddon: raw.isAddon === true,
     vehicleTier: String(raw.vehicleTier || '').slice(0, 80),
   };
 }
@@ -152,7 +155,7 @@ function dedupeLineItems(rawItems, dedupe) {
   if (!dedupe) return items;
   const m = new Map();
   for (const li of items) {
-    const key = li.serviceId ? li.serviceId.toString() : `name:${li.name.toLowerCase()}`;
+    const key = JSON.stringify([li.serviceId, li.name, li.unitPrice, li.isAddon, li.vehicleTier, li.billingGroup]);
     if (m.has(key)) {
       const ex = m.get(key);
       ex.quantity += li.quantity;
@@ -168,6 +171,7 @@ function applyComputed(billing) {
   const computed = computeBillingTotals({
     lineItems: billing.lineItems,
     discount,
+    taxTreatment: billing.taxTreatment,
     taxVatAmount: billing.taxVatAmount,
     additionalFees: billing.additionalFees,
     downpayment: billing.downpayment,
@@ -181,7 +185,7 @@ async function applyLedgerCredit(billing, ledgerRows = null) {
   const ledger = summarizeLedgerRows(rows, 0);
   billing.downpayment = normalizeMoney(Math.max(0, ledger.netVerified));
   applyComputed(billing);
-  return ledger;
+  return { ...ledger, reservationCredit: netReservationCredit(rows) };
 }
 
 /**
@@ -279,11 +283,10 @@ export const getPosQueueLoad = async (req, res, next) => {
       );
     }
 
-    await applyLedgerCredit(billing, ledgerRows);
-    await timeOperation(
-      { req, res, kind: 'db', name: 'posQueueLoad.billing.save' },
-      () => billing.save()
-    );
+    if (billing.status !== 'checked_out') {
+      if (!billing.lineItems.length) billing.lineItems = agreedBookingLines(order);
+      await applyLedgerCredit(billing, ledgerRows);
+    }
 
     const orderPayload = order.toObject({ virtuals: true });
     orderPayload.vehiclePlate = resolvePlainVehiclePlate(
@@ -294,7 +297,7 @@ export const getPosQueueLoad = async (req, res, next) => {
       success: true,
       data: {
         order: orderPayload,
-        billing,
+        billing: { ...billing.toObject(), reservationCredit: netReservationCredit(ledgerRows) },
       },
     });
   } catch (error) {
@@ -332,6 +335,7 @@ function applyBillingBody(billing, body) {
       reason: String(body.discount.reason || '').slice(0, 500),
     };
   }
+  if (body.taxTreatment !== undefined) billing.taxTreatment = body.taxTreatment;
   if (body.taxVatAmount !== undefined) billing.taxVatAmount = normalizeMoney(body.taxVatAmount);
   if (body.additionalFees !== undefined) billing.additionalFees = normalizeMoney(body.additionalFees);
   // Downpayment is a read-only projection of verified ledger value. Client
@@ -341,19 +345,6 @@ function applyBillingBody(billing, body) {
   billing.version = (billing.version || 1) + 1;
   billing.status = billing.lineItems.length ? 'updated' : 'pending';
   applyComputed(billing);
-}
-
-async function syncOrderItemsFromBilling(order, billing) {
-  order.items = billing.lineItems.map((li) => ({
-    product: li.serviceId || undefined,
-    name: li.name,
-    quantity: li.quantity,
-    price: li.unitPrice,
-  }));
-  if (billing.lineItems.length) {
-    order.serviceType = billing.lineItems.map((l) => l.name).join(', ');
-  }
-  await order.save();
 }
 
 async function generateUniqueInvoiceNumber() {
@@ -379,7 +370,8 @@ function buildInvoiceSnapshot({ invoiceNumber, order, billing, computed }) {
     issuedAt: new Date().toISOString(),
     orderNumber: order.orderNumber,
     bookingReference: order.bookingReference,
-    customerName: order.customerName,
+    customerName: order.customer?.name || order.customerName,
+    customerEmail: order.customer?.email,
     customerPhone: resolveReceiptPhoneForClient(order),
     coverage: resolveCustomerReceiptCoverage({}, order.pricingSnapshot),
     vehicle: {
@@ -396,17 +388,19 @@ function buildInvoiceSnapshot({ invoiceNumber, order, billing, computed }) {
     },
     lineItems: billing.lineItems.map((li) => ({
       name: li.name,
+      isAddon: li.isAddon,
       billingGroup: li.billingGroup,
       quantity: li.quantity,
       unitPrice: li.unitPrice,
       lineTotal: normalizeMoney(li.unitPrice * li.quantity),
     })),
     discount: billing.discount,
+    taxTreatment: billing.taxTreatment,
     taxVatAmount: billing.taxVatAmount,
     additionalFees: billing.additionalFees,
     downpayment: billing.downpayment,
     computed,
-    paymentStatus: 'paid',
+    pendingSettlement: true,
   };
 }
 
@@ -416,6 +410,7 @@ function buildReceiptFromPayment(payment, order) {
     payment.amountVerified ?? payment.amountPaid ?? payment.amount ?? 0
   );
   return {
+    receiptSnapshot: presentIssuedReceipt(payment.receiptSnapshot),
     transactionId: payment.invoiceId,
     paymentId: payment._id,
     customerName: order.customer?.name || order.customerName || 'Customer',
@@ -459,12 +454,13 @@ async function findCompletedCheckout(orderId, checkoutReference = null) {
     order: orderId,
     status: 'succeeded',
     transactionType: { $in: ['service_balance', 'full_service_payment'] },
+    $or: [{ balanceRemaining: 0 }, { balanceRemaining: null, 'metadata.posTransaction': true }],
     ...(checkoutReference ? { checkoutReference } : {}),
   };
   return Payment.findOne(filter).sort({ createdAt: -1 });
 }
 
-async function buildCompletedCheckoutResponse({ order, billing, payment, idempotent = true, repair = true }) {
+async function buildCompletedCheckoutResponse({ order, billing, payment, idempotent = true, repair = Boolean(payment.receiptSnapshot) }) {
   const recoveryErrors = [];
   let invoiceRecord = null;
   if (payment.invoiceRecord) {
@@ -473,7 +469,7 @@ async function buildCompletedCheckoutResponse({ order, billing, payment, idempot
   if (!invoiceRecord) {
     invoiceRecord = await InvoiceRecord.findOne({
       order: order._id,
-      $or: [{ payment: payment._id }, { payment: null }],
+      payment: payment._id,
     }).sort({ createdAt: -1 });
   }
 
@@ -519,7 +515,7 @@ async function buildCompletedCheckoutResponse({ order, billing, payment, idempot
       vehicleReleaseAvailable: isVehicleReleaseAvailable(order),
       inventoryWarnings: [],
       pdfUrl: invoiceRecord ? `/api/invoices/${encodeURIComponent(invoiceNumber)}/pdf` : null,
-      snapshot: invoiceRecord?.snapshot || null,
+      snapshot: invoiceRecord ? { ...invoiceRecord.snapshot, ...(payment.receiptSnapshot && { settlement: presentIssuedReceipt(payment.receiptSnapshot) }) } : null,
     },
   };
 }
@@ -622,15 +618,21 @@ export const getBilling = async (req, res, next) => {
 
     let billing = await Billing.findOne({ order: orderId });
     if (!billing) {
-      billing = await Billing.create({
+      billing = new Billing({
         order: orderId,
         lineItems: [],
         status: 'pending',
         downpayment: normalizeMoney(order.downPaymentAmount || 0),
       });
     }
+    if (billing.status === 'checked_out' || order.paymentStatus === 'paid') {
+      const settled = await findCompletedCheckout(orderId);
+      if (settled?.receiptSnapshot || billing.status === 'checked_out') {
+        return res.json({ success: true, data: { ...billing.toObject(), status: 'checked_out', settlement: presentIssuedReceipt(settled?.receiptSnapshot) } });
+      }
+    }
+    if (!billing.lineItems.length) billing.lineItems = agreedBookingLines(order);
     await applyLedgerCredit(billing);
-    await billing.save();
 
     return res.json({ success: true, data: billing });
   } catch (err) {
@@ -710,12 +712,17 @@ export const putBilling = async (req, res, next) => {
       if (!billing) {
         billing = new Billing({ order: orderId });
       }
+      if (body.expectedVersion != null && body.expectedVersion !== billing.version) {
+        return res.status(409).json({
+          success: false, code: 'BILLING_CHANGED', message: 'Billing changed. Reload this pickup order before saving.',
+        });
+      }
       if (billing.status === 'checked_out') {
         return res.status(400).json({ success: false, message: 'Billing already checked out' });
       }
 
       await timedTraceStep(trace, 'payload normalization', async () => applyBillingBody(billing, body));
-      await timedTraceStep(trace, 'ledger credit lookup', () => applyLedgerCredit(billing));
+      const credit = await timedTraceStep(trace, 'ledger credit lookup', () => applyLedgerCredit(billing));
 
       await timedTraceStep(trace, 'assign billing fields', async () => {
         billing.lastEditedBy = req.user?.id ? new mongoose.Types.ObjectId(req.user.id) : null;
@@ -743,7 +750,7 @@ export const putBilling = async (req, res, next) => {
       logActivity({
         req,
         type: 'billing_update',
-        module: 'Sales',
+        module: 'POS',
         action: 'Billing updated',
         description: `Order ${order.orderNumber || orderId} billing v${billing.version} (${billing.lineItems.length} lines).`,
         status: 'info',
@@ -754,7 +761,7 @@ export const putBilling = async (req, res, next) => {
       const payload = await timedTraceStep(
         trace,
         'response serialization',
-        async () => JSON.stringify({ success: true, data: billing }),
+        async () => JSON.stringify({ success: true, data: { ...billing.toObject(), reservationCredit: credit.reservationCredit } }),
         { endExtra: (json) => ({ bytes: json.length }) }
       );
       logCheckoutPhase(trace, 'response sending', 'mark', { httpStatus: 200, bytes: payload.length });
@@ -839,7 +846,7 @@ export const checkoutBilling = async (req, res, next) => {
       return sendFailure(400, 'POS_CHECKOUT_INVALID_IDEMPOTENCY_KEY', 'Invalid checkout idempotency key');
     }
     const idempotencyKey = providedIdempotencyKey || `pos-final:${orderId}`;
-    const checkoutReference = `billing-checkout:${orderId}:${idempotencyKey}`;
+    const checkoutReference = `pos-final:${orderId}`;
     logCheckoutPhase(context, 'idempotency lookup', 'end', { idempotencyKey, checkoutReference });
 
     const paymentMethod = normalizePosPaymentMethod(requestedPaymentMethod);
@@ -923,16 +930,21 @@ export const checkoutBilling = async (req, res, next) => {
     const totals = computeBillingTotals({
       lineItems: lineItemsForTotals,
       discount: discountForCalc,
+      taxTreatment: billing.taxTreatment,
       taxVatAmount: billing.taxVatAmount,
       additionalFees: billing.additionalFees,
       downpayment: billing.downpayment,
     });
 
+    if (req.body.expectedVersion != null && req.body.expectedVersion !== billing.version) {
+      return sendFailure(409, 'BILLING_CHANGED', 'Billing changed. Review the updated charges before paying.');
+    }
+    if (req.body.expectedBalance != null && req.body.expectedBalance !== totals.balanceDue) {
+      return sendFailure(409, 'BILLING_CHANGED', 'The balance changed. Review the updated amount before paying.');
+    }
     if (!Number.isFinite(totals.grandTotal) || totals.grandTotal < 0) {
       return sendFailure(400, 'POS_CHECKOUT_INVALID_TOTALS', 'Invalid billing totals');
     }
-
-    await timedPosPaymentStep(context, 'sync_order_items', () => syncOrderItemsFromBilling(order, billing), 'order item sync');
 
     const invoiceNumber = await timedPosPaymentStep(
       context,
@@ -960,7 +972,7 @@ export const checkoutBilling = async (req, res, next) => {
       name: li.name,
       price: li.unitPrice,
       quantity: li.quantity,
-      isAddon: false,
+      isAddon: li.isAddon,
     }));
 
     const { payment, receiptData, inventoryWarnings, invoiceId } = await timedPosPaymentStep(
@@ -973,6 +985,7 @@ export const checkoutBilling = async (req, res, next) => {
         subtotal: totals.subtotal,
         discountAmount: totals.discountTotal,
         discount: discountObj,
+        taxTreatment: billing.taxTreatment,
         taxVatAmount: billing.taxVatAmount,
         additionalFees: billing.additionalFees,
         downpayment: billing.downpayment,
@@ -1002,6 +1015,9 @@ export const checkoutBilling = async (req, res, next) => {
     invoiceRecord.payment = payment._id;
     invoiceRecord.snapshot = {
       ...invoiceRecord.snapshot,
+      pendingSettlement: false,
+      paymentStatus: 'paid',
+      settlement: payment.receiptSnapshot,
       paidAt: payment.createdAt || new Date(),
       payment: {
         paymentId: payment._id?.toString(),
@@ -1065,7 +1081,7 @@ export const checkoutBilling = async (req, res, next) => {
       logActivity({
         req,
         type: 'billing_checkout',
-        module: 'Sales',
+        module: 'POS',
         action: 'Billing checkout',
         description: `Order ${order.orderNumber} checked out — ${invoiceNumber} (₱${totals.balanceDue}).`,
         status: 'success',
@@ -1181,7 +1197,7 @@ export const getOrderReceiptPdf = async (req, res, next) => {
 
     const order = await Order.findById(orderId)
       .select(
-        'customer customerPhone vehicle vehicleYear vehicleMake vehicleModel vehicleColor vehiclePlate ' +
+        'customer customerPhone customerName orderNumber bookingReference pricingSnapshot vehicle vehicleYear vehicleMake vehicleModel vehicleColor vehiclePlate ' +
         'vehicleType vehicleClass vehicleCategory'
       )
       .populate('customer', RECEIPT_CUSTOMER_SELECT)
@@ -1196,16 +1212,18 @@ export const getOrderReceiptPdf = async (req, res, next) => {
       return res.status(403).json({ success: false, message: 'Access denied' });
     }
 
-    const inv = await InvoiceRecord.findOne({ order: orderId })
-      .sort({ createdAt: -1 })
-      .lean();
-
-    if (!inv?.snapshot) {
-      return res.status(404).json({ success: false, message: 'Receipt not available yet' });
-    }
-
-    const snapshot = hydrateReceiptSnapshot(inv.snapshot, order);
-    const buf = buildInvoicePdfBuffer(snapshot);
+    const payment = await findCompletedCheckout(orderId) || await Payment.findOne({
+      order: orderId, customer: ownerId, status: 'succeeded', balanceRemaining: null,
+      transactionType: { $in: ['service_balance', 'full_service_payment'] },
+    }).sort({ effectiveAt: -1 }).select('_id invoiceRecord receiptSnapshot');
+    const inv = payment && !payment.receiptSnapshot ? await InvoiceRecord.findOne({
+      order: orderId, $or: [{ payment: payment._id }, { _id: payment.invoiceRecord, payment: null }],
+    }).lean() : null;
+    const snapshot = payment?.receiptSnapshot
+      ? invoiceFromIssuedReceipt(payment.receiptSnapshot)
+      : await readIssuedInvoiceSnapshot(inv, order);
+    if (!snapshot || snapshot.settlement?.balanceDue !== 0) return res.status(404).json({ success: false, message: 'Document not issued' });
+    const buf = buildInvoicePdfBuffer(snapshot, 'Final Payment Receipt');
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `inline; filename="receipt-${encodeURIComponent(orderId)}.pdf"`);
     return res.send(buf);

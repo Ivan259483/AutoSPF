@@ -50,6 +50,7 @@ before(async () => {
     },
   });
   await mongoose.connect(mongo.getUri("customer-payment-history-test"));
+  await mongoose.model('SystemState').create({ key: 'primary', mode: 'development' });
   [customer, stranger] = await User.create([
     {
       name: "Receipt Test Customer",
@@ -188,6 +189,7 @@ before(async () => {
   await finalPayment.save();
   const app = express();
   app.use("/api/payments", paymentRoutes);
+  app.use("/api/orders", (await import("../routes/orders.routes.js")).default);
   app.use((err, _req, res, _next) =>
     res
       .status(err.statusCode || 500)
@@ -359,6 +361,8 @@ test("reservation acknowledgement uses its verified payment and creates no payme
   assert.equal(body.data.totalReceived, 500);
   assert.equal(body.data.priorPayments, 0);
   assert.equal(body.data.lineItems[0].amount, 500);
+  assert.equal(body.data.bookingBalanceAtIssue, null);
+  assert.ok(!body.data.summaryRows.some(row => row.label === "Booking balance at issuance"));
   assert.equal(body.data.vehicle.description, "2024 Bentley Bentayga");
   assert.deepEqual((await request(`/my/${reservation._id}/receipt`)).body, body);
   assert.equal((await request(`/my/${reservation._id}/receipt`, stranger)).status, 404);
@@ -481,4 +485,36 @@ test("a reservation label requires historical ledger reconciliation, including r
     resolveReceiptReservationFee({ downpayment: 0 }, current, prior),
     0,
   );
+});
+
+test('a historical bill with no recorded total or balance only acknowledges known amounts', async () => {
+  const invoice = await InvoiceRecord.findById(finalPayment.invoiceRecord).lean();
+  const payment = await Payment.findById(finalPayment._id).lean();
+  try {
+    await InvoiceRecord.updateOne({ _id: invoice._id }, { $unset: { 'snapshot.computed.grandTotal': 1 } });
+    await Payment.updateOne({ _id: payment._id }, { $unset: { grandTotal: 1, balanceRemaining: 1 } });
+    const { status, body } = await request(`/my/${finalPayment._id}/receipt`);
+    assert.equal(status, 200);
+    assert.equal(body.data.totalPaid, 8499);
+    const labels = body.data.summaryRows.map(row => row.label);
+    assert.ok(!labels.includes('Final service bill'));
+    assert.ok(!labels.includes('Remaining balance'));
+  } finally {
+    await InvoiceRecord.updateOne({ _id: invoice._id }, { $set: { snapshot: invoice.snapshot } });
+    await Payment.updateOne({ _id: payment._id }, { $set: { grandTotal: payment.grandTotal, balanceRemaining: payment.balanceRemaining } });
+  }
+});
+
+
+test("legacy order receipt PDF uses the exact paid ledger entry and enforces owner access", async () => {
+  const path = `${baseUrl}/api/orders/${order.id}/billing/receipt-pdf`;
+  const pdf = await fetch(path, { headers: { Authorization: `Bearer ${tokenFor(customer)}` } });
+  assert.equal(pdf.status, 200);
+  assert.match(pdf.headers.get('content-type'), /application\/pdf/);
+  const document = Buffer.from(await pdf.arrayBuffer()).toString('latin1');
+  for (const label of ['Current payment applied', 'Cumulative payments received', 'Remaining balance', 'PHP 8,499.00']) {
+    assert.ok(document.includes(label), label);
+  }
+  const denied = await fetch(path, { headers: { Authorization: `Bearer ${tokenFor(stranger)}` } });
+  assert.equal(denied.status, 403);
 });

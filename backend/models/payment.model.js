@@ -97,6 +97,7 @@ const paymentSchema = new mongoose.Schema(
       default: undefined,
       set: normalizeOptionalUniqueReference,
     },
+    receiptSnapshot: { type: mongoose.Schema.Types.Mixed, immutable: true },
     metadata: mongoose.Schema.Types.Mixed,
 
     // POS-specific fields

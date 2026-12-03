@@ -72,6 +72,7 @@ export interface Customer {
 }
 
 export interface Transaction {
+  receiptSnapshot?: import("./customer-payment-history").CustomerPaymentReceipt;
   id: string;
   paymentId?: string;
   orderId?: string;

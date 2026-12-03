@@ -11,7 +11,6 @@
 
 import React from 'react';
 import {
-  ImageSourcePropType,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -22,7 +21,7 @@ import {
   View,
   ViewStyle,
 } from 'react-native';
-import { Image } from 'expo-image';
+import { Image, type ImageProps } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -39,7 +38,7 @@ export function AuthBackdrop({
   source,
   bottomFade = false,
 }: {
-  source: ImageSourcePropType;
+  source: ImageProps['source'];
   bottomFade?: boolean;
 }) {
   return (
@@ -63,7 +62,7 @@ export function AuthBackdrop({
 }
 
 interface AuthLayoutProps {
-  backgroundImage?: ImageSourcePropType;
+  backgroundImage?: ImageProps['source'];
   appearance?: 'default' | 'loginBrand';
   showBack?: boolean;
   onBack?: () => void;

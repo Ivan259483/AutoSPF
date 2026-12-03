@@ -69,7 +69,7 @@ export default function ChangePasswordScreen() {
   // invalid submit can bring the first offending field into view. These refs
   // are only ever written from the onLayout event (after render) and read
   // from the submit handler — never during render itself.
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const fieldOffsets = useRef({ current: 0, new: 0, confirm: 0 });
   const captureOffset = (field: keyof typeof fieldOffsets.current) => (e: LayoutChangeEvent) => {
     // eslint-disable-next-line react-hooks/refs -- write happens inside the onLayout event, not during render

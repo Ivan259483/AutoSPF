@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { isAtlasStartupProtected } from '../config/atlasStartup.js';
 import { createHash, randomUUID } from 'node:crypto';
 import SystemState, {
   DECOMMISSIONING_PHASES,
@@ -116,6 +117,7 @@ export async function getSystemState({ session = null, lean = false } = {}) {
   let state = await query;
 
   if (!state) {
+    if (isAtlasStartupProtected()) throw new Error('The existing Atlas lifecycle record is unavailable.');
     try {
       const created = await SystemState.create([stateDefaults()], session ? { session } : undefined);
       state = created[0];

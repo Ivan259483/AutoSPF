@@ -1,3 +1,4 @@
+import { officialReceiptFromCustomerPayment } from './customer-payment-history';
 import { jsPDF } from 'jspdf';
 import type { Booking } from '@/types';
 import type { Transaction, PaymentMethod } from '@/lib/salesData';
@@ -9,15 +10,18 @@ import {
 import { sanitizeVehiclePlate } from '@/lib/vehicle-display';
 import { COMPANY_BRANDING } from '@/lib/company-branding';
 import { resolveReceiptPhone } from '@/lib/receipt-phone';
-import { receiptPresentation } from './receipt-presentation';
+import { receiptDocumentReferences, receiptPresentation } from './receipt-presentation';
 
 export type DetailedReceiptLine = {
   name: string;
+  amount?: number;
   qty: number;
   unitPrice: number;
 };
 
 export type DetailedReceipt = {
+  invoice?: boolean;
+  summaryRows?: { label: string; value: number; negative?: boolean }[];
   receiptKind?: 'reservation_payment' | 'official_service';
   reservationFee?: number | null;
   totalReceived?: number;
@@ -91,8 +95,8 @@ const formatDateTime = (iso: string) => {
   const d = new Date(iso);
   if (!Number.isFinite(d.getTime())) return { date: '', time: '' };
   return {
-    date: d.toLocaleDateString('en-PH', { year: 'numeric', month: 'long', day: 'numeric' }),
-    time: d.toLocaleTimeString('en-PH', { hour: '2-digit', minute: '2-digit' }),
+    date: d.toLocaleDateString('en-PH', { timeZone: 'Asia/Manila', year: 'numeric', month: 'long', day: 'numeric' }),
+    time: d.toLocaleTimeString('en-PH', { timeZone: 'Asia/Manila', hour: '2-digit', minute: '2-digit' }),
   };
 };
 
@@ -316,6 +320,7 @@ const resolveBookingFinancials = (
 };
 
 export const receiptFromTransaction = (txn: Transaction): DetailedReceipt => {
+  if (txn.receiptSnapshot) return officialReceiptFromCustomerPayment(txn.receiptSnapshot);
   const paymentStatus = formatTransactionStatusLabel(txn.status, txn.statusRaw);
   const receiptNumber = txn.invoiceId || txn.id;
   const lineItems = txn.services.length
@@ -375,6 +380,8 @@ export const receiptFromTransaction = (txn: Transaction): DetailedReceipt => {
 
 export const receiptFromBooking = (booking: Booking): DetailedReceipt => {
   const sources = bookingReceiptSources(booking);
+  const issued = sources.snapshot.settlement || sources.payment.receiptSnapshot;
+  if (issued) return officialReceiptFromCustomerPayment(issued);
   let lineItems = bookingLineItems(booking, sources);
   const lineSubtotal = lineItems.reduce((sum, item) => sum + item.unitPrice * item.qty, 0);
   const financials = resolveBookingFinancials(booking, lineSubtotal, sources);
@@ -500,13 +507,14 @@ export const receiptFromBooking = (booking: Booking): DetailedReceipt => {
 
 export const buildDetailedReceiptHtml = (receipt: DetailedReceipt) => {
   const presentation = receiptPresentation(receipt);
+  const references = receiptDocumentReferences(receipt);
   const issued = formatDateTime(receipt.issuedAt);
   const paid = receipt.paidAt ? formatDateTime(receipt.paidAt) : null;
   const paymentStatus = formatReceiptPaymentStatus(receipt.paymentStatus);
   const paidStatus = isPaidReceiptStatus(receipt.paymentStatus);
   const bookingReference = receipt.bookingReference || receipt.orderNumber || '—';
   const lineRows = receipt.lineItems.map((item) => {
-    const lineTotal = item.unitPrice * item.qty;
+    const lineTotal = item.amount ?? item.unitPrice * item.qty;
     return `
       <tr>
         <td><strong>${escapeHtml(item.name)}</strong></td>
@@ -526,7 +534,8 @@ export const buildDetailedReceiptHtml = (receipt: DetailedReceipt) => {
 <html>
   <head>
     <meta charset="utf-8" />
-    <title>Receipt ${escapeHtml(receipt.receiptNumber)}</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>${escapeHtml(presentation.title)} ${escapeHtml(references.number)}</title>
     <style>
       * { box-sizing: border-box; }
       body { margin: 0; background: #f3f6fa; color: #172033; font-family: Inter, "Segoe UI", Arial, sans-serif; font-variant-numeric: tabular-nums; }
@@ -584,7 +593,26 @@ export const buildDetailedReceiptHtml = (receipt: DetailedReceipt) => {
       .footer { margin-top: 24px; padding-top: 18px; border-top: 1px solid #d8e0e9; text-align: center; color: #667085; font-size: 9.8px; line-height: 1.6; }
       .footer strong { display: block; margin-bottom: 3px; color: #25334a; font-size: 11px; }
       .footer .system-note { display: block; margin-top: 5px; color: #98a2b3; font-size: 8.5px; letter-spacing: .04em; }
+      .notes, td:first-child { overflow-wrap: anywhere; }
+      @media screen and (max-width: 800px) {
+        .page { width: 100%; padding: 18px; margin: 0; }
+      }
+      @media screen and (max-width: 580px) {
+        .top, .grid, .lower-grid { grid-template-columns: 1fr; gap: 12px; }
+        .receipt-heading { text-align: left; }
+        th, td { padding: 7px 4px; }
+      }
       @media print {
+        body { background: white; }
+        .line { min-height: 18px; padding: 2px 0; }
+        .top { padding-bottom: 14px; }
+        .grid, .lower-grid, .section-title { margin-top: 14px; }
+        td { padding-top: 6px; padding-bottom: 6px; }
+        .summary-row { padding-top: 3px; padding-bottom: 3px; }
+        .footer { margin-top: 14px; padding-top: 10px; }
+
+        .box, .summary, .payment, tr, .footer { break-inside: avoid; }
+        thead { display: table-header-group; }
         @page { size: A4; margin: 12mm; }
         body { background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
         .page { width: auto; min-height: 273mm; margin: 0; padding: 0; box-shadow: none; }
@@ -611,7 +639,7 @@ export const buildDetailedReceiptHtml = (receipt: DetailedReceipt) => {
           <h2>${escapeHtml(presentation.title)}</h2>
           <p class="digital-copy">Digital Copy</p>
           <div class="receipt-meta">
-            <span>Receipt Number</span><strong>${escapeHtml(receipt.receiptNumber)}</strong>
+            <span>${references.label}</span><strong>${escapeHtml(references.number)}</strong>
             <span>Booking Reference</span><strong>${escapeHtml(bookingReference)}</strong>
             <span>Date Issued</span><strong>${escapeHtml(issued.date)}</strong>
           </div>
@@ -626,7 +654,8 @@ export const buildDetailedReceiptHtml = (receipt: DetailedReceipt) => {
             <div class="line"><span>Time Issued</span><strong>${escapeHtml(issued.time)}</strong></div>
             ${paid ? `<div class="line"><span>Payment Date</span><strong>${escapeHtml(`${paid.date} ${paid.time}`)}</strong></div>` : ''}
             ${receipt.orderNumber ? `<div class="line"><span>Order Number</span><strong>${escapeHtml(receipt.orderNumber)}</strong></div>` : ''}
-            <div class="line"><span>Served By</span><strong>${escapeHtml(receipt.staffName || COMPANY_BRANDING.brandName)}</strong></div>
+            ${references.relatedNumber ? `<div class="line"><span>${references.relatedLabel}</span><strong>${escapeHtml(references.relatedNumber)}</strong></div>` : ''}
+            <div class="line"><span>Served By</span><strong>${escapeHtml(receipt.staffName || 'Staff name unavailable')}</strong></div>
           </div>
         </div>
         <div class="box">
@@ -660,7 +689,7 @@ export const buildDetailedReceiptHtml = (receipt: DetailedReceipt) => {
                 <strong>${escapeHtml(receipt.paymentMethod)}</strong>
               </div>
               <div class="payment-item">
-                <span>Payment Status</span>
+                <span>${receipt.receiptKind === 'reservation_payment' ? 'Reservation fee status' : 'Payment status'}</span>
                 <strong class="status${paidStatus ? ' paid' : ''}">${escapeHtml(paymentStatus)}</strong>
               </div>
             </div>
@@ -671,7 +700,7 @@ export const buildDetailedReceiptHtml = (receipt: DetailedReceipt) => {
           <p class="section-title">Billing Summary</p>
           ${presentation.rows.map(([label, value, negative]) => summaryRow(label, value, negative, label === 'Service Total' ? 'service-total' : '')).join('')}
           ${summaryRow(presentation.collectedLabel, presentation.collectedAmount, false, 'collected')}
-          ${receipt.balanceDue > 0 ? summaryRow('Remaining Balance', receipt.balanceDue) : ''}
+          ${!receipt.summaryRows && receipt.balanceDue > 0 ? summaryRow('Remaining Balance', receipt.balanceDue) : ''}
         </section>
       </section>
 
@@ -709,12 +738,13 @@ export const printDetailedReceipt = (receipt: DetailedReceipt) => {
 
 export const createDetailedReceiptPdfBlob = async (receipt: DetailedReceipt): Promise<Blob> => {
   const presentation = receiptPresentation(receipt);
+  const references = receiptDocumentReferences(receipt);
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
   const pageW = doc.internal.pageSize.getWidth();
   const pageH = doc.internal.pageSize.getHeight();
-  const margin = 42;
+  const margin = 36;
   const contentW = pageW - margin * 2;
-  let y = 42;
+  let y = margin;
   const logo = await loadReceiptLogo();
   const issued = formatDateTime(receipt.issuedAt);
   const paid = receipt.paidAt ? formatDateTime(receipt.paidAt) : null;
@@ -782,17 +812,18 @@ export const createDetailedReceiptPdfBlob = async (receipt: DetailedReceipt): Pr
   doc.setFontSize(6.8);
   doc.setTextColor(123, 135, 151);
   rightText('DIGITAL COPY', metaRight, y + 42 + metaOffset);
-  rightText('RECEIPT NUMBER', metaRight, y + 55 + metaOffset);
+  rightText(references.label.toUpperCase(), metaRight, y + 55 + metaOffset);
   doc.setFontSize(8.5);
-  doc.setFontSize(Math.min(8.5, 8.5 * 126 / Math.max(1, doc.getTextWidth(receipt.receiptNumber))));
+  doc.setFontSize(Math.min(8.5, 8.5 * 126 / Math.max(1, doc.getTextWidth(references.number))));
   doc.setTextColor(37, 51, 74);
-  rightText(receipt.receiptNumber || '-', metaRight, y + 65 + metaOffset);
+  rightText(references.number || '-', metaRight, y + 65 + metaOffset);
   doc.setFontSize(6.8);
   doc.setTextColor(123, 135, 151);
   rightText('BOOKING REFERENCE', metaRight, y + 77 + metaOffset);
   doc.setFontSize(8.5);
   doc.setTextColor(37, 51, 74);
-  rightText(doc.splitTextToSize(bookingReference, 126)[0] || '-', metaRight, y + 87 + metaOffset);
+  doc.setFontSize(Math.min(8.5, 8.5 * 126 / Math.max(1, doc.getTextWidth(bookingReference))));
+  rightText(bookingReference, metaRight, y + 87 + metaOffset);
   doc.setFontSize(6.8);
   doc.setTextColor(123, 135, 151);
   rightText('DATE ISSUED', metaRight, y + 99 + metaOffset);
@@ -807,7 +838,10 @@ export const createDetailedReceiptPdfBlob = async (receipt: DetailedReceipt): Pr
   const boxW = (contentW - 14) / 2;
   const drawBox = (x: number, title: string, rows: Array<[string, string]>) => {
     const startY = y;
-    const h = 31 + rows.length * 16;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.3);
+    const wrapped = rows.map(([, value]) => doc.splitTextToSize(String(value || '-'), boxW - 110));
+    const h = 31 + wrapped.reduce((height: number, lines: string[]) => height + 16 + (lines.length - 1) * 11, 0);
     doc.setFillColor(250, 252, 254);
     doc.setDrawColor(220, 227, 235);
     doc.roundedRect(x, startY, boxW, h, 7, 7, 'FD');
@@ -818,8 +852,8 @@ export const createDetailedReceiptPdfBlob = async (receipt: DetailedReceipt): Pr
     doc.setFontSize(7.7);
     doc.setTextColor(44, 95, 159);
     doc.text(title.toUpperCase(), x + 12, startY + 18);
-    rows.forEach(([label, value], index) => {
-      const rowY = startY + 41 + index * 16;
+    let rowY = startY + 41;
+    rows.forEach(([label], index) => {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8.1);
       doc.setTextColor(123, 135, 151);
@@ -827,8 +861,8 @@ export const createDetailedReceiptPdfBlob = async (receipt: DetailedReceipt): Pr
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8.3);
       doc.setTextColor(37, 51, 74);
-      const split = doc.splitTextToSize(String(value || '-'), boxW - 110);
-      rightText(split[0] || '-', x + boxW - 12, rowY);
+      doc.text(wrapped[index], x + boxW - 12, rowY, { align: 'right' });
+      rowY += 16 + (wrapped[index].length - 1) * 11;
     });
     return h;
   };
@@ -836,7 +870,8 @@ export const createDetailedReceiptPdfBlob = async (receipt: DetailedReceipt): Pr
   const detailsRows: Array<[string, string]> = [
     ['Date Issued', issued.date],
     ['Time Issued', issued.time],
-    ['Served By', receipt.staffName || COMPANY_BRANDING.brandName],
+    ['Served By', receipt.staffName || 'Staff name unavailable'],
+    ...(references.relatedNumber ? [[references.relatedLabel, references.relatedNumber] as [string, string]] : []),
   ];
   if (paid) detailsRows.splice(2, 0, ['Payment Date', `${paid.date} ${paid.time}`]);
   if (receipt.orderNumber) detailsRows.push(['Order Number', receipt.orderNumber]);
@@ -877,7 +912,17 @@ export const createDetailedReceiptPdfBlob = async (receipt: DetailedReceipt): Pr
   receipt.lineItems.forEach((item) => {
     const nameLines = doc.splitTextToSize(item.name, contentW - 245);
     const rowH = Math.max(24, nameLines.length * 11 + 8);
-    ensureSpace(rowH + 8);
+    if (y + rowH + 8 > pageH - margin) {
+      doc.addPage();
+      y = margin;
+      doc.setFontSize(8);
+      doc.text('SERVICE DESCRIPTION', margin + 11, y);
+      rightText('QTY', pageW - margin - 202, y);
+      rightText('UNIT PRICE', pageW - margin - 100, y);
+      rightText('AMOUNT', pageW - margin - 12, y);
+      y += 18;
+      doc.setFontSize(9.2);
+    }
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(37, 51, 74);
     doc.text(nameLines, margin + 11, y);
@@ -886,7 +931,7 @@ export const createDetailedReceiptPdfBlob = async (receipt: DetailedReceipt): Pr
     rightText(String(item.qty), pageW - margin - 202, y);
     rightText(formatPdfMoney(item.unitPrice), pageW - margin - 100, y);
     doc.setFont('helvetica', 'bold');
-    rightText(formatPdfMoney(item.unitPrice * item.qty), pageW - margin - 12, y);
+    rightText(formatPdfMoney(item.amount ?? item.unitPrice * item.qty), pageW - margin - 12, y);
     y += rowH + 8;
     doc.setDrawColor(233, 237, 242);
     doc.line(margin, y, pageW - margin, y);
@@ -897,9 +942,11 @@ export const createDetailedReceiptPdfBlob = async (receipt: DetailedReceipt): Pr
   const summaryW = 284;
   const summaryX = pageW - margin - summaryW;
   const paymentW = contentW - summaryW - 18;
-  const summaryH = 47 + summaryRows.length * 15 + 40 + (receipt.balanceDue > 0 ? 16 : 0);
+  const summaryH = 38 + summaryRows.length * 13 + 34 + (!receipt.summaryRows && receipt.balanceDue > 0 ? 16 : 0);
   const paymentH = 92;
-  const lowerH = Math.max(summaryH, paymentH);
+  doc.setFontSize(8);
+  const noteLines: string[] = receipt.notes ? doc.splitTextToSize(receipt.notes, paymentW - 12) : [];
+  const lowerH = Math.max(summaryH, paymentH + (noteLines.length ? 28 + noteLines.length * 11 : 0));
   ensureSpace(lowerH + 28);
   const lowerY = y + 4;
 
@@ -917,7 +964,7 @@ export const createDetailedReceiptPdfBlob = async (receipt: DetailedReceipt): Pr
   doc.setFontSize(7);
   doc.setTextColor(123, 135, 151);
   doc.text('PAYMENT METHOD', margin + 12, lowerY + 46);
-  doc.text('PAYMENT STATUS', margin + paymentW / 2 + 5, lowerY + 46);
+  doc.text(receipt.receiptKind === 'reservation_payment' ? 'FEE STATUS' : 'PAYMENT STATUS', margin + paymentW / 2 + 5, lowerY + 46);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
   doc.setTextColor(37, 51, 74);
@@ -959,7 +1006,7 @@ export const createDetailedReceiptPdfBlob = async (receipt: DetailedReceipt): Pr
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(37, 51, 74);
     rightText(moneyValue(value, negative), summaryX + summaryW - 12, summaryY);
-    summaryY += 15;
+    summaryY += 13;
   });
 
   doc.setFillColor(237, 245, 255);
@@ -972,30 +1019,25 @@ export const createDetailedReceiptPdfBlob = async (receipt: DetailedReceipt): Pr
   doc.text(presentation.collectedLabel, summaryX + 17, summaryY + 16);
   rightText(formatPdfMoney(presentation.collectedAmount), summaryX + summaryW - 15, summaryY + 16);
   summaryY += 40;
-  if (receipt.balanceDue > 0) {
+  if (!receipt.summaryRows && receipt.balanceDue > 0) {
     doc.setFontSize(8);
     doc.setTextColor(82, 96, 116);
     doc.text('Remaining Balance', summaryX + 12, summaryY);
     doc.setTextColor(37, 51, 74);
     rightText(formatPdfMoney(receipt.balanceDue), summaryX + summaryW - 12, summaryY);
   }
-  y = lowerY + lowerH + 20;
+  y = lowerY + lowerH + 12;
 
-  if (receipt.notes) {
-    ensureSpace(50);
-    doc.setFont('helvetica', 'bold');
+  if (noteLines.length) {
     doc.setFontSize(8);
+    doc.setFont('helvetica', 'bold');
     doc.setTextColor(52, 64, 84);
-    doc.text('NOTES', margin, y);
-    y += 14;
+    doc.text('NOTES', margin, lowerY + paymentH + 16);
     doc.setFont('helvetica', 'normal');
-    doc.setTextColor(82, 96, 116);
-    const notes = doc.splitTextToSize(receipt.notes, contentW);
-    doc.text(notes, margin, y);
-    y += notes.length * 12 + 18;
+    doc.text(noteLines, margin, lowerY + paymentH + 30);
   }
 
-  ensureSpace(58);
+  ensureSpace(48);
   divider();
   y += 20;
   doc.setFont('helvetica', 'bold');
@@ -1025,7 +1067,8 @@ export const downloadDetailedReceiptPdf = async (receipt: DetailedReceipt) => {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `AutoSPF-Receipt-${fileSafe(receipt.receiptNumber || 'receipt')}.pdf`;
+  const { number } = receiptDocumentReferences(receipt);
+  link.download = `AutoSPF-${receipt.invoice ? 'Invoice' : 'Receipt'}-${fileSafe(number)}.pdf`;
   document.body.appendChild(link);
   link.click();
   link.remove();

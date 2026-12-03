@@ -63,8 +63,8 @@ export default function LoginScreen() {
   const [keyboardVisible, setKeyboardVisible] = useState(() => Keyboard.isVisible());
   const [feedback, setFeedback] = useState<AuthStatusData | null>(null);
   const { reason } = useLocalSearchParams<{ reason?: string | string[] }>();
-  const emailInputRef = useRef<TextInput>(null);
-  const passwordInputRef = useRef<TextInput>(null);
+  const emailInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const passwordInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const requestInFlightRef = useRef(false);
   const fullViewportHeightRef = useRef(0);
   const keyboardSessionViewportHeightRef = useRef<number | null>(null);

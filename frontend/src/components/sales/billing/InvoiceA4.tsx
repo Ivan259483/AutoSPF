@@ -1,9 +1,14 @@
+import type { CustomerPaymentReceipt } from '@/lib/customer-payment-history';
+import { PaymentDocument } from './PaymentDocument';
 import React, { useMemo } from 'react';
 import { COMPANY_BRANDING, companyContactLine } from '@/lib/company-branding';
 import { formatPeso } from '@/lib/salesData';
 import { resolveReceiptPhone } from '@/lib/receipt-phone';
 
 export type InvoiceA4Snapshot = {
+  settlement?: CustomerPaymentReceipt;
+  taxTreatment?: 'inclusive' | 'exclusive';
+  payment?: { balanceRemaining?: number; amountCollected?: number };
   invoiceNumber?: string;
   issuedAt?: string;
   orderNumber?: string;
@@ -85,6 +90,8 @@ export default function InvoiceA4({
       </div>
     );
   }
+
+  if (snapshot.settlement) return <PaymentDocument snapshot={snapshot.settlement} invoice />;
 
   const totalsLabelClass = embedded
     ? 'text-slate-600 shrink-0 whitespace-nowrap text-left'
@@ -187,9 +194,9 @@ export default function InvoiceA4({
               <span className="tabular-nums shrink-0 text-right whitespace-nowrap">−{formatPeso(c?.discountTotal ?? 0)}</span>
             </div>
           )}
-          {(c?.taxVatTotal ?? 0) !== 0 && (
+          {c?.taxVatTotal != null && (
             <div className="flex justify-between gap-3 items-center min-w-0">
-              <span className={totalsLabelClass}>VAT / tax</span>
+              <span className={totalsLabelClass}>{snapshot.taxTreatment === 'inclusive' ? 'Tax included in prices' : c.taxVatTotal === 0 ? 'VAT / tax (zero recorded)' : snapshot.taxTreatment === 'exclusive' ? 'VAT / tax added' : 'VAT / tax (treatment unrecorded)'}</span>
               <span className="tabular-nums shrink-0 text-right whitespace-nowrap">{formatPeso(c?.taxVatTotal ?? 0)}</span>
             </div>
           )}
@@ -212,8 +219,8 @@ export default function InvoiceA4({
             </div>
           )}
           <div className="flex justify-between gap-3 items-center min-w-0 text-amber-900 font-bold">
-            <span className={totalsLabelClass}>Balance due</span>
-            <span className="tabular-nums shrink-0 text-right whitespace-nowrap">{formatPeso(c?.balanceDue ?? 0)}</span>
+            <span className={totalsLabelClass}>{snapshot.payment ? 'Remaining balance' : 'Balance due'}</span>
+            <span className="tabular-nums shrink-0 text-right whitespace-nowrap">{formatPeso(snapshot.payment?.balanceRemaining ?? c?.balanceDue ?? 0)}</span>
           </div>
         </div>
 

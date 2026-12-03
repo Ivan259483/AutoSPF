@@ -56,6 +56,7 @@ const tokenFor = (user) =>
       role: user.role,
       email: user.email,
       name: user.name,
+      otpVerified: true,
       ...(requiresStaffTwoFactor(user.role) ? { authLevel: STAFF_2FA_AUTH_LEVEL } : {}),
     },
     config.jwtSecret,
@@ -75,7 +76,7 @@ const seedUser = (role = 'customer') =>
     email: `${role}-${Math.random().toString(16).slice(2)}@example.test`,
     role,
     isActive: true,
-    isVerified: requiresStaffTwoFactor(role),
+    isVerified: true,
     status: 'active',
   });
 
@@ -140,6 +141,8 @@ before(async () => {
   const app = express();
   app.use(express.json());
   app.use('/api/bookings', orderRoutes);
+  app.use('/api/payments', (await import('../routes/payment.routes.js')).default);
+  app.use('/api/invoices', (await import('../routes/invoice.routes.js')).default);
   app.use('/api/qc', qcRoutes);
   app.use((err, _req, res, _next) => {
     res.status(err.statusCode || 500).json({ success: false, message: err.message, code: err.code });
@@ -156,6 +159,7 @@ before(async () => {
 beforeEach(async () => {
   socketEvents.length = 0;
   await mongoose.connection.db.dropDatabase();
+  await mongoose.model('SystemState').create({ key: 'primary', mode: 'development' });
   await Payment.syncIndexes();
 });
 
@@ -588,4 +592,237 @@ test('GET /api/qc/jobs returns a real saved photoUrl and never claims a photo wi
 
   const confirmedRow = media.find((m) => m.stage === 'confirmed');
   assert.equal(confirmedRow.hasPhoto, false, 'hasPhoto must reflect a real photoUrl, not just the stage');
+});
+
+for (const taxTreatment of ['inclusive', 'exclusive']) {
+  test(`settlement with ${taxTreatment} tax freezes the same document for staff, customer, invoice and replay`, async () => {
+    const { customer, order, billing } = await seedEligibleOrder();
+    const sales = await seedUser('sales');
+    const headers = { Authorization: `Bearer ${tokenFor(sales)}` };
+    const billingUrl = `/api/bookings/${order.id}/billing`;
+    const additionalService = 'Additional interior treatment with a long description for the printed service table';
+    const lineItems = [
+      { name: 'Booked service', unitPrice: 1000, quantity: 1 },
+      { name: additionalService, unitPrice: 135.55, quantity: 2, isAddon: true },
+    ];
+    const { default: Service } = await import('../models/service.model.js');
+    const serviceId = new mongoose.Types.ObjectId();
+    await Service.collection.insertOne({ _id: serviceId, name: 'Booked service', basePrice: 2200 });
+    const body = { lineItems: [{ ...lineItems[0], serviceId }, lineItems[1]], taxTreatment, taxVatAmount: 45.25,
+      additionalFees: 10, discount: { discountType: 'percent', value: 10, reason: 'Approved loyalty discount' } };
+    const saved = await requestJson(billingUrl, { method: 'PUT', headers, body: JSON.stringify({ ...body, expectedVersion: billing.version }) });
+    assert.equal(saved.response.status, 200);
+    const stale = await requestJson(billingUrl, {
+      method: 'PUT', headers, body: JSON.stringify({ expectedVersion: billing.version, discount: { value: 1 } }),
+    });
+    assert.equal(stale.response.status, 409);
+    assert.equal(stale.body.code, 'BILLING_CHANGED');
+    assert.equal((await Billing.findById(billing.id)).discount.value, 10);
+    assert.equal(await Payment.countDocuments({ order: order.id }), 1);
+    const bill = taxTreatment === 'inclusive' ? 1153.99 : 1199.24;
+    const due = Math.round((bill - 200) * 100) / 100;
+    assert.equal(saved.body.data.computed.grandTotal, bill);
+    assert.equal(saved.body.data.reservationCredit, 200);
+    const queue = await requestJson('/api/bookings/queue/balance-pickup', { headers });
+    assert.equal(queue.body.data.find(row => row.orderId === order.id)?.remainingBalance, due);
+    const cash = taxTreatment === 'exclusive';
+    const tender = cash ? { paymentMethod: 'cash', cashReceived: 1050 } :
+      { paymentMethod: 'gcash', amountReceived: due, paymentReference: 'TEST-REFERENCE-123' };
+    const checkout = () => requestJson(billingUrl + '/checkout', {
+      method: 'POST', headers, body: JSON.stringify({ ...tender, expectedVersion: saved.body.data.version, expectedBalance: due }),
+    });
+    const result = await checkout();
+    assert.equal(result.response.status, 200, JSON.stringify(result.body));
+    const { receipt, paymentId, invoiceNumber } = result.body.data;
+    const frozen = receipt.receiptSnapshot;
+    assert.equal(frozen.totalPaid, due);
+    assert.equal(frozen.invoiceNumber, invoiceNumber);
+    assert.equal(frozen.receiptNumber, result.body.data.posInvoiceId);
+    assert.notEqual(frozen.receiptNumber, invoiceNumber);
+    const posted = await Payment.findById(paymentId);
+    assert.equal(String(posted.reviewedBy), sales.id);
+    assert.equal(frozen.issuedAt, posted.effectiveAt.toISOString());
+    assert.deepEqual(frozen.discountDetails, body.discount);
+    assert.equal(frozen.totalReceived, bill);
+    assert.equal(frozen.balanceDue, 0);
+    assert.equal(frozen.priorPayments, 200);
+    assert.equal(frozen.reservationFee, 200);
+    assert.equal(frozen.discount, 127.11);
+    assert.equal(frozen.discountDetails.reason, body.discount.reason);
+    assert.equal(frozen.tax, 45.25);
+    assert.equal(frozen.taxTreatment, taxTreatment);
+    assert.equal(frozen.lineItems.length, 2);
+    assert.equal(frozen.lineItems[1].amount, 271.10);
+    assert.equal(frozen.lineItems[1].isAddon, true);
+    assert.equal(frozen.staffName, sales.name);
+    if (cash) assert.equal(frozen.changeGiven, 50.76);
+    else assert.equal(frozen.paymentReference, tender.paymentReference);
+    const me = { Authorization: `Bearer ${tokenFor(customer)}` };
+    await Service.collection.updateOne({ _id: serviceId }, { $set: { name: 'Replacement', basePrice: 5000 } });
+    await User.updateOne({ _id: customer._id }, { $set: { name: 'Changed Customer' } });
+    await User.updateOne({ _id: sales._id }, { $set: { name: 'Changed Staff' } });
+    await Order.updateOne({ _id: order._id }, { $set: { vehicleModel: 'Changed Vehicle' } });
+    const customerReceipt = await requestJson(`/api/payments/my/${paymentId}/receipt`, { headers: me });
+    assert.equal(customerReceipt.response.status, 200, JSON.stringify(customerReceipt.body));
+    assert.deepEqual(customerReceipt.body.data, frozen);
+    const history = await requestJson('/api/payments/my', { headers: me });
+    const historyRow = history.body.data.find(row => row.paymentId === paymentId);
+    assert.equal(historyRow.receiptNumber, frozen.receiptNumber);
+    assert.deepEqual(historyRow.taxSummary,
+      frozen.summaryRows.find(row => /tax/i.test(row.label)));
+    assert.equal(history.body.data.find(row => row.transactionType === 'reservation_fee').taxSummary, undefined);
+    const invoice = await requestJson(`/api/invoices/${invoiceNumber}`, { headers });
+    assert.deepEqual(invoice.body.data.snapshot.settlement, frozen);
+    const pdf = await fetch(`${baseUrl}/api/invoices/${invoiceNumber}/pdf`, { headers });
+    assert.equal(pdf.headers.get('content-type'), 'application/pdf');
+    const buffer = Buffer.from(await pdf.arrayBuffer());
+    assert.match(buffer.toString('latin1'), /Cumulative payments received/);
+    assert.ok(buffer.includes(Buffer.from(invoiceNumber)));
+    assert.ok(buffer.includes(Buffer.from(frozen.receiptNumber)));
+    const reloaded = await requestJson(billingUrl, { headers });
+    assert.equal(reloaded.body.data.downpayment, 200);
+    assert.deepEqual(reloaded.body.data.settlement, frozen);
+    const replay = await checkout();
+    assert.deepEqual(replay.body.data.receipt.receiptSnapshot, frozen);
+    assert.equal(await Payment.countDocuments({ order: order.id }), 2);
+    const stranger = await seedUser('customer');
+    const denied = await requestJson(`/api/payments/my/${paymentId}/receipt`, { headers: { Authorization: `Bearer ${tokenFor(stranger)}` } });
+    assert.equal(denied.response.status, 404);
+    if (process.env.CUSTOMER_PAYMENT_QA_DIR) {
+      const fs = await import('node:fs/promises');
+      await fs.mkdir(process.env.CUSTOMER_PAYMENT_QA_DIR, { recursive: true });
+      await fs.writeFile(`${process.env.CUSTOMER_PAYMENT_QA_DIR}/${taxTreatment}.json`, JSON.stringify(frozen));
+      await fs.writeFile(`${process.env.CUSTOMER_PAYMENT_QA_DIR}/${taxTreatment}-invoice.pdf`, buffer);
+    }
+  });
+}
+
+test('partial installment, reservation and final settlement keep distinct applied amounts on retry', async () => {
+  const { customer, order } = await seedEligibleOrder();
+  const sales = await seedUser('sales');
+  const { createVerifiedLedgerPayment } = await import('../services/financialLedger.service.js');
+  const { issueOrderPaymentReceipt } = await import('../utils/issuedReceipt.utils.js');
+  const partial = await createVerifiedLedgerPayment({
+    order, amount: 100, method: 'gcash', actorId: sales._id, paymentReference: 'FIXTURE-PARTIAL',
+    issueReceipt: (payment, rows, before) => issueOrderPaymentReceipt(order, sales.name, payment, rows, before),
+  });
+  const customerHeaders = { Authorization: `Bearer ${tokenFor(customer)}` };
+  const staffHeaders = { Authorization: `Bearer ${tokenFor(sales)}` };
+  const documentUrl = `/api/payments/${partial.id}/document`;
+  const readPartial = () => requestJson(`/api/payments/my/${partial.id}/receipt`, { headers: customerHeaders });
+  const issued = (await readPartial()).body.data;
+  assert.deepEqual([issued.serviceTotal, issued.priorPayments, issued.totalPaid, issued.totalReceived, issued.balanceDue], [1000, 200, 100, 300, 700]);
+  assert.deepEqual((await requestJson(documentUrl, { headers: staffHeaders })).body.data, issued);
+  assert.equal((await requestJson(documentUrl, { headers: customerHeaders })).response.status, 403);
+  partial.receiptSnapshot = { ...issued, totalPaid: 9999 };
+  await partial.save();
+  const checkout = key => requestJson(`/api/bookings/${order.id}/billing/checkout`, {
+    method: 'POST', headers: { ...staffHeaders, 'Idempotency-Key': key },
+    body: JSON.stringify({ paymentMethod: 'cash', cashReceived: 750, expectedBalance: 700 }),
+  });
+  const results = await Promise.all([checkout('fixture-one'), checkout('fixture-two')]);
+  const success = results.find(r => r.response.status === 200);
+  assert.ok(success, JSON.stringify(results.map(r => r.body)));
+  const finalReceipt = success.body.data.receipt.receiptSnapshot;
+  assert.equal(finalReceipt.reservationFee, 200);
+  assert.equal(finalReceipt.summaryRows.find(row => row.label === 'Other previous payments').value, 100);
+  assert.deepEqual([finalReceipt.totalPaid, finalReceipt.totalReceived, finalReceipt.balanceDue, finalReceipt.changeGiven], [700, 1000, 0, 50]);
+  assert.deepEqual((await readPartial()).body.data, issued);
+  assert.deepEqual((await checkout('fixture-three')).body.data.receipt.receiptSnapshot, finalReceipt);
+  assert.equal(await Payment.countDocuments({ order: order.id }), 3);
+  assert.equal(await mongoose.model('InvoiceRecord').countDocuments({ order: order.id }), 1);
+});
+
+test('direct POS receipt, billing workspace and invoice share the settled receipt without creating a separate invoice', async () => {
+  const { order, customer } = await seedEligibleOrder();
+  const staff = await seedUser('sales');
+  const headers = { Authorization: `Bearer ${tokenFor(staff)}` };
+  const result = await requestJson('/api/payments/pos', { method: 'POST', headers, body: JSON.stringify({
+    orderId: order.id, items: [{ name: 'Agreed service', price: 1000, quantity: 1 }],
+    discount: { discountType: 'fixed', value: 50, reason: 'Fixture authorization' },
+    taxVatAmount: 30, taxTreatment: 'inclusive', downpayment: 200, paymentMethod: 'cash', cashReceived: 800,
+  }) });
+  assert.ok(result.response.ok, JSON.stringify(result.body));
+  const receipt = result.body.data.receipt.receiptSnapshot;
+  assert.deepEqual([receipt.serviceTotal, receipt.totalPaid, receipt.changeGiven], [950, 750, 50]);
+  const bill = await requestJson(`/api/bookings/${order.id}/billing`, { headers });
+  assert.deepEqual(bill.body.data.settlement, receipt);
+  const invoice = await requestJson(`/api/invoices/${receipt.receiptNumber}`, { headers });
+  assert.deepEqual(invoice.body.data.snapshot.settlement, receipt);
+  const history = await requestJson('/api/payments/my', { headers: { Authorization: `Bearer ${tokenFor(customer)}` } });
+  assert.ok(history.body.data.find(row => row.receiptNumber === receipt.receiptNumber)?.receiptAvailable);
+  assert.equal(await mongoose.model('InvoiceRecord').countDocuments({ order: order.id }), 0);
+});
+
+test('completed-work payment uses the approved bill and issues the warranty receipt without external uploads', async t => {
+  const { default: axios } = await import('axios');
+  let rendered;
+  t.mock.method(axios, 'post', async (_url, form) => {
+    rendered = form.getBuffer();
+    return { data: { secure_url: 'https://fixture.invalid/warranty.pdf', public_id: 'fixture' } };
+  });
+  const { order } = await seedEligibleOrder({ order: { status: 'completed' } });
+  const staff = await seedUser('sales');
+  const headers = { Authorization: `Bearer ${tokenFor(staff)}` };
+  const base = `/api/bookings/${order.id}`;
+  const saved = await requestJson(base + '/billing', { method: 'PUT', headers, body: JSON.stringify({
+    lineItems: [{ name: 'Agreed service', unitPrice: 1000, quantity: 1 }],
+    discount: { discountType: 'fixed', value: 80, reason: 'Authorized' }, taxTreatment: 'inclusive', taxVatAmount: 50,
+  }) });
+  assert.equal(saved.response.status, 200);
+  const pay = amount => requestJson(base + '/pay', { method: 'POST', headers, body: JSON.stringify({
+    finalPaymentAmount: amount, expectedVersion: saved.body.data.version, paymentMethod: 'gcash', paymentReference: 'FIXTURE-COMPLETED',
+  }) });
+  assert.equal((await pay(800)).response.status, 409);
+  const completed = await pay(720);
+  assert.equal(completed.response.status, 200, JSON.stringify(completed.body));
+  const r = completed.body.receiptSnapshot;
+  assert.deepEqual([r.serviceTotal, r.totalPaid, r.priorPayments, r.balanceDue, r.tax, r.taxTreatment], [920, 720, 200, 0, 50, 'inclusive']);
+  assert.equal(r.paymentReference, 'FIXTURE-COMPLETED');
+  assert.equal(r.discountDetails.reason, 'Authorized');
+  if (rendered) {
+    assert.ok(rendered.includes(Buffer.from('Final Payment Receipt')));
+    assert.ok(rendered.includes(Buffer.from('Current payment applied')));
+  }
+  assert.equal((await pay(720)).response.status, 409);
+  assert.equal(await Payment.countDocuments({ order: order.id }), 2);
+});
+
+
+test('legacy issued receipt exposes its recorded zero and shared reference without changing stored data', async () => {
+  const { order, customer } = await seedEligibleOrder();
+  const snapshot = {
+    receiptKind: 'official_service', receiptNumber: 'INV-A4-FIXTURE-LEGACY', transactionNumber: 'INV-FIXTURE-LEGACY',
+    staffName: 'sales', tax: 0, taxTreatment: 'exclusive', subtotal: 1000, serviceTotal: 1000,
+    customer: { name: customer.name }, vehicle: { description: 'Test vehicle' },
+    lineItems: [{ name: 'Booked service', amount: 1000, unitPrice: 1000, quantity: 1 }],
+    paymentMethod: 'cash', paymentStatus: 'succeeded',
+    totalPaid: 800, totalReceived: 1000, priorPayments: 200, balanceDue: 0,
+    summaryRows: [{ label: 'Final service bill', value: 1000 }, { label: 'Remaining balance', value: 0 }],
+  };
+  const payment = await Payment.create({
+    order: order._id, customer: customer._id, invoiceId: snapshot.transactionNumber, amount: 800,
+    amountVerified: 800, method: 'cash', status: 'succeeded', transactionType: 'service_balance',
+    balanceRemaining: 0, receiptSnapshot: snapshot,
+  });
+  const response = await requestJson(`/api/payments/my/${payment.id}/receipt`, {
+    headers: { Authorization: `Bearer ${tokenFor(customer)}` },
+  });
+  assert.equal(response.response.status, 200);
+  assert.equal(response.body.data.receiptNumber, snapshot.receiptNumber);
+  assert.equal(response.body.data.invoiceNumber, snapshot.receiptNumber);
+  assert.equal(response.body.data.staffName, '');
+  assert.deepEqual(response.body.data.summaryRows[0], { label: 'VAT / tax (zero recorded)', value: 0, negative: false });
+  const pdfResponse = await fetch(`${baseUrl}/api/bookings/${order.id}/billing/receipt-pdf`, {
+    headers: { Authorization: `Bearer ${tokenFor(customer)}` },
+  });
+  assert.equal(pdfResponse.status, 200);
+  const pdf = Buffer.from(await pdfResponse.arrayBuffer());
+  assert.ok(pdf.includes(Buffer.from('VAT / tax')));
+  assert.ok(pdf.includes(Buffer.from(snapshot.receiptNumber)));
+  assert.deepEqual((await Payment.findById(payment.id).lean()).receiptSnapshot, snapshot);
+  if (process.env.CUSTOMER_PAYMENT_QA_DIR) {
+    const fs = await import('node:fs/promises');
+    await fs.writeFile(`${process.env.CUSTOMER_PAYMENT_QA_DIR}/legacy-zero-tax-receipt.pdf`, pdf);
+  }
 });

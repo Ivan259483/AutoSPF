@@ -1,4 +1,5 @@
 import api from './api';
+import type { CustomerPaymentReceipt } from './customer-payment-history';
 
 type PaymentPayload = {
     orderId: string;
@@ -102,6 +103,12 @@ export const PaymentService = {
         }
     },
 
+    getIssuedDocument: async (id: string, signal?: AbortSignal) => {
+        const { data } = await api.get(`/payments/${encodeURIComponent(id)}/document`, {
+            signal, meta: { suppressErrorToast: true },
+        } as any);
+        return data.data as CustomerPaymentReceipt;
+    },
     getReceiptData: async (paymentId: string) => {
         try {
             const response = await api.get(`/payments/${paymentId}/receipt`);

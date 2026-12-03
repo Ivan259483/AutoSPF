@@ -1,0 +1,52 @@
+.sales-transactions-scroll {
+  container-type: inline-size;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.sales-transactions-table {
+  width: 100%;
+  min-width: 59rem;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.sales-transactions-table :is(th, td) {
+  border-bottom: 1px solid #edf0f5;
+}
+
+.sales-transactions-table tbody tr {
+  --transaction-row: #fff;
+  background-color: var(--transaction-row);
+}
+
+.sales-transactions-table tbody tr:nth-child(even) { --transaction-row: #f8fafc; }
+.sales-transactions-table tbody tr:hover,
+.sales-transactions-table tbody tr:focus-within { --transaction-row: #f1f5f9; }
+.sales-transactions-table tbody tr[data-selected="true"] { --transaction-row: #eff6ff; }
+
+.sales-transactions-table .transaction-id-cell,
+.sales-transactions-table .transaction-actions-cell {
+  position: sticky;
+  z-index: 1;
+  background-color: var(--transaction-row, #f8fafc);
+}
+
+.sales-transactions-table .transaction-id-cell {
+  left: 0;
+  border-right: 1px solid #e2e8f0;
+}
+
+.sales-transactions-table .transaction-actions-cell {
+  right: 0;
+  border-left: 1px solid #e2e8f0;
+}
+
+@container (max-width: 26rem) {
+  .sales-transactions-table .transaction-id-cell {
+    position: static;
+    border-right: 0;
+  }
+}

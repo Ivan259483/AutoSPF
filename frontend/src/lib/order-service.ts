@@ -815,7 +815,7 @@ export const OrderService = {
      * @route POST /api/orders/:id/pay
      * Receives final payment for the service.
      */
-    async operateFinalPayment(orderId: string, payload: { paymentMethod: string, finalPaymentAmount: number }) {
+    async operateFinalPayment(orderId: string, payload: { paymentMethod: string, finalPaymentAmount: number, cashReceived?: number | null, paymentReference?: string, expectedVersion?: number }) {
         const response = await api.post(`/orders/${orderId}/pay`, payload);
         if (response.data.success && response.data.data) {
             const booking = { ...response.data.data };

@@ -88,6 +88,8 @@ const shouldInvalidateAuthSession = (
   message: string,
   code?: string,
 ): boolean => {
+  // The session validation caller handles rejections before changing auth state.
+  if (path === '/auth/me') return false;
   if (AUTH_EXEMPT_PATHS.some((authPath) => path.includes(authPath))) return false;
   if (code && AUTH_INVALID_CODES.has(code)) return true;
   if (status !== 401) return false;

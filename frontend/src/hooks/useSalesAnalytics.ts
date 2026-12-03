@@ -47,6 +47,8 @@ export const mapLedgerTransaction = (row: any): Transaction => {
 
   return {
     id: String(row.transactionId || row.invoiceId || row.paymentId || row._id || ''),
+    receiptSnapshot: row.receiptSnapshot,
+    downpayment: row.downpayment,
     paymentId: String(row.paymentId || row._id || ''),
     orderId: String(row.orderId || order._id || ''),
     orderNumber: row.orderNumber || order.orderNumber,
@@ -66,7 +68,7 @@ export const mapLedgerTransaction = (row: any): Transaction => {
     additionalFees: money(row.additionalFees),
     serviceTotal: money(row.serviceTotal ?? row.grandTotal),
     amountCollected: signedAmount,
-    balanceRemaining: money(row.outstandingBalance ?? row.balanceRemaining),
+    balanceRemaining: money(row.balanceRemaining ?? row.outstandingBalance),
     total: signedAmount || amountSubmitted,
     transactionType: row.transactionType || 'full_service_payment',
     bookingStatus: row.bookingStatus || order.status,

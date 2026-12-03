@@ -21,7 +21,7 @@ const escapeHtml = (value: unknown) =>
  * (frontend/src/lib/receipt-document.ts#buildDetailedReceiptHtml) so the PDF a customer
  * downloads or prints from the app looks identical to the one issued from the web dashboard.
  */
-export const buildMobileReceiptHtml = (receipt: PaymentReceipt) => {
+export const buildMobileReceiptHtml = (receipt: PaymentReceipt, logoDataUrl?: string) => {
   const presentation = receiptPresentation(receipt);
   const issued = formatReceiptDateTime(receipt.issuedAt || receipt.paymentDate);
   const paid = receipt.paymentDate ? formatReceiptDateTime(receipt.paymentDate) : null;
@@ -33,7 +33,7 @@ export const buildMobileReceiptHtml = (receipt: PaymentReceipt) => {
   const lineRows = receipt.lineItems
     .map((item) => `
       <tr>
-        <td><strong>${escapeHtml(item.name)}</strong></td>
+        <td><strong>${escapeHtml((item.isAddon ? 'Additional service · ' : '') + item.name)}</strong></td>
         <td>${item.quantity}</td>
         <td>${escapeHtml(formatPeso(item.unitPrice))}</td>
         <td>${escapeHtml(formatPeso(item.amount))}</td>
@@ -107,6 +107,18 @@ export const buildMobileReceiptHtml = (receipt: PaymentReceipt) => {
       .footer { margin-top: 24px; padding-top: 18px; border-top: 1px solid #d8e0e9; text-align: center; color: #667085; font-size: 9.8px; line-height: 1.6; }
       .footer strong { display: block; margin-bottom: 3px; color: #25334a; font-size: 11px; }
       .footer .system-note { display: block; margin-top: 5px; color: #98a2b3; font-size: 8.5px; letter-spacing: .04em; }
+      .notes, td:first-child { overflow-wrap: anywhere; }
+      tr, .summary, .payment, .box, .footer { break-inside: avoid; }
+      thead { display: table-header-group; }
+      @media print {
+        body { background: white; }
+        .line { min-height: 18px; padding: 2px 0; }
+        .top { padding-bottom: 14px; }
+        .grid, .lower-grid, .section-title { margin-top: 14px; }
+        td { padding-top: 6px; padding-bottom: 6px; }
+        .summary-row { padding-top: 3px; padding-bottom: 3px; }
+        .footer { margin-top: 14px; padding-top: 10px; }
+ .page { width: auto; padding: 0; min-height: 0; margin: 0; } }
       @page { size: A4; margin: 12mm; }
     </style>
   </head>
@@ -114,7 +126,7 @@ export const buildMobileReceiptHtml = (receipt: PaymentReceipt) => {
     <main class="page">
       <section class="top">
         <div class="brand-lockup">
-          <div class="logo-plate"><span>SPF+</span></div>
+          <div class="logo-plate">${logoDataUrl ? `<img width="106" height="64" style="object-fit:contain" src="${escapeHtml(logoDataUrl)}" alt="AutoSPF+" />` : '<span>AutoSPF+</span>'}</div>
           <div class="brand">
             <h1>${escapeHtml(company.name || 'AutoSPF+')}</h1>
             <p class="service-type">Automotive Service</p>
@@ -127,7 +139,7 @@ export const buildMobileReceiptHtml = (receipt: PaymentReceipt) => {
           <h2>${escapeHtml(presentation.title)}</h2>
           <p class="digital-copy">Digital Copy</p>
           <div class="receipt-meta">
-            <span>Receipt Number</span><strong>${escapeHtml(receipt.receiptNumber)}</strong>
+            <span>${receipt.invoiceNumber === receipt.receiptNumber ? 'Shared Invoice Reference' : 'Receipt Number'}</span><strong>${escapeHtml(receipt.receiptNumber)}</strong>
             <span>Booking Reference</span><strong>${escapeHtml(bookingReference)}</strong>
             <span>Date Issued</span><strong>${escapeHtml(issued.date)}</strong>
           </div>
@@ -142,7 +154,8 @@ export const buildMobileReceiptHtml = (receipt: PaymentReceipt) => {
             <div class="line"><span>Time Issued</span><strong>${escapeHtml(issued.time)}</strong></div>
             ${paid ? `<div class="line"><span>Payment Date</span><strong>${escapeHtml(`${paid.date} ${paid.time}`)}</strong></div>` : ''}
             ${receipt.orderNumber ? `<div class="line"><span>Order Number</span><strong>${escapeHtml(receipt.orderNumber)}</strong></div>` : ''}
-            <div class="line"><span>Served By</span><strong>${escapeHtml(receipt.staffName || company.name || 'AutoSPF+')}</strong></div>
+            ${receipt.invoiceNumber && receipt.invoiceNumber !== receipt.receiptNumber ? `<div class="line"><span>Service Invoice</span><strong>${escapeHtml(receipt.invoiceNumber)}</strong></div>` : ''}
+            <div class="line"><span>Served By</span><strong>${escapeHtml(receipt.staffName || 'Staff name unavailable')}</strong></div>
           </div>
         </div>
         <div class="box">
@@ -176,7 +189,7 @@ export const buildMobileReceiptHtml = (receipt: PaymentReceipt) => {
                 <strong>${escapeHtml(receiptPaymentMethodLabel(receipt.paymentMethod))}</strong>
               </div>
               <div class="payment-item">
-                <span>Payment Status</span>
+                <span>${receipt.receiptKind === 'reservation_payment' ? 'Reservation fee status' : 'Payment status'}</span>
                 <strong class="status${paidStatus ? ' paid' : ''}">${escapeHtml(paymentStatus)}</strong>
               </div>
             </div>
@@ -187,7 +200,7 @@ export const buildMobileReceiptHtml = (receipt: PaymentReceipt) => {
           <p class="section-title">Billing Summary</p>
           ${presentation.rows.map((row) => summaryRow(row.label, row.value, row.negative, row.label === 'Service Total' ? 'service-total' : '')).join('')}
           ${summaryRow(presentation.collectedLabel, presentation.collectedAmount, false, 'collected')}
-          ${receipt.balanceDue ? summaryRow('Remaining Balance', receipt.balanceDue) : ''}
+          ${!receipt.summaryRows && receipt.balanceDue ? summaryRow('Remaining Balance', receipt.balanceDue) : ''}
         </section>
       </section>
 

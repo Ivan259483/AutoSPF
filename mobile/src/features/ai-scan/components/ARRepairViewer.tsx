@@ -970,7 +970,7 @@ export default function ARRepairViewer({
   issues,
   onRetry,
 }: ARRepairViewerProps) {
-  const webViewRef = useRef<WebView>(null);
+  const webViewRef = useRef<WebView<unknown>>(null);
   const [webViewLoaded, setWebViewLoaded] = useState(false);
   const [modelError, setModelError] = useState(false);
   const [htmlContent, setHtmlContent] = useState('');
@@ -1123,7 +1123,7 @@ export default function ARRepairViewer({
         onRequestClose={() => setShowArModal(false)}
       >
         <View style={s.arModal}>
-          <StatusBar barStyle="light-content" backgroundColor="#0A0A0C" />
+          <StatusBar barStyle="light-content" />
 
           {/* Header */}
           <View style={s.arModalHeader}>
@@ -1141,7 +1141,7 @@ export default function ARRepairViewer({
           </View>
 
           {/* Full-screen model-viewer */}
-          <WebView
+          <WebView<unknown>
             source={{ html: arModalHtml }}
             style={{ flex: 1, backgroundColor: '#0A0A0C' }}
             javaScriptEnabled
@@ -1165,7 +1165,7 @@ export default function ARRepairViewer({
       {/* ── WebView 3D Viewport ── */}
       <View style={s.viewerWrapper}>
         {htmlContent ? (
-          <WebView
+          <WebView<unknown>
             ref={webViewRef}
             source={{ html: htmlContent }}
             style={s.webview}

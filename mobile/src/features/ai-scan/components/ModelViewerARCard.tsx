@@ -342,7 +342,7 @@ function UnavailableView() {
 
 /* ── Ready State (Full Model Viewer) ──────────────────────────────── */
 function ReadyView({ modelUrl }: { modelUrl: string }) {
-  const webRef = useRef<WebView>(null);
+  const webRef = useRef<WebView<unknown>>(null);
   const [loaded, setLoaded] = useState(false);
   const [mode, setMode] = useState<VisualMode>('damaged');
   const html = useMemo(() => buildHtml(modelUrl), [modelUrl]);
@@ -376,7 +376,7 @@ function ReadyView({ modelUrl }: { modelUrl: string }) {
 
       {/* 3D Viewer */}
       <View style={styles.viewerFrame}>
-        <WebView
+        <WebView<unknown>
           ref={webRef}
           source={{ html }}
           style={styles.webView}

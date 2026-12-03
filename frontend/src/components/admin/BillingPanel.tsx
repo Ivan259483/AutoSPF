@@ -1,4 +1,5 @@
-import { useState, useMemo, useRef } from 'react';
+import { PaymentDocument, useIssuedPaymentDocument } from '@/components/sales/billing/PaymentDocument';
+import { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
     TrendingUp, TrendingDown, AlertCircle, FileText, RotateCcw,
@@ -89,61 +90,10 @@ export function BillingPanel({ payments, onRefresh }: BillingPanelProps) {
     const [filterStatus, setFilterStatus] = useState<'all' | InvoiceStatus>('all');
     const [searchTerm, setSearchTerm] = useState('');
 
-    const handlePrint = (e: React.MouseEvent) => {
-        e.preventDefault();
-        const content = document.getElementById('printable-receipt');
-        if (!content) return;
-        
-        // Open window SYNCHRONOUSLY to bypass popup blockers
-        const printWindow = window.open('', '_blank', 'width=800,height=900,left=200,top=100');
-        if (!printWindow) {
-            toast.error("Please allow pop-ups to print the receipt.");
-            return;
-        }
-
-        const stylesHtml = Array.from(document.querySelectorAll('style, link[rel="stylesheet"]'))
-            .map(node => node.outerHTML)
-            .join('\n');
-            
-        toast.info('Preparing document...');
-        
-        printWindow.document.write(`
-            <!DOCTYPE html>
-            <html>
-                <head>
-                    <title>AutoSPF+ Receipt</title>
-                    ${stylesHtml}
-                    <style>
-                        html, body {
-                            background-color: #18181b !important;
-                            color: #e8edf5 !important;
-                            margin: 0;
-                            padding: 40px 20px;
-                            display: flex;
-                            justify-content: center;
-                            -webkit-print-color-adjust: exact !important;
-                            print-color-adjust: exact !important;
-                        }
-                        #printable-receipt {
-                            width: 100% !important;
-                            max-width: 700px !important;
-                            position: static !important;
-                            margin: 0 auto !important;
-                        }
-                    </style>
-                </head>
-                <body>
-                    ${content.outerHTML}
-                </body>
-            </html>
-        `);
-        printWindow.document.close();
-        setTimeout(() => {
-            printWindow.focus();
-            printWindow.print();
-            printWindow.close();
-        }, 600);
-    };
+    const { document: receipt, loading } = useIssuedPaymentDocument(
+        selectedPayment?.invoiceStatus === 'paid' ? selectedPayment.paymentId || selectedPayment._id || selectedPayment.id : undefined,
+        selectedPayment?.receiptSnapshot,
+    );
 
     // ─── Revenue calculations ───────────────────────────────────────────
     const now = useMemo(() => new Date(), []);
@@ -185,9 +135,8 @@ export function BillingPanel({ payments, onRefresh }: BillingPanelProps) {
         const status: InvoiceStatus = p.status === 'succeeded' ? 'paid'
             : (p.createdAt && (Date.now() - new Date(p.createdAt).getTime()) > 7 * 86400000) ? 'overdue'
                 : 'unpaid';
-        const customer = p.customer?.name || p.order?.customerName || 'Walk-in';
-        const ref = p.invoiceId
-            || `INV-${new Date(p.createdAt || Date.now()).toISOString().slice(0, 10).replace(/-/g, '')}-${(p._id || p.id || '').slice(-6).toUpperCase()}`;
+        const customer = p.receiptSnapshot?.customer?.name || p.customer?.name || p.order?.customerName || 'Walk-in';
+        const ref = p.receiptSnapshot?.receiptNumber || p.invoiceId || p.transactionId || '';
         return { ...p, invoiceStatus: status, customer, ref };
     }), [payments]);
 
@@ -379,7 +328,7 @@ export function BillingPanel({ payments, onRefresh }: BillingPanelProps) {
                     {/* Table header */}
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-5 border-b border-zinc-800/50">
                         <div>
-                            <h3 className="text-sm font-semibold text-white">Invoices</h3>
+                            <h3 className="text-sm font-semibold text-white">Payment records</h3>
                             <p className="text-[11px] text-zinc-500 mt-0.5">{filteredInvoices.length} total records</p>
                         </div>
                         <div className="flex flex-col sm:flex-row items-center gap-3">
@@ -387,7 +336,7 @@ export function BillingPanel({ payments, onRefresh }: BillingPanelProps) {
                             <div className="relative">
                                 <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
                                 <Input 
-                                    placeholder="Search invoices..." 
+                                    placeholder="Search payments..."
                                     className="bg-zinc-900/50 border-zinc-800 text-xs pl-8 w-[200px] h-8 focus-visible:ring-orange-500/50"
                                     value={searchTerm}
                                     onChange={e => setSearchTerm(e.target.value)}
@@ -521,211 +470,12 @@ export function BillingPanel({ payments, onRefresh }: BillingPanelProps) {
                     <div className="rounded-2xl border border-zinc-800/60 bg-zinc-900/60 overflow-hidden flex flex-col">
                         <div className="flex items-center justify-between px-5 py-3.5 border-b border-zinc-800/40">
                             <h3 className="text-sm font-semibold text-white">Receipt preview</h3>
-                            {selectedPayment && (
-                                <button
-                                    onClick={handlePrint}
-                                    className="flex items-center gap-1.5 text-xs text-zinc-500 hover:text-orange-400 transition-colors"
-                                >
-                                    <Printer className="w-3.5 h-3.5" /> Print
-                                </button>
-                            )}
                         </div>
-
-                        <div className="p-5 flex-1">
-                            <AnimatePresence mode="wait">
-                                {selectedPayment ? (
-                                    <motion.div
-                                        key="receipt"
-                                        initial={{ opacity: 0, y: 8 }}
-                                        animate={{ opacity: 1, y: 0 }}
-                                        exit={{ opacity: 0, y: -8 }}
-                                        className="space-y-4"
-                                    >
-                                        {/* Receipt card */}
-                                        <div id="printable-receipt" className="rounded-xl border border-zinc-700/40 bg-zinc-800/40 overflow-hidden">
-                                            {/* Orange top stripe */}
-                                            <div className="h-1 bg-gradient-to-r from-orange-500 to-orange-400" />
-
-                                            <div className="p-4 space-y-4">
-                                                {/* Brand + meta */}
-                                                <div className="flex items-start justify-between">
-                                                    <div>
-                                                        <div className="text-base font-black tracking-tight bg-gradient-to-r from-orange-400 to-orange-300 bg-clip-text text-transparent">
-                                                            AutoSPF+
-                                                        </div>
-                                                        <div className="text-[10px] text-zinc-600 mt-0.5">Official Receipt</div>
-                                                        <div className="text-[8px] text-zinc-500 mt-1.5 leading-relaxed">
-                                                            123 Auto Detailing Ave, Manila<br />
-                                                            contact@autospf.com | +63 917 123 4567<br />
-                                                            TIN: 123-456-789-000
-                                                        </div>
-                                                    </div>
-                                                    <div className="text-right">
-                                                        <div className="text-[10px] font-mono text-orange-400/80 bg-orange-500/8 px-2 py-0.5 rounded">
-                                                            {selectedPayment.ref || `#RCPT-${(selectedPayment._id || '').slice(-6).toUpperCase()}`}
-                                                        </div>
-                                                        <div className="text-[10px] text-zinc-600 mt-1">
-                                                            {selectedPayment.createdAt
-                                                                ? new Date(selectedPayment.createdAt).toLocaleDateString('en-US', {
-                                                                    month: 'long', day: 'numeric', year: 'numeric'
-                                                                })
-                                                                : 'N/A'}
-                                                        </div>
-                                                    </div>
-                                                </div>
-
-                                                {/* Divider */}
-                                                <div className="border-t border-dashed border-zinc-700/50" />
-
-                                                {/* Customer info */}
-                                                <div className="flex items-center gap-3">
-                                                    <div
-                                                        className="w-10 h-10 rounded-full flex items-center justify-center text-sm font-bold text-white"
-                                                        style={{ backgroundColor: avatarGradient(selectedPayment.customer || 'X') }}
-                                                    >
-                                                        {initials(selectedPayment.customer || 'X')}
-                                                    </div>
-                                                    <div>
-                                                        <p className="text-sm font-bold text-white">{selectedPayment.customer}</p>
-                                                        <p className="text-[10px] text-zinc-500">
-                                                            {selectedPayment.order?.vehicleMake && `${selectedPayment.order.vehicleMake} `}
-                                                            {selectedPayment.order?.vehicleModel || 'Vehicle N/A'}
-                                                        </p>
-                                                    </div>
-                                                </div>
-
-                                                {/* Divider */}
-                                                <div className="border-t border-dashed border-zinc-700/50" />
-
-                                                {/* Line items */}
-                                                <div className="space-y-2">
-                                                    <div className="flex justify-between items-baseline">
-                                                        <span className="text-[12px] text-zinc-300">
-                                                            {selectedPayment.order?.serviceType || 'Detailing Service'}
-                                                        </span>
-                                                        <span className="text-[12px] font-semibold text-zinc-100 tabular-nums">
-                                                            {formatCurrency(selectedPayment.amount || 0)}
-                                                        </span>
-                                                    </div>
-                                                    {selectedPayment.discount?.value > 0 && (
-                                                        <div className="flex justify-between">
-                                                            <span className="text-[11px] text-red-400/80">Discount</span>
-                                                            <span className="text-[11px] text-red-400/80">
-                                                                −{formatCurrency(selectedPayment.discount.value)}
-                                                            </span>
-                                                        </div>
-                                                    )}
-                                                    <div className="flex justify-between items-center">
-                                                        <span className="text-[10px] text-zinc-600 flex items-center gap-1">
-                                                            {methodIcon(selectedPayment.method)}
-                                                            {methodLabel(selectedPayment.method)}
-                                                        </span>
-                                                        {selectedPayment.staffAssigned?.name && (
-                                                            <span className="text-[10px] text-zinc-600">
-                                                                Staff: {selectedPayment.staffAssigned.name}
-                                                            </span>
-                                                        )}
-                                                    </div>
-                                                </div>
-
-                                                {/* Total */}
-                                                <div className="bg-zinc-900/80 rounded-lg p-3 flex justify-between items-center">
-                                                    <span className="text-xs text-zinc-400 font-semibold">TOTAL PAID</span>
-                                                    <span className="text-xl font-black text-orange-400 tabular-nums">
-                                                        {formatCurrency(selectedPayment.amount || 0)}
-                                                    </span>
-                                                </div>
-
-                                                {/* Warranty & Payment Detail */}
-                                                <div className="flex justify-between items-center bg-zinc-900/40 rounded-lg p-2.5 border border-zinc-700/30">
-                                                    <div>
-                                                        <span className="text-[9px] text-zinc-500 block mb-0.5 mt-0">PAYMENT TYPE</span>
-                                                        <span className="text-[10px] font-medium text-zinc-300 uppercase">
-                                                            {selectedPayment.order?.paymentExtent ? `${selectedPayment.order.paymentExtent} Payment` : 'Full Payment'}
-                                                        </span>
-                                                    </div>
-                                                    {(selectedPayment.order?.warrantyAndReceipt?.certificateNumber || selectedPayment.order?.certificateNumber) && (
-                                                        <div className="text-right">
-                                                            <span className="text-[9px] text-orange-500 block mb-0.5 mt-0">WARRANTY CERT</span>
-                                                            <span className="text-[10px] font-mono font-bold text-orange-400">
-                                                                {selectedPayment.order?.warrantyAndReceipt?.certificateNumber || selectedPayment.order?.certificateNumber}
-                                                            </span>
-                                                        </div>
-                                                    )}
-                                                </div>
-
-                                                {/* Authorization */}
-                                                <div className="pt-3 pb-1 flex justify-between items-end border-t border-dashed border-zinc-700/50">
-                                                    <div className="text-center w-24">
-                                                        <div className="border-b border-zinc-600 h-6 mb-1"></div>
-                                                        <div className="text-[8px] text-zinc-500 uppercase tracking-widest">Customer</div>
-                                                    </div>
-                                                    <div className="text-center w-24">
-                                                        <div className="border-b border-zinc-600 h-6 mb-1 px-1 flex items-end justify-center">
-                                                            <span className="text-[10px] font-medium text-zinc-300 truncate w-full">{selectedPayment.staffAssigned?.name || 'Cashier'}</span>
-                                                        </div>
-                                                        <div className="text-[8px] text-zinc-500 uppercase tracking-widest">Autospf+</div>
-                                                    </div>
-                                                </div>
-
-                                                {/* Footer meta */}
-                                                <div className="text-[9px] text-zinc-600 text-center space-y-1.5 mt-4">
-                                                    <div className="border-t border-solid border-zinc-700/30 pt-3">
-                                                        <span className="font-mono">Ref: {selectedPayment.providerReference || (selectedPayment._id || '').slice(-16).toUpperCase()}</span>
-                                                    </div>
-                                                    <div className="text-[8px] text-zinc-500/80 px-2 leading-relaxed">
-                                                        All sales are final. Warranty claims require presenting this official receipt and the warranty certificate. Vehicles left over 24 hours after completion may be subject to parking fees.
-                                                    </div>
-                                                    <div className="pt-1 font-bold text-zinc-400">Thank you for choosing AutoSPF+ · VAT inclusive</div>
-                                                </div>
-
-                                                {/* Status badge */}
-                                                <div className="flex justify-center">
-                                                    {(() => {
-                                                        const cfg = STATUS_CONFIG[selectedPayment.invoiceStatus as InvoiceStatus] || STATUS_CONFIG.paid;
-                                                        return (
-                                                            <span className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-3 py-1 rounded-full border ${cfg.cls}`}>
-                                                                {cfg.icon}
-                                                                {cfg.label}
-                                                            </span>
-                                                        );
-                                                    })()}
-                                                </div>
-                                            </div>
-                                        </div>
-
-                                        {/* Actions */}
-                                        <div className="grid grid-cols-2 gap-2">
-                                            <Button
-                                                variant="outline"
-                                                className="h-9 text-xs border-zinc-700/60 bg-zinc-800/40 text-zinc-400 hover:text-white hover:bg-zinc-800 gap-1.5"
-                                                onClick={() => toast.success('Email copy sent!')}
-                                            >
-                                                <Mail className="w-3.5 h-3.5" /> Email copy
-                                            </Button>
-                                            <Button
-                                                className="h-9 text-xs bg-[#E87C2F] hover:bg-orange-600 text-white shadow-md shadow-orange-500/20 gap-1.5"
-                                                onClick={handlePrint}
-                                            >
-                                                <Download className="w-3.5 h-3.5" /> Download PDF
-                                            </Button>
-                                        </div>
-                                    </motion.div>
-                                ) : (
-                                    <motion.div
-                                        key="empty"
-                                        initial={{ opacity: 0 }}
-                                        animate={{ opacity: 1 }}
-                                        className="flex flex-col items-center justify-center py-16 text-center"
-                                    >
-                                        <div className="w-16 h-16 rounded-2xl bg-zinc-800/60 border border-zinc-700/30 flex items-center justify-center mb-4">
-                                            <FileText className="w-7 h-7 text-zinc-600" />
-                                        </div>
-                                        <p className="text-sm font-medium text-zinc-500">Select an invoice</p>
-                                        <p className="text-xs text-zinc-700 mt-1">Click any row to preview its receipt</p>
-                                    </motion.div>
-                                )}
-                            </AnimatePresence>
+                        <div className="p-4">
+                            {receipt ? <PaymentDocument snapshot={receipt} /> :
+                                <p role="status" className="text-sm text-zinc-400">
+                                    {loading ? 'Loading receipt…' : selectedPayment ? 'An issued receipt is unavailable for this payment.' : 'Select a payment to view its receipt.'}
+                                </p>}
                         </div>
                     </div>
                 </div>

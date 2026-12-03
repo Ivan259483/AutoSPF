@@ -210,7 +210,7 @@ export default function AddVehicleModal({
   onClosed,
 }: AddVehicleModalProps) {
   const insets = useSafeAreaInsets();
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const isEditing = Boolean(vehicle);
 
   const [form, setForm] = useState<VehicleGarageFormValues>(() => emptyVehicleGarageForm());

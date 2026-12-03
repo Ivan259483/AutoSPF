@@ -69,6 +69,7 @@ export type BillingLineItem = {
   billingGroup?: string;
   unitPrice: number;
   quantity: number;
+  isAddon?: boolean;
   vehicleTier?: string;
 };
 
@@ -79,11 +80,14 @@ export type BillingDiscount = {
 };
 
 export type BillingDoc = {
+  reservationCredit?: number;
+  settlement?: InvoiceA4Snapshot["settlement"];
   _id: string;
   order: string;
   status: string;
   lineItems: BillingLineItem[];
   discount: BillingDiscount;
+  taxTreatment?: 'exclusive' | 'inclusive';
   taxVatAmount: number;
   additionalFees: number;
   downpayment: number;
@@ -122,10 +126,12 @@ export const BillingService = {
     body: {
       lineItems?: BillingLineItem[];
       discount?: BillingDiscount;
+      taxTreatment?: 'exclusive' | 'inclusive';
       taxVatAmount?: number;
       additionalFees?: number;
       downpayment?: number;
       dedupeByServiceId?: boolean;
+      expectedVersion?: number;
     }
   ) => {
     return enqueueBillingPut(orderId, async () => {
@@ -149,6 +155,8 @@ export const BillingService = {
     orderId: string,
     body: {
       paymentMethod: 'cash' | 'gcash' | 'maya' | 'card' | 'split';
+      expectedVersion?: number;
+      expectedBalance?: number;
       staffId?: string | null;
       cashReceived?: number | null;
       amountReceived?: number | null;

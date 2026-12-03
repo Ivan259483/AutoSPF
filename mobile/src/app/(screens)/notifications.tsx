@@ -1,5 +1,5 @@
 /** Premium customer notification inbox backed by the authenticated notifications API. */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   BackHandler,
@@ -13,7 +13,9 @@ import {
 } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { GestureHandlerRootView, Swipeable } from 'react-native-gesture-handler';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import Swipeable, { type SwipeableMethods } from 'react-native-gesture-handler/ReanimatedSwipeable';
+import Animated, { useAnimatedStyle, type SharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { PageSkeleton, PremiumLoader } from '@/components/ui/loading';
 import PremiumButton from '@/components/ui/PremiumButton';
@@ -228,6 +230,28 @@ function detailFacts(notification: NotificationRecord): { label: string; value: 
   });
 }
 
+type SwipeRef = React.RefObject<SwipeableMethods | null>;
+
+function useInboxSwipe() {
+  const active = useRef<SwipeRef | null>(null);
+  return useMemo(() => ({
+    begin(row: SwipeRef) {
+      if (!row.current || active.current === row) return;
+      active.current?.current?.close();
+      active.current = row;
+    },
+    owns: (row: SwipeRef) => active.current === row,
+    release(row: SwipeRef) {
+      if (active.current === row) active.current = null;
+    },
+    close() {
+      const row = active.current;
+      active.current = null;
+      row?.current?.close();
+    },
+  }), []);
+}
+
 export default function NotificationsScreen() {
   const colors = Colors.dark;
   const router = useRouter();
@@ -256,6 +280,7 @@ export default function NotificationsScreen() {
     markAllAsRead,
   } = useNotifications();
 
+  const swipe = useInboxSwipe();
   const activeFilter: InboxFilter = categoryView || filter;
   const visibleNotifications = useMemo(
     () => notifications.filter((notification) => matchesFilter(notification, activeFilter)),
@@ -265,8 +290,12 @@ export default function NotificationsScreen() {
   useFocusEffect(useCallback(() => {
     navigationInFlightRef.current = false;
     setOpeningId(null);
-    return undefined;
-  }, []));
+    return swipe.close;
+  }, [swipe]));
+
+  useLayoutEffect(() => {
+    swipe.close();
+  }, [activeFilter, notifications, refreshing, swipe]);
 
   useEffect(() => {
     if (!categoryView) return;
@@ -279,12 +308,10 @@ export default function NotificationsScreen() {
 
   const handleFilterChange = (nextFilter: InboxFilter) => {
     setFilter(nextFilter);
-
   };
 
   const openCategoryView = (category: SummaryCategory) => {
     setCategoryView(category);
-
   };
 
   const handleHeaderBack = () => {
@@ -297,6 +324,7 @@ export default function NotificationsScreen() {
 
   const handleReadAll = async () => {
     if (markingAllRead || unreadCount === 0) return;
+    swipe.close();
     try {
       await markAllAsRead();
 
@@ -306,54 +334,54 @@ export default function NotificationsScreen() {
     }
   };
 
-  const openDetail = (notification: NotificationRecord) => {
-
-    setDetailNotification({ ...notification, isRead: true });
+  const readForNavigation = useCallback((notification: NotificationRecord) => {
     if (!notification.isRead) {
       void markAsRead(notification.id).catch((readError) => {
         Toast.show(getApiErrorMessage(readError, 'Unable to update this notification.'), 'error');
       });
     }
-  };
+  }, [markAsRead]);
 
-  const navigateToAction = (notification: NotificationRecord) => {
+  const openDetail = useCallback((notification: NotificationRecord) => {
+    swipe.close();
+    setDetailNotification(notification);
+    readForNavigation(notification);
+  }, [readForNavigation, swipe]);
+
+  const navigateToAction = useCallback((notification: NotificationRecord) => {
     if (!hasNotificationAction(notification) || navigationInFlightRef.current) return;
+    swipe.close();
     navigationInFlightRef.current = true;
     setOpeningId(notification.id);
     setDetailNotification(null);
     router.push(getNotificationRoute(notification) as any);
-  };
+  }, [router, swipe]);
 
-  const handleNotificationAction = (notification: NotificationRecord) => {
-    if (!notification.isRead) {
-      void markAsRead(notification.id).catch((readError) => {
-        Toast.show(getApiErrorMessage(readError, 'Unable to update this notification.'), 'error');
-      });
-    }
+  const handleNotificationAction = useCallback((notification: NotificationRecord) => {
+    readForNavigation(notification);
     navigateToAction(notification);
-  };
+  }, [navigateToAction, readForNavigation]);
 
-  const toggleReadState = async (notification: NotificationRecord) => {
+  const toggleReadState = useCallback(async (notification: NotificationRecord) => {
     try {
       await setReadState(notification.id, !notification.isRead);
-
     } catch (readError) {
       Toast.show(getApiErrorMessage(readError, 'Unable to update this notification.'), 'error');
     }
-  };
+  }, [setReadState]);
 
-  const deleteNotification = async (notification: NotificationRecord) => {
+  const deleteNotification = useCallback(async (notification: NotificationRecord) => {
+    swipe.close();
     try {
       await clearNotification(notification.id);
-      if (detailNotification?.id === notification.id) setDetailNotification(null);
-
+      setDetailNotification(current => current?.id === notification.id ? null : current);
       Toast.show('Notification removed.', 'success');
     } catch (clearError) {
       Toast.show(getApiErrorMessage(clearError, 'Unable to remove this notification.'), 'error');
     }
-  };
+  }, [clearNotification, swipe]);
 
-  const listHeader = categoryView ? null : (
+  const listHeader = categoryView ? undefined : (
     <View style={styles.listHeader}>
       <View style={styles.categoryStack}>
         <SummaryRow
@@ -436,6 +464,8 @@ export default function NotificationsScreen() {
         onSettings={categoryView ? undefined : () => router.push('/(screens)/notification-preferences')}
       />
       <FlatList
+        testID="notification-list"
+        onScrollBeginDrag={swipe.close}
         data={visibleNotifications}
         keyExtractor={(notification) => notification.id}
         style={styles.scroll}
@@ -451,12 +481,13 @@ export default function NotificationsScreen() {
           <NotificationRow
             notification={item}
             busy={openingId === item.id}
-            onPress={() => void openDetail(item)}
-            onAction={() => void handleNotificationAction(item)}
+            swipe={swipe}
+            onPress={openDetail}
+            onAction={handleNotificationAction}
             calendarTimestamp={Boolean(categoryView)}
             showInlineActions={categoryView !== 'important'}
-            onToggleRead={() => void toggleReadState(item)}
-            onDelete={() => void deleteNotification(item)}
+            onToggleRead={toggleReadState}
+            onDelete={deleteNotification}
           />
         )}
         ListEmptyComponent={<EmptyState filter={activeFilter} />}
@@ -466,7 +497,7 @@ export default function NotificationsScreen() {
             size="small"
             accessibilityLabel="Loading more notifications"
           />
-        ) : null}
+        ) : undefined}
         refreshControl={(
           <RefreshControl
             refreshing={refreshing}
@@ -650,7 +681,36 @@ function SummaryRow({
   );
 }
 
-function NotificationRow({
+const SWIPE_ACTIONS_WIDTH = 154;
+
+function NotificationSwipeTray({ translation, interactive, children }: {
+  translation: SharedValue<number>;
+  interactive: boolean;
+  children: React.ReactNode;
+}) {
+  // Swipeable measures this full-width tray. Only its paint moves. The tray's
+  // left edge follows the foreground's right edge, including interrupted springs.
+  const reveal = useAnimatedStyle(() => {
+    const exposed = Math.min(SWIPE_ACTIONS_WIDTH, Math.max(0, -translation.value));
+    return {
+      transform: [{ translateX: SWIPE_ACTIONS_WIDTH - exposed }],
+      opacity: exposed === 0 ? 0 : 1,
+    };
+  });
+  return (
+    <Animated.View
+      style={[styles.swipeActions, reveal]}
+      pointerEvents={interactive ? 'auto' : 'none'}
+      accessibilityElementsHidden={!interactive}
+      importantForAccessibility={interactive ? 'auto' : 'no-hide-descendants'}
+    >
+      {children}
+    </Animated.View>
+  );
+}
+
+const NotificationRow = React.memo(function NotificationRow({
+  swipe,
   notification,
   busy,
   onPress,
@@ -660,29 +720,74 @@ function NotificationRow({
   onToggleRead,
   onDelete,
 }: {
+  swipe: ReturnType<typeof useInboxSwipe>;
   notification: NotificationRecord;
   busy: boolean;
-  onPress: () => void;
-  onAction: () => void;
+  onPress: (notification: NotificationRecord) => void;
+  onAction: (notification: NotificationRecord) => void;
   calendarTimestamp: boolean;
   showInlineActions: boolean;
-  onToggleRead: () => void;
-  onDelete: () => void;
+  onToggleRead: (notification: NotificationRecord) => Promise<void>;
+  onDelete: (notification: NotificationRecord) => void;
 }) {
   const colors = Colors.dark;
-  const swipeableRef = useRef<Swipeable>(null);
+  const swipeableRef = useRef<SwipeableMethods>(null);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const [changingRead, setChangingRead] = useState(false);
+  const locked = useRef(false);
+  const afterClose = useRef<(() => void) | null>(null);
+  const mounted = useRef(false);
+
+  const finishClose = useCallback(() => {
+    const action = afterClose.current;
+    afterClose.current = null;
+    action?.();
+  }, []);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      swipe.release(swipeableRef);
+      // Filtering or recycling can unmount the row before the spring completes.
+      finishClose();
+    };
+  }, [finishClose, swipe]);
+
+  const toggleRead = (fromTray: boolean) => {
+    if (locked.current) return;
+    locked.current = true;
+    setChangingRead(true);
+    setActionsOpen(false);
+    afterClose.current = () => {
+      void onToggleRead(notification).finally(() => {
+        locked.current = false;
+        if (mounted.current) setChangingRead(false);
+      });
+    };
+    if (swipeableRef.current && (fromTray || swipe.owns(swipeableRef))) {
+      swipe.release(swipeableRef);
+      swipeableRef.current.close();
+    } else {
+      // The accessibility action also works on an already closed row.
+      swipe.close();
+      finishClose();
+    }
+  };
+  const readLabel = notification.isRead ? 'Mark as unread' : 'Mark as read';
   const meta = iconMetaFor(notification);
   const label = actionLabel(notification);
   const hasLongMessage = notification.message.trim().length > 120;
 
   const confirmDelete = () => {
+    swipe.close();
 
     Alert.alert(
       'Remove notification?',
       'This removes it from your inbox without deleting the service record.',
       [
-        { text: 'Cancel', style: 'cancel', onPress: () => swipeableRef.current?.close() },
-        { text: 'Remove', style: 'destructive', onPress: onDelete },
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Remove', style: 'destructive', onPress: () => onDelete(notification) },
       ]
     );
   };
@@ -690,18 +795,36 @@ function NotificationRow({
   return (
     <Swipeable
       ref={swipeableRef}
+      dragOffsetFromRight={-16}
+      dragOffsetFromLeft={16}
+      enabled={!changingRead}
+      onSwipeableOpenStartDrag={() => {
+        if (locked.current) swipeableRef.current?.close();
+        else swipe.begin(swipeableRef);
+      }}
+      onSwipeableWillOpen={() => {
+        // A scroll, blur or newer drag may have invalidated this gesture before release.
+        if (locked.current || !swipe.owns(swipeableRef)) swipeableRef.current?.close();
+      }}
+      onSwipeableOpen={() => {
+        if (!locked.current && swipe.owns(swipeableRef)) setActionsOpen(true);
+        else swipeableRef.current?.close();
+      }}
+      onSwipeableCloseStartDrag={() => setActionsOpen(false)}
+      onSwipeableWillClose={() => {
+        swipe.release(swipeableRef);
+        setActionsOpen(false);
+      }}
+      onSwipeableClose={finishClose}
       friction={1.6}
       rightThreshold={36}
       overshootRight={false}
-      renderRightActions={() => (
-        <View style={styles.swipeActions}>
+      renderRightActions={(_progress, translation) => (
+        <NotificationSwipeTray translation={translation} interactive={actionsOpen}>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={notification.isRead ? 'Mark as unread' : 'Mark as read'}
-            onPress={() => {
-              swipeableRef.current?.close();
-              onToggleRead();
-            }}
+            accessibilityLabel={readLabel}
+            onPress={() => toggleRead(true)}
             style={styles.swipeReadAction}
           >
             <Ionicons
@@ -720,22 +843,28 @@ function NotificationRow({
             <Ionicons name="trash-outline" size={20} color="#FFFFFF" />
             <Text style={styles.swipeActionText}>Remove</Text>
           </Pressable>
-        </View>
+        </NotificationSwipeTray>
       )}
       containerStyle={styles.swipeContainer}
+      childrenContainerStyle={styles.foregroundBase}
     >
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={`${notification.isRead ? 'Read' : 'Unread'} notification: ${notification.title}`}
-        onPress={onPress}
+        accessibilityActions={[
+          { name: 'toggleRead', label: readLabel },
+          { name: 'remove', label: 'Remove notification' },
+        ]}
+        onAccessibilityAction={({ nativeEvent }) => {
+          if (nativeEvent.actionName === 'toggleRead') toggleRead(false);
+          if (nativeEvent.actionName === 'remove') confirmDelete();
+        }}
+        onPress={() => onPress(notification)}
         disabled={busy}
         style={({ pressed }) => [
           styles.notificationRow,
-          {
-            backgroundColor: notification.isRead ? colors.background : 'rgba(255, 107, 53, 0.045)',
-          },
           !notification.isRead ? styles.notificationUnread : null,
-          pressed ? styles.pressed : null,
+          pressed ? styles.notificationPressed : null,
         ]}
       >
         <View style={[styles.notificationIcon, { backgroundColor: meta.background, borderColor: meta.border }]}>
@@ -781,7 +910,7 @@ function NotificationRow({
                   accessibilityLabel="See full notification"
                   onPress={(event) => {
                     event.stopPropagation();
-                    onPress();
+                    onPress(notification);
                   }}
                   hitSlop={8}
                   style={({ pressed }) => pressed ? styles.pressed : null}
@@ -795,7 +924,7 @@ function NotificationRow({
                   accessibilityLabel={label}
                   onPress={(event) => {
                     event.stopPropagation();
-                    onAction();
+                    onAction(notification);
                   }}
                   hitSlop={8}
                   style={({ pressed }) => [styles.cardAction, pressed ? styles.pressed : null]}
@@ -810,7 +939,7 @@ function NotificationRow({
       </Pressable>
     </Swipeable>
   );
-}
+});
 
 function NotificationDetailModal({
   notification,
@@ -826,9 +955,9 @@ function NotificationDetailModal({
   onAction: (notification: NotificationRecord) => void;
 }) {
   const colors = Colors.dark;
-  const previousNotification = useRef<NotificationRecord | null>(notification);
-  if (notification) previousNotification.current = notification;
-  const displayedNotification = notification || previousNotification.current;
+  const [previousNotification, setPreviousNotification] = useState(notification);
+  if (notification && notification !== previousNotification) setPreviousNotification(notification);
+  const displayedNotification = notification || previousNotification;
   if (!displayedNotification) return null;
   const meta = iconMetaFor(displayedNotification);
   const label = actionLabel(displayedNotification);
@@ -1006,7 +1135,9 @@ const styles = StyleSheet.create({
   readAllText: { color: Palette.accent, fontSize: 12, lineHeight: 17, fontWeight: '700' },
   disabledAction: { opacity: 0.48 },
   swipeContainer: { marginHorizontal: 18, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: 'rgba(255,255,255,0.075)', overflow: 'hidden' },
-  swipeActions: { width: 154, flexDirection: 'row' },
+  foregroundBase: { backgroundColor: Colors.dark.background, overflow: 'hidden' },
+  notificationPressed: { backgroundColor: Colors.dark.card },
+  swipeActions: { width: SWIPE_ACTIONS_WIDTH, flexDirection: 'row' },
   swipeReadAction: {
     flex: 1, backgroundColor: Palette.accent,
     alignItems: 'center', justifyContent: 'center', gap: 5,
@@ -1017,10 +1148,12 @@ const styles = StyleSheet.create({
   },
   swipeActionText: { color: '#FFFFFF', fontSize: 11, lineHeight: 14, fontWeight: '700' },
   notificationRow: {
+    backgroundColor: Colors.dark.background,
     minHeight: 116, flexDirection: 'row', alignItems: 'flex-start', gap: 12,
     paddingHorizontal: 2, paddingVertical: 16,
   },
-  notificationUnread: { borderLeftWidth: 2, borderLeftColor: Palette.accent, paddingLeft: 10 },
+  // Precomposited orange tint over the inbox background.
+  notificationUnread: { backgroundColor: '#0F0907', borderLeftWidth: 2, borderLeftColor: Palette.accent, paddingLeft: 10 },
   notificationIcon: {
     width: 44, height: 44, borderRadius: 22, borderWidth: 1,
     alignItems: 'center', justifyContent: 'center', flexShrink: 0,
@@ -1035,10 +1168,10 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between', flexWrap: 'wrap', columnGap: 10, rowGap: 4,
   },
   notificationTime: { fontSize: 12, lineHeight: 16, fontWeight: '500', fontVariant: ['tabular-nums'] },
-  rowActions: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end', columnGap: 11, rowGap: 3 },
+  rowActions: { maxWidth: '100%', flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end', columnGap: 11, rowGap: 3 },
   moreText: { color: Palette.accent, fontSize: 12, lineHeight: 16, fontWeight: '600' },
-  cardAction: { minHeight: 20, flexDirection: 'row', alignItems: 'center', gap: 4 },
-  actionText: { color: Palette.accent, fontSize: 12.5, lineHeight: 17, fontWeight: '700' },
+  cardAction: { maxWidth: '100%', minHeight: 20, flexDirection: 'row', alignItems: 'center', gap: 4 },
+  actionText: { flexShrink: 1, color: Palette.accent, fontSize: 12.5, lineHeight: 17, fontWeight: '700' },
   unreadDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: Palette.accent, marginTop: 6 },
   emptyCard: {
     alignItems: 'center', borderRadius: BorderRadius.xl, borderWidth: 1,

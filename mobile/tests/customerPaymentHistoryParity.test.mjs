@@ -101,3 +101,17 @@ test('Mobile never double-counts a reservation fee into the full/service payment
   assert.notEqual(summary.servicePaymentTotal, 8999);
   assert.equal(summary.reservationTotal + summary.servicePaymentTotal - summary.refunds, summary.totalPaid);
 });
+
+test('native partial receipt preserves settlement rows, paid amounts and credit signs', async () => {
+  const { receiptPresentation } = await import('../src/lib/receipt-presentation.ts');
+  const receipt = { receiptKind: 'official_service', balanceDue: 75, totalPaid: 25, totalReceived: 45,
+    summaryRows: [
+      { label: 'Reservation fee paid', value: 20, negative: true },
+      { label: 'Current payment applied', value: 25 },
+      { label: 'Remaining balance', value: 75 },
+    ] };
+  const native = receiptPresentation(receipt);
+  assert.equal(native.title, 'Partial Payment Receipt');
+  assert.deepEqual(native.rows, receipt.summaryRows);
+  assert.equal(native.collectedAmount, 45);
+});

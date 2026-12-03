@@ -24,6 +24,10 @@ interface Props {
   subtotal: number;
   discount: number;
   discountConfig: BillingDiscount;
+  taxTreatment: 'exclusive' | 'inclusive';
+  adjustmentRestriction?: string;
+  savingCharges?: boolean;
+  draftBalance?: boolean;
   vatAmount: number;
   total: number;
   balanceCheckout?: {
@@ -52,7 +56,7 @@ interface Props {
   cashValidationVisible?: boolean;
   validationMessage?: string;
   onDiscountChange: (discount: BillingDiscount) => void;
-  onVatChange: (v: number) => void;
+  onTaxChange: (amount: number, treatment: 'exclusive' | 'inclusive') => void;
   onPaymentMethodChange: (v: string) => void;
   onTransactionNotesChange?: (v: string) => void;
   onCashReceivedChange: (v: string) => void;
@@ -86,7 +90,7 @@ export default function PaymentSummaryPanel({
   subtotal,
   discount,
   discountConfig,
-  vatAmount,
+  vatAmount, taxTreatment, adjustmentRestriction, savingCharges = false, draftBalance = false,
   total,
   balanceCheckout = null,
   compact = false,
@@ -102,7 +106,7 @@ export default function PaymentSummaryPanel({
   cashValidationVisible = false,
   validationMessage = '',
   onDiscountChange,
-  onVatChange,
+  onTaxChange,
   onPaymentMethodChange,
   onTransactionNotesChange,
   onCashReceivedChange,
@@ -115,6 +119,10 @@ export default function PaymentSummaryPanel({
   const [discountOpen, setDiscountOpen] = useState(false);
   const [notesOpen, setNotesOpen] = useState(Boolean(transactionNotes));
   const [vatOpen, setVatOpen] = useState(false);
+  const [draftTax, setDraftTax] = useState('');
+  const [draftTaxTreatment, setDraftTaxTreatment] = useState(taxTreatment);
+  const [taxError, setTaxError] = useState('');
+  const adjustmentsDisabled = Boolean(adjustmentRestriction || processing || savingCharges);
   const [draftDiscountType, setDraftDiscountType] = useState<'fixed' | 'percent'>('fixed');
   const [draftDiscountValue, setDraftDiscountValue] = useState('');
   const [draftDiscountReason, setDraftDiscountReason] = useState('');
@@ -137,6 +145,7 @@ export default function PaymentSummaryPanel({
   }, [transactionNotes]);
 
   const openDiscountEditor = () => {
+    setVatOpen(false);
     setDraftDiscountType(discountConfig.discountType || 'fixed');
     setDraftDiscountValue(discountConfig.value > 0 ? String(discountConfig.value) : '');
     setDraftDiscountReason(discountConfig.reason || '');
@@ -145,6 +154,7 @@ export default function PaymentSummaryPanel({
   };
 
   const applyDiscount = () => {
+    if (adjustmentsDisabled) return;
     const value = Number(draftDiscountValue);
     if (!Number.isFinite(value) || value <= 0) {
       setDiscountError('Enter a discount greater than zero.');
@@ -164,6 +174,24 @@ export default function PaymentSummaryPanel({
       reason: draftDiscountReason.trim() || undefined,
     });
     setDiscountOpen(false);
+  };
+
+  const openTaxEditor = () => {
+    setDraftTax(String(vatAmount));
+    setDraftTaxTreatment(taxTreatment);
+    setTaxError('');
+    setVatOpen(true);
+  };
+
+  const applyTax = () => {
+    if (adjustmentsDisabled) return;
+    const amount = Number(draftTax);
+    if (!Number.isFinite(amount) || amount < 0 || (draftTaxTreatment === 'inclusive' && amount > Math.round((subtotal - discount) * 100) / 100)) {
+      setTaxError('Enter a non-negative amount. Included tax cannot exceed the discounted subtotal.');
+      return;
+    }
+    onTaxChange(amount, draftTaxTreatment);
+    setVatOpen(false);
   };
 
   return (
@@ -225,74 +253,71 @@ export default function PaymentSummaryPanel({
           ) : null}
 
           <div className={`space-y-2 rounded-xl border border-slate-200 bg-slate-50 ${isCompact ? 'p-3' : 'p-4'}`}>
-            {balanceCheckout ? (
+            {balanceCheckout && (
+              <div className="flex items-center justify-between text-xs text-slate-600">
+                <span>Original total</span>
+                <span className="font-semibold text-slate-800">{formatPeso(balanceCheckout.originalTotal ?? subtotal)}</span>
+              </div>
+            )}
+            <div className="flex items-center justify-between gap-3 text-xs text-slate-500">
+              <span className="inline-flex items-center gap-1.5"><Tag size={13} /> Discount</span>
+              <div className="flex items-center gap-2">
+                <span className={discount > 0 ? 'font-semibold tabular-nums text-emerald-700' : 'tabular-nums'}>{discount > 0 ? '−' : ''}{formatPeso(discount)}</span>
+                <button type="button" disabled={adjustmentsDisabled} onClick={openDiscountEditor} className="inline-flex items-center gap-1 font-bold text-blue-700 hover:text-blue-800 focus:outline-none focus:ring-2 focus:ring-blue-500/30 disabled:opacity-50">
+                  {discount > 0 ? 'Edit discount' : <><Plus size={12} /> Add discount</>}
+                </button>
+              </div>
+            </div>
+            {discount > 0 && discountConfig.reason ? (
+              <p className="text-right text-[10px] text-slate-400">{discountConfig.reason}</p>
+            ) : null}
+            <div className="flex items-center justify-between gap-3 text-xs text-slate-500">
+              <span className="inline-flex items-center gap-1.5"><Landmark size={13} /> VAT / Tax{taxTreatment === 'inclusive' && vatAmount > 0 ? ' (included)' : ''}</span>
+              <div className="flex items-center gap-2">
+                <span className="font-semibold tabular-nums text-slate-900">{formatPeso(vatAmount)}</span>
+                <button type="button" disabled={adjustmentsDisabled} aria-expanded={vatOpen} onClick={vatOpen ? () => setVatOpen(false) : openTaxEditor} className="font-bold text-slate-500 hover:text-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500/30 disabled:opacity-50">
+                  {vatOpen ? 'Cancel adjustment' : 'Adjust'}
+                </button>
+              </div>
+            </div>
+            {vatOpen ? (
+              <div className="rounded-xl border border-slate-200 bg-white p-3">
+                <select aria-label="Tax treatment" value={draftTaxTreatment}
+                  onChange={e => setDraftTaxTreatment(e.target.value === 'inclusive' ? 'inclusive' : 'exclusive')}>
+                  <option value="exclusive">Tax added to prices</option>
+                  <option value="inclusive">Tax included in prices</option>
+                </select>
+                <label htmlFor="pos-vat-adjustment" className="mb-1.5 block text-[11px] font-semibold text-slate-700">VAT / tax amount</label>
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-500">₱</span>
+                  <input
+                    id="pos-vat-adjustment"
+                    type="number"
+                    inputMode="decimal"
+                    min={0}
+                    step="0.01"
+                    value={draftTax}
+                    onChange={(event) => { setDraftTax(event.target.value); setTaxError(''); }}
+                    className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-7 pr-3 text-right text-xs tabular-nums text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                  />
+                </div>
+                {taxError && <p className="mt-1.5 text-xs text-red-600" role="alert">{taxError}</p>}
+                <button type="button" disabled={adjustmentsDisabled} onClick={applyTax} className="mt-2 rounded-lg bg-blue-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">Apply tax adjustment</button>
+              </div>
+            ) : null}
+            {adjustmentRestriction && <p className="text-[11px] text-slate-600">{adjustmentRestriction}</p>}
+            {balanceCheckout && (
               <>
-                <div className="flex items-center justify-between text-xs text-slate-600">
-                  <span>Original total</span>
-                  <span className="font-semibold text-slate-800">{formatPeso(balanceCheckout.originalTotal ?? balanceCheckout.grandTotal)}</span>
+                {(balanceCheckout.additionalFeesTotal ?? 0) > 0 && (
+                  <div className="flex justify-between text-xs text-slate-600"><span>Fees</span><span>+{formatPeso(balanceCheckout.additionalFeesTotal ?? 0)}</span></div>
+                )}
+                <div className="flex justify-between text-xs text-emerald-700">
+                  <span>Paid / downpayment applied</span><span>−{formatPeso(balanceCheckout.reservationApplied)}</span>
                 </div>
-                {(balanceCheckout.discountTotal ?? 0) > 0 ? (
-                  <div className="flex items-center justify-between text-xs text-emerald-700"><span>Discount</span><span>−{formatPeso(balanceCheckout.discountTotal ?? 0)}</span></div>
-                ) : null}
-                {(balanceCheckout.taxVatTotal ?? 0) > 0 ? (
-                  <div className="flex items-center justify-between text-xs text-slate-600"><span>VAT / tax</span><span>+{formatPeso(balanceCheckout.taxVatTotal ?? 0)}</span></div>
-                ) : null}
-                {(balanceCheckout.additionalFeesTotal ?? 0) > 0 ? (
-                  <div className="flex items-center justify-between text-xs text-slate-600"><span>Fees</span><span>+{formatPeso(balanceCheckout.additionalFeesTotal ?? 0)}</span></div>
-                ) : null}
-                {(balanceCheckout.amountPaid ?? balanceCheckout.reservationApplied) > 0 ? (
-                  <div className="flex items-center justify-between text-xs text-emerald-700">
-                    <span>Paid / downpayment applied</span>
-                    <span>−{formatPeso(balanceCheckout.amountPaid ?? balanceCheckout.reservationApplied)}</span>
-                  </div>
-                ) : null}
-              </>
-            ) : (
-              <>
-                <div className="flex items-center justify-between gap-3 text-xs text-slate-500">
-                  <span className="inline-flex items-center gap-1.5"><Tag size={13} /> Discount</span>
-                  <div className="flex items-center gap-2">
-                    <span className={discount > 0 ? 'font-semibold tabular-nums text-emerald-700' : 'tabular-nums'}>−{formatPeso(discount)}</span>
-                    <button type="button" onClick={openDiscountEditor} className="inline-flex items-center gap-1 font-bold text-blue-700 hover:text-blue-800 focus:outline-none focus:ring-2 focus:ring-blue-500/30">
-                      {discount > 0 ? 'Edit' : <><Plus size={12} /> Add discount</>}
-                    </button>
-                  </div>
-                </div>
-                {discount > 0 && discountConfig.reason ? (
-                  <p className="text-right text-[10px] text-slate-400">{discountConfig.reason}</p>
-                ) : null}
-                <div className="flex items-center justify-between gap-3 text-xs text-slate-500">
-                  <span className="inline-flex items-center gap-1.5"><Landmark size={13} /> VAT / tax</span>
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold tabular-nums text-slate-900">{formatPeso(vatAmount)}</span>
-                    <button type="button" onClick={() => setVatOpen((open) => !open)} className="font-bold text-slate-500 hover:text-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500/30">
-                      {vatOpen ? 'Done' : 'Adjust'}
-                    </button>
-                  </div>
-                </div>
-                {vatOpen ? (
-                  <div className="rounded-xl border border-slate-200 bg-white p-3">
-                    <label htmlFor="pos-vat-adjustment" className="mb-1.5 block text-[11px] font-semibold text-slate-700">VAT / tax amount</label>
-                    <div className="relative">
-                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-500">₱</span>
-                      <input
-                        id="pos-vat-adjustment"
-                        type="number"
-                        inputMode="decimal"
-                        min={0}
-                        step="0.01"
-                        value={vatAmount || ''}
-                        onChange={(event) => onVatChange(Math.max(0, Number(event.target.value) || 0))}
-                        className="h-9 w-full rounded-lg border border-slate-200 bg-white pl-7 pr-3 text-right text-xs tabular-nums text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-                      />
-                    </div>
-                    <p className="mt-1.5 text-[10px] leading-relaxed text-slate-500">Uses the existing billing tax calculation; no automatic tax rate is assumed.</p>
-                  </div>
-                ) : null}
               </>
             )}
             <div className="flex items-end justify-between gap-3 border-t border-slate-200 pt-2">
-              <span className="text-sm font-bold text-slate-800">Total Due</span>
+              <span className="text-sm font-bold text-slate-800">{draftBalance ? 'Draft Total Due' : 'Total Due'}</span>
               <span className={`${isCompact ? 'text-xl' : 'text-2xl'} font-black tabular-nums tracking-tight text-blue-700`}>{formatPeso(payAmount)}</span>
             </div>
           </div>
@@ -419,7 +444,7 @@ export default function PaymentSummaryPanel({
           <button
             type="button"
             onClick={onProcessPayment}
-            disabled={processing || paymentDisabled || cartItems.length === 0}
+            disabled={processing || paymentDisabled || savingCharges || vatOpen || discountOpen || cartItems.length === 0}
             className={`flex w-full items-center justify-center gap-2 rounded-xl px-3 py-3.5 text-sm font-bold transition-all focus:outline-none focus:ring-2 focus:ring-blue-500/30 ${
               processing || paymentDisabled || cartItems.length === 0
                 ? 'cursor-not-allowed bg-slate-200 text-slate-400'
@@ -463,15 +488,16 @@ export default function PaymentSummaryPanel({
               <div>
                 <label htmlFor="discount-reason" className="mb-1.5 block text-xs font-semibold text-slate-700">Reason <span className="font-normal text-slate-400">(optional)</span></label>
                 <select id="discount-reason" value={draftDiscountReason} onChange={(event) => setDraftDiscountReason(event.target.value)} className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20">
-                  <option value="">Select a reason</option><option>Promo</option><option>Senior / PWD</option><option>Loyalty</option><option>Manager adjustment</option><option>Other</option>
+                  <option value="">Select a reason</option>
+                  {[...new Set(['Promo', 'Senior / PWD', 'Loyalty', 'Manager adjustment', 'Other', ...(discountConfig.reason ? [discountConfig.reason] : [])])].map(reason => <option key={reason}>{reason}</option>)}
                 </select>
               </div>
               {discountError ? <p className="text-[11px] font-semibold text-red-600" role="alert">{discountError}</p> : null}
           </div>
           <div className="flex gap-2 border-t border-slate-100 bg-slate-50 px-5 py-4">
-              {discount > 0 ? <button type="button" onClick={() => { onDiscountChange({ discountType: 'fixed', value: 0 }); setDiscountOpen(false); }} className="mr-auto rounded-xl px-3 py-2.5 text-xs font-bold text-red-600 hover:bg-red-50">Remove</button> : null}
+              {discount > 0 ? <button type="button" disabled={adjustmentsDisabled} onClick={() => { onDiscountChange({ discountType: 'fixed', value: 0 }); setDiscountOpen(false); }} className="mr-auto rounded-xl px-3 py-2.5 text-xs font-bold text-red-600 hover:bg-red-50">Remove</button> : null}
               <button type="button" onClick={() => setDiscountOpen(false)} className="rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50">Cancel</button>
-              <button type="button" onClick={applyDiscount} className="rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-blue-800">Apply discount</button>
+              <button type="button" disabled={adjustmentsDisabled} onClick={applyDiscount} className="rounded-xl bg-blue-700 px-4 py-2.5 text-xs font-bold text-white hover:bg-blue-800">Apply discount</button>
           </div>
         </DialogContent>
       </Dialog>

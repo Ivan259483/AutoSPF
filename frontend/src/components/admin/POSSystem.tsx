@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useRef, useState, useEffect, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
     Search, Filter, User as UserIcon, Car, Hash, Tag, Percent,
@@ -11,6 +11,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
+import { BillingService, type BillingDoc } from '@/lib/billing-service';
+import { computeBillingTotals } from '@/lib/billingTotals';
 import { PaymentService } from '@/lib/payment-service';
 import { OrderService } from '@/lib/order-service';
 import { formatCurrency } from '@/lib/utils';
@@ -81,6 +83,9 @@ export function POSSystem({ bookings, services, users, payments, settings, onTra
     const [staffId, setStaffId] = useState<string>('');
     const [discountType, setDiscountType] = useState<DiscountType>('fixed');
     const [discountValue, setDiscountValue] = useState('');
+    const [billing, setBilling] = useState<BillingDoc | null>(null);
+    const billingRequest = useRef(0);
+    const [gcashReference, setGcashReference] = useState('');
     const [discountReason, setDiscountReason] = useState('');
     const [showDiscountPanel, setShowDiscountPanel] = useState(false);
     const [isProcessing, setIsProcessing] = useState(false);
@@ -155,14 +160,12 @@ export function POSSystem({ bookings, services, users, payments, settings, onTra
         [addonServices, searchFilter]
     );
 
-    const subtotal = useMemo(() => cart.reduce((sum, item) => sum + item.price * item.quantity, 0), [cart]);
-    const discountAmount = useMemo(() => {
-        const val = Number(discountValue) || 0;
-        if (val <= 0) return 0;
-        if (discountType === 'percent') return Math.round((subtotal * val) / 100);
-        return Math.min(val, subtotal);
-    }, [subtotal, discountType, discountValue]);
-    const total = useMemo(() => Math.max(subtotal - discountAmount, 0), [subtotal, discountAmount]);
+    const priorPayments = billing?.downpayment ?? 0;
+    const { subtotal, discountTotal: discountAmount, grandTotal, balanceDue: total } = computeBillingTotals({
+        lineItems: cart.map(item => ({ name: item.name, unitPrice: item.price, quantity: item.quantity })),
+        taxTreatment: billing?.taxTreatment, taxVatAmount: billing?.taxVatAmount, additionalFees: billing?.additionalFees,
+        discount: { discountType, value: Number(discountValue) || 0 }, downpayment: priorPayments,
+    });
     const totalSplitAmount = useMemo(() => {
         return splitPayments.reduce((sum, sp) => sum + (Number(sp.amount) || 0), 0);
     }, [splitPayments]);
@@ -176,7 +179,12 @@ export function POSSystem({ bookings, services, users, payments, settings, onTra
     }, [cashReceived, total, selectedPaymentMethod, totalSplitAmount]);
 
     // Auto-load booking services into cart
-    const handleSelectBooking = useCallback((booking: Booking) => {
+    const handleSelectBooking = useCallback(async (booking: Booking, heldCart?: CartItem[]) => {
+        const request = ++billingRequest.current;
+        setBilling(null);
+        setCart([]);
+        setCashReceived('');
+        setGcashReference('');
         setSelectedBooking(booking);
         setShowBookingDropdown(false);
         setBookingSearch('');
@@ -189,44 +197,22 @@ export function POSSystem({ bookings, services, users, payments, settings, onTra
             if (detailerId) setStaffId(String(detailerId));
         }
 
-        // Auto-load service into cart
-        const newCart: CartItem[] = [];
-        const svcName = booking.serviceName || booking.serviceType || '';
-        if (svcName) {
-            const matchedService = services.find(s =>
-                s.name.toLowerCase() === svcName.toLowerCase()
-            );
-            const price = matchedService?.basePrice || booking.totalPrice || booking.totalAmount || 0;
-            newCart.push({
-                id: matchedService?.id || `booking-svc-${Date.now()}`,
-                name: svcName,
-                price: Number(price),
-                quantity: 1,
-                isAddon: false,
-            });
+        const result = await BillingService.getBilling(booking.id || booking._id || '');
+        if (request !== billingRequest.current) return;
+        if (!result.success || !result.data) {
+            toast.error(result.message || 'Could not load the booking bill');
+            return;
         }
-
-        // Load addons from booking
-        if (booking.addons?.length) {
-            for (const addon of booking.addons) {
-                const addonName = typeof addon === 'string' ? addon : (addon as any).name || '';
-                if (addonName) {
-                    const matchedAddon = services.find(s =>
-                        s.name.toLowerCase() === addonName.toLowerCase()
-                    );
-                    newCart.push({
-                        id: matchedAddon?.id || `addon-${Date.now()}-${Math.random()}`,
-                        name: addonName,
-                        price: matchedAddon?.basePrice || (addon as any).price || 0,
-                        quantity: 1,
-                        isAddon: true,
-                    });
-                }
-            }
-        }
-
-        setCart(newCart);
-    }, [services]);
+        const bill = result.data;
+        setBilling(bill);
+        setDiscountType(bill.discount?.discountType === 'percent' ? 'percent' : 'fixed');
+        setDiscountValue(String(bill.discount?.value || ''));
+        setDiscountReason(bill.discount?.reason || '');
+        setCart(heldCart || bill.lineItems.map((line, index) => ({
+            id: line.serviceId || line._id || `booked-${index}`, name: line.name,
+            price: line.unitPrice, quantity: line.quantity, isAddon: Boolean(line.isAddon),
+        })));
+    }, []);
 
     const addToCart = useCallback((service: Service, isAddon: boolean = false) => {
         setCart(prev => {
@@ -261,6 +247,8 @@ export function POSSystem({ bookings, services, users, payments, settings, onTra
     }, []);
 
     const resetPOS = useCallback(() => {
+        ++billingRequest.current;
+        setBilling(null);
         setSelectedBooking(null);
         setCart([]);
         setSelectedPaymentMethod('cash');
@@ -292,14 +280,13 @@ export function POSSystem({ bookings, services, users, payments, settings, onTra
     const resumeTransaction = useCallback((id: string) => {
         const held = heldTransactions.find(h => h.id === id);
         if (held) {
-            setSelectedBooking(held.booking);
-            setCart(held.cart);
+            void handleSelectBooking(held.booking, held.cart);
             const updated = heldTransactions.filter(h => h.id !== id);
             setHeldTransactions(updated);
             localStorage.setItem('posHeldTransactions', JSON.stringify(updated));
             toast.success('Transaction resumed');
         }
-    }, [heldTransactions]);
+    }, [heldTransactions, handleSelectBooking]);
 
     // ─── Check-In Customer (opens CheckInDialog for signature + down payment) ─────
     const handleCheckIn = (booking: Booking) => {
@@ -373,41 +360,6 @@ export function POSSystem({ bookings, services, users, payments, settings, onTra
         }
     };
 
-    const handleFinalPayment = async (booking: Booking) => {
-        const id = booking.id || booking._id || '';
-        if (!id || !selectedPaymentMethod) return;
-        const remainingAmount = (Number(booking.totalPrice || booking.totalAmount) || 0) - (Number((booking as any).downPaymentAmount) || 0);
-        if (remainingAmount <= 0) {
-            toast.error('No remaining balance to pay.');
-            return;
-        }
-        if (selectedPaymentMethod === 'cash') {
-            const received = Number(cashReceived) || 0;
-            if (received < remainingAmount) {
-                toast.error(`Insufficient amount. Remaining balance: ${formatCurrency(remainingAmount)}`);
-                return;
-            }
-        }
-        setWorkflowLoading(id);
-        try {
-            const res = await OrderService.operateFinalPayment(id, {
-                paymentMethod: selectedPaymentMethod,
-                finalPaymentAmount: remainingAmount,
-            });
-            if (res.success) {
-                toast.success('Payment received! Warranty certificate generated.');
-                onTransactionComplete();
-                resetPOS();
-            } else {
-                toast.error(res.message || 'Payment failed');
-            }
-        } catch (e: any) {
-            toast.error(e?.response?.data?.message || 'Error processing final payment');
-        } finally {
-            setWorkflowLoading(null);
-        }
-    };
-
     const handleRelease = async (booking: Booking) => {
         const id = booking.id || booking._id || '';
         if (!id) return;
@@ -434,6 +386,7 @@ export function POSSystem({ bookings, services, users, payments, settings, onTra
             toast.error('Please select a booking first');
             return;
         }
+        if (!billing || billing.status === 'checked_out') return;
         if (cart.length === 0) {
             toast.error('Cart is empty');
             return;
@@ -455,7 +408,10 @@ export function POSSystem({ bookings, services, users, payments, settings, onTra
 
             const payload = {
                 orderId: selectedBooking.id || selectedBooking._id || '',
-                items: mainItems,
+                taxTreatment: billing.taxTreatment, taxVatAmount: billing.taxVatAmount, additionalFees: billing.additionalFees,
+                items: mainItems, downpayment: priorPayments,
+                amountReceived: selectedPaymentMethod === 'gcash' ? total : undefined,
+                paymentReference: selectedPaymentMethod === 'gcash' ? gcashReference.trim() : undefined,
                 addons: addonItems,
                 paymentMethod: selectedPaymentMethod,
                 staffId: staffId || null,
@@ -467,6 +423,26 @@ export function POSSystem({ bookings, services, users, payments, settings, onTra
                             : selectedPaymentMethod === 'split' && splitPayments.find(sp => sp.method === 'cash')?.amount ? Number(splitPayments.find(sp => sp.method === 'cash')?.amount) : null,
             };
 
+            // Completed work awaiting payment uses the existing warranty-issuing checkout.
+            if (selectedBooking.status === 'completed') {
+                const id = payload.orderId;
+                const saved = await BillingService.putBilling(id, {
+                    lineItems: cart.map(item => ({ name: item.name, quantity: item.quantity, unitPrice: item.price, isAddon: item.isAddon })),
+                    discount: { discountType, value: Number(discountValue) || 0, reason: discountReason },
+                });
+                if (!saved.success || !saved.data) throw new Error(saved.message || 'Could not save billing');
+                const settled = await OrderService.operateFinalPayment(id, {
+                    paymentMethod: selectedPaymentMethod, finalPaymentAmount: total,
+                    cashReceived: payload.cashReceived, paymentReference: payload.paymentReference,
+                    expectedVersion: saved.data.version,
+                });
+                if (!settled.success) throw new Error(settled.message || 'Payment failed');
+                const record = await PaymentService.getReceiptData(settled.paymentId);
+                if (record.success) { setReceiptData(record.data); setShowReceipt(true); }
+                onTransactionComplete();
+                toast.success('Final payment received');
+                return;
+            }
             const result = await PaymentService.createPOSTransaction(payload as any);
 
             if (result.success) {
@@ -539,17 +515,20 @@ export function POSSystem({ bookings, services, users, payments, settings, onTra
     };
 
     const handleViewReceipt = async (paymentId: string) => {
-        const result = await PaymentService.getReceiptData(paymentId);
-        if (result.success) {
-            setReceiptData(result.data);
+        try {
+            const [result, document] = await Promise.all([
+                PaymentService.getReceiptData(paymentId), PaymentService.getIssuedDocument(paymentId),
+            ]);
+            if (!result.success) throw new Error('Receipt unavailable');
+            setReceiptData({ ...result.data, receiptSnapshot: document });
             setShowReceipt(true);
-        } else {
-            toast.error('Failed to load receipt');
+        } catch {
+            toast.error('An issued receipt is unavailable for this payment.');
         }
     };
 
-    const canConfirm = cart.length > 0 && selectedBooking && (
-        selectedPaymentMethod !== 'cash' || (Number(cashReceived) >= total && total > 0)
+    const canConfirm = cart.length > 0 && selectedBooking && billing && billing.status !== 'checked_out' && (
+        total > 0 && (selectedPaymentMethod !== 'cash' || Number(cashReceived) >= total) && (selectedPaymentMethod !== 'gcash' || gcashReference.trim().length >= 6)
     );
 
     // ─── Workflow Stepper Helpers ──────────────────────────────────────────────────
@@ -967,8 +946,8 @@ export function POSSystem({ bookings, services, users, payments, settings, onTra
                                                 )}
                                                 {(bookingStatus === 'completed') && (
                                                     <Button
-                                                        onClick={() => handleFinalPayment(selectedBooking)}
-                                                        disabled={isLoading}
+                                                        onClick={handleConfirmPayment}
+                                                        disabled={isLoading || isProcessing || !canConfirm}
                                                         className="flex-1 h-11 rounded-xl text-xs font-extrabold uppercase tracking-widest gap-2 bg-emerald-600 hover:bg-emerald-500 text-white border-none shadow-[0_4px_20px_rgba(16,185,129,0.3)] hover:shadow-[0_6px_25px_rgba(16,185,129,0.5)] hover:-translate-y-0.5 transition-all"
                                                     >
                                                         <Wallet className="w-4 h-4" />
@@ -1231,8 +1210,12 @@ export function POSSystem({ bookings, services, users, payments, settings, onTra
                                             <span>−{formatCurrency(discountAmount)}</span>
                                         </div>
                                     )}
+                                    {Boolean(billing?.taxVatAmount) && <div className="flex justify-between"><span>{billing?.taxTreatment === 'inclusive' ? 'Tax included in prices' : 'VAT / tax added'}</span><span>{formatCurrency(billing!.taxVatAmount)}</span></div>}
+                                    {Boolean(billing?.additionalFees) && <div className="flex justify-between"><span>Additional fees</span><span>{formatCurrency(billing!.additionalFees)}</span></div>}
+                                    <div className="flex justify-between"><span>Final service bill</span><span>{formatCurrency(grandTotal)}</span></div>
+                                    {priorPayments > 0 && <div className="flex justify-between"><span>Previously paid</span><span>−{formatCurrency(priorPayments)}</span></div>}
                                     <div className="flex justify-between text-xl font-black text-white pt-2 border-t border-white/10">
-                                        <span>Total</span>
+                                        <span>Amount due</span>
                                         <motion.span
                                             key={total}
                                             initial={{ scale: 1.15, textShadow: '0 0 20px rgba(249,115,22,0.5)' }}
@@ -1397,6 +1380,7 @@ export function POSSystem({ bookings, services, users, payments, settings, onTra
                                             </div>
                                         </div>
 
+                                        <label className="block px-4 text-xs">GCash reference<Input value={gcashReference} onChange={e => setGcashReference(e.target.value)} /></label>
                                         {/* Instruction footer */}
                                         <div className="px-4 pb-3">
                                             <div className="flex items-start gap-2 p-2.5 rounded-xl bg-blue-500/10 border border-blue-500/20">

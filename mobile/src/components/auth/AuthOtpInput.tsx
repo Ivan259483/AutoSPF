@@ -40,7 +40,7 @@ function AuthOtpInput(
   ref: React.Ref<AuthOtpInputHandle>,
 ) {
   const { width: windowWidth } = useWindowDimensions();
-  const inputRef = useRef<TextInput | null>(null);
+  const inputRef = useRef<React.ComponentRef<typeof TextInput> | null>(null);
   const [focused, setFocused] = React.useState(false);
   // The last full code handed to onComplete. Comparing against the code itself
   // (rather than its length) also fires for a code corrected in place or

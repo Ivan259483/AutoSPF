@@ -3,11 +3,12 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
-import { AppState, type AppStateStatus } from 'react-native';
+import { AppState } from 'react-native';
 import { useAuth } from '@/context/AuthContext';
 import { isCustomerRole } from '@/services/api/roles';
 import {
@@ -64,6 +65,32 @@ function mergeUnique(
   });
 }
 
+// Keep page snapshots and writes in request order. Repeated taps share the
+// same promise, and a refresh requested during a write reads its final state.
+function createInboxRequests(customerId: string) {
+  let tail = Promise.resolve();
+  let running: Promise<void> | undefined;
+  const pending = new Map<string, Promise<void>>();
+  return {
+    customerId,
+    run(key: string, work: () => Promise<void>, afterCurrent = false) {
+      const existing = pending.get(key);
+      if (existing && !(afterCurrent && existing === running)) return existing;
+      const task = tail.then(() => {
+        running = task;
+        return work();
+      }).finally(() => {
+        running = undefined;
+        if (pending.get(key) === task) pending.delete(key);
+      });
+      pending.set(key, task);
+      tail = task.catch(() => {});
+      return task;
+    },
+    hasPending: () => pending.size > 0,
+  };
+}
+
 export function NotificationsProvider({ children }: { children: React.ReactNode }) {
   const { profile } = useAuth();
   const enabled = Boolean(profile?.id && isCustomerRole(profile.role));
@@ -76,123 +103,101 @@ export function NotificationsProvider({ children }: { children: React.ReactNode 
   const [loadingMore, setLoadingMore] = useState(false);
   const [markingAllRead, setMarkingAllRead] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const knownIdsRef = useRef(new Set<string>());
-  const notificationStateRef = useRef(
-    new Map<string, Pick<NotificationRecord, 'isRead' | 'category'>>()
-  );
-  const readMutationByIdRef = useRef(new Map<string, number>());
-  const readMutationSequenceRef = useRef(0);
-  const refreshPromiseRef = useRef<Promise<void> | null>(null);
-  const loadPromiseRef = useRef<Promise<void> | null>(null);
-  const appStateRef = useRef<AppStateStatus>(AppState.currentState);
+  const records = useRef(new Map<string, NotificationRecord>());
+  const appStateRef = useRef(AppState.currentState);
   const customerId = enabled ? String(profile?.id || '') : '';
-  const activeCustomerIdRef = useRef(customerId);
-  activeCustomerIdRef.current = customerId;
+  const requests = useMemo(() => createInboxRequests(customerId), [customerId]);
+  const session = useRef<typeof requests | null>(null);
+  const nextPage = useRef(0);
+  useLayoutEffect(() => {
+    session.current = requests;
+    records.current.clear();
+    nextPage.current = 0;
+    return () => { session.current = null; };
+  }, [requests]);
 
   const applyPage = useCallback((page: NotificationPage, replace: boolean) => {
-    setNotifications((current) => {
-      const next = replace
-        ? page.notifications
-        : mergeUnique(current, page.notifications);
-      knownIdsRef.current = new Set(next.map((notification) => notification.id));
-      notificationStateRef.current = new Map(
-        next.map((notification) => [
-          notification.id,
-          { isRead: notification.isRead, category: notification.category },
-        ])
-      );
-      readMutationByIdRef.current.clear();
-      return next;
-    });
+    const next = mergeUnique(replace ? [] : [...records.current.values()], page.notifications);
+    records.current = new Map(next.map(row => [row.id, row]));
+    setNotifications(next);
     setUnreadCount(page.unreadCount);
     setPromotionUnread(Number(page.facets.unreadCategories.promotion || 0));
+    nextPage.current = page.pagination.hasNextPage ? page.pagination.page + 1 : 0;
     setPagination(page.pagination);
     setError(null);
   }, []);
 
-  const refreshNotifications = useCallback(async () => {
-    if (!enabled || !customerId) return;
-    if (refreshPromiseRef.current) return refreshPromiseRef.current;
-
-    const requestCustomerId = customerId;
-    let task!: Promise<void>;
-    task = (async () => {
-      const hasRows = knownIdsRef.current.size > 0;
+  const refreshNotifications = useCallback(async (afterCurrent = false) => {
+    if (!enabled) return;
+    return requests.run('refresh', async () => {
+      if (session.current !== requests) return;
+      const hasRows = records.current.size > 0;
       setRefreshing(hasRows);
       setLoading(!hasRows);
       try {
         const page = await notificationService.getNotifications(1, PAGE_SIZE);
-        if (activeCustomerIdRef.current === requestCustomerId) applyPage(page, true);
+        if (session.current === requests) applyPage(page, true);
       } catch (refreshError) {
-        if (activeCustomerIdRef.current === requestCustomerId) {
+        if (session.current === requests) {
           setError(getApiErrorMessage(refreshError, 'Unable to load notifications.'));
         }
       } finally {
-        if (activeCustomerIdRef.current === requestCustomerId) {
+        if (session.current === requests) {
           setLoading(false);
           setRefreshing(false);
         }
-        if (refreshPromiseRef.current === task) refreshPromiseRef.current = null;
       }
-    })();
-    refreshPromiseRef.current = task;
-    return task;
-  }, [applyPage, customerId, enabled]);
+    }, afterCurrent);
+  }, [applyPage, enabled, requests]);
 
   const loadMore = useCallback(async () => {
-    if (!enabled || !customerId || !pagination.hasNextPage || loadPromiseRef.current) return;
-    const requestCustomerId = customerId;
-    let task!: Promise<void>;
-    task = (async () => {
+    if (!enabled || !nextPage.current) return;
+    return requests.run('more', async () => {
+      if (session.current !== requests || !nextPage.current) return;
       setLoadingMore(true);
       try {
-        const page = await notificationService.getNotifications(
-          pagination.page + 1,
-          PAGE_SIZE
-        );
-        if (activeCustomerIdRef.current === requestCustomerId) applyPage(page, false);
+        const page = await notificationService.getNotifications(nextPage.current, PAGE_SIZE);
+        if (session.current === requests) applyPage(page, false);
       } catch (loadError) {
-        if (activeCustomerIdRef.current === requestCustomerId) {
+        if (session.current === requests) {
           setError(getApiErrorMessage(loadError, 'Unable to load more notifications.'));
         }
       } finally {
-        if (activeCustomerIdRef.current === requestCustomerId) setLoadingMore(false);
-        if (loadPromiseRef.current === task) loadPromiseRef.current = null;
+        if (session.current === requests) setLoadingMore(false);
       }
-    })();
-    loadPromiseRef.current = task;
-    return task;
-  }, [applyPage, customerId, enabled, pagination.hasNextPage, pagination.page]);
+    });
+  }, [applyPage, enabled, requests]);
 
   const ingestRealtime = useCallback((raw: unknown) => {
-    const activeCustomerId = activeCustomerIdRef.current;
-    if (!activeCustomerId) return;
+    if (!requests.customerId || session.current !== requests) return;
     const notification = normalizeNotification(raw);
     if (!notification.id) return;
     const payloadCustomerId = String(
       notification.metadata?.customerId || notification.data?.customerId || ''
     );
-    if (payloadCustomerId && payloadCustomerId !== activeCustomerId) return;
-    const previousState = notificationStateRef.current.get(notification.id);
-    notificationStateRef.current.set(notification.id, {
-      isRead: notification.isRead,
-      category: notification.category,
-    });
-    readMutationByIdRef.current.delete(notification.id);
+    if (payloadCustomerId && payloadCustomerId !== requests.customerId) return;
+    // A socket payload can predate a write or an outstanding page snapshot.
+    // Reconcile with a fresh page after the pending requests settle.
+    if (requests.hasPending()) {
+      void refreshNotifications(true);
+      return;
+    }
+    const previousState = records.current.get(notification.id);
+    records.current.set(notification.id, notification);
 
-    if (knownIdsRef.current.has(notification.id)) {
+    if (previousState) {
       setNotifications((current) =>
         current.map((row) => (row.id === notification.id ? notification : row))
       );
-      if (previousState?.isRead && !notification.isRead) {
+      if (previousState.isRead && !notification.isRead) {
         setUnreadCount((count) => count + 1);
         if (notification.category === 'promotion') setPromotionUnread((count) => count + 1);
-      } else if (previousState && !previousState.isRead && notification.isRead) {
+      } else if (!previousState.isRead && notification.isRead) {
         setUnreadCount((count) => Math.max(0, count - 1));
         if (previousState.category === 'promotion') {
           setPromotionUnread((count) => Math.max(0, count - 1));
         }
-      } else if (previousState && !notification.isRead && previousState.category !== notification.category) {
+      } else if (!notification.isRead && previousState.category !== notification.category) {
         if (previousState.category === 'promotion') {
           setPromotionUnread((count) => Math.max(0, count - 1));
         } else if (notification.category === 'promotion') {
@@ -202,7 +207,6 @@ export function NotificationsProvider({ children }: { children: React.ReactNode 
       return;
     }
 
-    knownIdsRef.current.add(notification.id);
     setNotifications((current) => mergeUnique(current, [notification]));
     if (!notification.isRead) {
       setUnreadCount((count) => count + 1);
@@ -210,152 +214,83 @@ export function NotificationsProvider({ children }: { children: React.ReactNode 
         setPromotionUnread((count) => count + 1);
       }
     }
-  }, []);
+  }, [refreshNotifications, requests]);
 
-  const setReadState = useCallback(async (id: string, isRead: boolean) => {
-    const currentState = notificationStateRef.current.get(id);
-    if (!currentState || currentState.isRead === isRead) return;
-    const operation = ++readMutationSequenceRef.current;
-    readMutationByIdRef.current.set(id, operation);
-    notificationStateRef.current.set(id, { ...currentState, isRead });
-
-    setNotifications((rows) =>
-      rows.map((notification) =>
-        notification.id === id ? { ...notification, isRead } : notification
-      )
-    );
-    setUnreadCount((count) => Math.max(0, count + (isRead ? -1 : 1)));
-    if (currentState.category === 'promotion') {
-      setPromotionUnread((count) => Math.max(0, count + (isRead ? -1 : 1)));
-    }
-
-    try {
-      await notificationService.setReadState(id, isRead);
-      if (readMutationByIdRef.current.get(id) === operation) {
-        readMutationByIdRef.current.delete(id);
+  const setReadState = useCallback((id: string, isRead: boolean) => (
+    requests.run(`read:${id}:${isRead}`, async () => {
+      const row = records.current.get(id);
+      if (session.current !== requests || row?.isRead === isRead) return;
+      const count = await notificationService.setReadState(id, isRead);
+      if (session.current !== requests) return;
+      setUnreadCount(count);
+      // A refresh can evict a paginated row while its action is queued.
+      if (!row) {
+        void refreshNotifications();
+        return;
       }
-    } catch (markError) {
-      if (readMutationByIdRef.current.get(id) !== operation) throw markError;
-      readMutationByIdRef.current.delete(id);
-      notificationStateRef.current.set(id, currentState);
-      setNotifications((rows) =>
-        rows.map((notification) =>
-          notification.id === id ? { ...notification, isRead: currentState.isRead } : notification
-        )
-      );
-      setUnreadCount((count) => Math.max(0, count + (isRead ? 1 : -1)));
-      if (currentState.category === 'promotion') {
-        setPromotionUnread((count) => Math.max(0, count + (isRead ? 1 : -1)));
-      }
-      throw markError;
-    }
-  }, []);
+      const updated = { ...row, isRead };
+      records.current.set(id, updated);
+      setNotifications(rows => rows.map(item => item.id === id ? updated : item));
+      const delta = isRead ? -1 : 1;
+      if (row.category === 'promotion') setPromotionUnread(count => Math.max(0, count + delta));
+    })
+  ), [refreshNotifications, requests]);
 
-  const markAsRead = useCallback(
-    async (id: string) => setReadState(id, true),
-    [setReadState]
-  );
+  const markAsRead = useCallback((id: string) => setReadState(id, true), [setReadState]);
 
-  const clearNotification = useCallback(async (id: string) => {
-    const currentState = notificationStateRef.current.get(id);
-    const notification = notifications.find((row) => row.id === id);
-    if (!currentState || !notification) return;
-    const operation = ++readMutationSequenceRef.current;
-    readMutationByIdRef.current.set(id, operation);
-    notificationStateRef.current.delete(id);
-    knownIdsRef.current.delete(id);
-    setNotifications((rows) => rows.filter((row) => row.id !== id));
-    if (!currentState.isRead) {
-      setUnreadCount((count) => Math.max(0, count - 1));
-      if (currentState.category === 'promotion') {
-        setPromotionUnread((count) => Math.max(0, count - 1));
+  const clearNotification = useCallback((id: string) => (
+    requests.run(`remove:${id}`, async () => {
+      const row = records.current.get(id);
+      if (session.current !== requests) return;
+      const count = await notificationService.clearNotification(id);
+      if (session.current !== requests) return;
+      records.current.delete(id);
+      setNotifications(rows => rows.filter(item => item.id !== id));
+      setUnreadCount(count);
+      if (!row) void refreshNotifications();
+      else if (!row.isRead && row.category === 'promotion') {
+        setPromotionUnread(count => Math.max(0, count - 1));
       }
-    }
-
-    try {
-      await notificationService.clearNotification(id);
-      if (readMutationByIdRef.current.get(id) === operation) {
-        readMutationByIdRef.current.delete(id);
-      }
-    } catch (clearError) {
-      if (readMutationByIdRef.current.get(id) !== operation) throw clearError;
-      readMutationByIdRef.current.delete(id);
-      notificationStateRef.current.set(id, currentState);
-      knownIdsRef.current.add(id);
-      setNotifications((rows) => mergeUnique(rows, [notification]));
-      if (!currentState.isRead) {
-        setUnreadCount((count) => count + 1);
-        if (currentState.category === 'promotion') {
-          setPromotionUnread((count) => count + 1);
-        }
-      }
-      throw clearError;
-    }
-  }, [notifications]);
+    })
+  ), [refreshNotifications, requests]);
 
   const markAllAsRead = useCallback(async () => {
-    if (markingAllRead || unreadCount === 0) return;
-    const previous = notifications;
-    const previousStates = new Map(notificationStateRef.current);
-    const operation = ++readMutationSequenceRef.current;
+    if (unreadCount === 0) return;
     setMarkingAllRead(true);
-    notificationStateRef.current.forEach((state, id) => {
-      readMutationByIdRef.current.set(id, operation);
-      notificationStateRef.current.set(id, { ...state, isRead: true });
-    });
-    setNotifications((rows) => rows.map((notification) => ({ ...notification, isRead: true })));
-    setUnreadCount(0);
-    setPromotionUnread(0);
     try {
-      const serverUnreadCount = await notificationService.markAllAsRead();
-      setUnreadCount(serverUnreadCount);
-      if (serverUnreadCount > 0) await refreshNotifications();
-    } catch (markError) {
-      previousStates.forEach((state, id) => {
-        if (readMutationByIdRef.current.get(id) === operation) {
-          notificationStateRef.current.set(id, state);
-          readMutationByIdRef.current.delete(id);
-        }
+      await requests.run('all', async () => {
+        if (session.current !== requests) return;
+        const serverUnreadCount = await notificationService.markAllAsRead();
+        if (session.current !== requests) return;
+        const rows = mergeUnique([], [...records.current.values()]).map(row => row.isRead ? row : { ...row, isRead: true });
+        records.current = new Map(rows.map(row => [row.id, row]));
+        setNotifications(rows);
+        setUnreadCount(serverUnreadCount);
+        setPromotionUnread(0);
+        if (serverUnreadCount > 0) void refreshNotifications();
       });
-      setNotifications((current) => mergeUnique(current, previous));
-      const currentStates = [...notificationStateRef.current.values()];
-      setUnreadCount(currentStates.filter((state) => !state.isRead).length);
-      setPromotionUnread(
-        currentStates.filter((state) => !state.isRead && state.category === 'promotion').length
-      );
-      throw markError;
     } finally {
-      setMarkingAllRead(false);
+      if (session.current === requests) setMarkingAllRead(false);
     }
-  }, [markingAllRead, notifications, refreshNotifications, unreadCount]);
+  }, [requests, refreshNotifications, unreadCount]);
 
-  useEffect(() => {
-    if (!enabled) {
-      knownIdsRef.current.clear();
-      notificationStateRef.current.clear();
-      readMutationByIdRef.current.clear();
-      refreshPromiseRef.current = null;
-      loadPromiseRef.current = null;
-      setNotifications([]);
-      setUnreadCount(0);
-      setPromotionUnread(0);
-      setPagination(emptyPagination);
-      setError(null);
-      return;
-    }
-    // Never carry one authenticated customer's inbox into another session.
-    knownIdsRef.current.clear();
-    notificationStateRef.current.clear();
-    readMutationByIdRef.current.clear();
-    refreshPromiseRef.current = null;
-    loadPromiseRef.current = null;
+  const [previousRequests, setPreviousRequests] = useState(requests);
+  if (previousRequests !== requests) {
+    setPreviousRequests(requests);
     setNotifications([]);
     setUnreadCount(0);
     setPromotionUnread(0);
     setPagination(emptyPagination);
     setError(null);
-    void refreshNotifications();
-  }, [customerId, enabled, refreshNotifications]);
+    setRefreshing(false);
+    setLoadingMore(false);
+    setMarkingAllRead(false);
+    setLoading(enabled);
+  }
+
+  useEffect(() => {
+    if (enabled) void refreshNotifications();
+  }, [enabled, refreshNotifications]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -384,7 +319,7 @@ export function NotificationsProvider({ children }: { children: React.ReactNode 
   useEffect(() => {
     if (!enabled) return;
     const subscription = AppState.addEventListener('change', (nextState) => {
-      const wasBackground = /inactive|background/.test(appStateRef.current);
+      const wasBackground = appStateRef.current === 'inactive' || appStateRef.current === 'background';
       appStateRef.current = nextState;
       if (wasBackground && nextState === 'active') void refreshNotifications();
     });

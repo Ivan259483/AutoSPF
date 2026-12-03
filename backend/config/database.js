@@ -1,7 +1,12 @@
 import mongoose from 'mongoose';
 import path from 'path';
+import { isAtlasStartupProtected } from './atlasStartup.js';
 
 const connectDB = async () => {
+  const protectStartup = isAtlasStartupProtected();
+  if (protectStartup && !process.env.MONGODB_URI?.startsWith('mongodb+srv://')) {
+    throw new Error('The local Atlas connection requires an explicit Atlas URI.');
+  }
   const primaryUri = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/autospf';
   const fallbackUri = 'mongodb://127.0.0.1:27017/autospf';
 
@@ -9,6 +14,7 @@ const connectDB = async () => {
 
   const connectWithUri = async (uri) => {
     const conn = await mongoose.connect(uri, {
+      ...(protectStartup ? { autoCreate: false, autoIndex: false } : {}),
       useNewUrlParser: true,
       useUnifiedTopology: true,
       serverSelectionTimeoutMS: 8000,
@@ -24,6 +30,7 @@ const connectDB = async () => {
     console.log('MongoDB URI:', redactMongoUri(primaryUri));
     return await connectWithUri(primaryUri);
   } catch (error) {
+    if (protectStartup) throw new Error('The configured Atlas database is unavailable.');
     const nodeEnv = process.env.NODE_ENV || 'development';
     console.error(`MongoDB connection failed (${nodeEnv}): ${error.message}`);
 

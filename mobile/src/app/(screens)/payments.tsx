@@ -50,11 +50,19 @@ import {
 } from '@/utils/customer-payment-history';
 import { paymentService, type PaymentReceipt, type PaymentRecord } from '@/services/api/paymentService';
 import { OfficialPaymentReceipt } from '@/components/payments/OfficialPaymentReceipt';
+import { Asset } from 'expo-asset';
+import { File } from 'expo-file-system';
 import { buildMobileReceiptHtml, mobileReceiptFileName } from '@/lib/receipt-html';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 
 type ThemeColors = ReturnType<typeof useTheme>['colors'];
+
+async function printableHtml(payment: PaymentReceipt) {
+  const asset = await Asset.fromModule(require('../../../assets/images/autospf-logo.png')).downloadAsync();
+  const logo = asset.localUri ? `data:image/png;base64,${await new File(asset.localUri).base64()}` : undefined;
+  return buildMobileReceiptHtml(payment, logo);
+}
 
 const GREEN = '#059669';
 const GREEN_DARK = '#34D399';
@@ -216,6 +224,11 @@ function TransactionCard({
         </View>
       </View>
 
+      {payment.taxSummary && (
+        <Text style={[styles.methodText, { color: colors.textSecondary }]}>
+          {payment.taxSummary.label} · {formatCurrency(payment.taxSummary.value)}
+        </Text>
+      )}
       {payment.receiptAvailable ? (
         <MotionPressable
           onPress={() => onViewReceipt(payment.paymentId)}
@@ -247,7 +260,7 @@ function TransactionCard({
           <View style={[styles.txnDivider, { backgroundColor: border }]} />
           <View style={styles.txnRow}>
             <View style={{ flex: 1, minWidth: 0, marginRight: 12 }}>
-              <Text style={[styles.txnLabel, { color: colors.textMuted }]}>Transaction ID</Text>
+              <Text style={[styles.txnLabel, { color: colors.textMuted }]}>{payment.receiptNumber ? 'Receipt number' : 'Transaction ID'}</Text>
               <Text style={[styles.txnValue, { color: colors.textSecondary }]} numberOfLines={1}>
                 {maskReference(referenceId)}
               </Text>
@@ -365,7 +378,7 @@ export default function PaymentsScreen() {
     if (!receipt || isExportingReceiptPdf) return;
     setIsExportingReceiptPdf(true);
     try {
-      const html = buildMobileReceiptHtml(receipt);
+      const html = await printableHtml(receipt);
       const { uri } = await Print.printToFileAsync({ html, base64: false });
       const canShare = await Sharing.isAvailableAsync();
       if (canShare) {
@@ -388,7 +401,7 @@ export default function PaymentsScreen() {
     if (!receipt || isPrintingReceipt) return;
     setIsPrintingReceipt(true);
     try {
-      await Print.printAsync({ html: buildMobileReceiptHtml(receipt) });
+      await Print.printAsync({ html: await printableHtml(receipt) });
     } catch {
       Toast.show('The receipt could not be opened for printing.', 'error');
     } finally {
@@ -604,7 +617,7 @@ export default function PaymentsScreen() {
             </Animated.View>
           )}
           ListEmptyComponent={
-            payments.length === 0 ? renderEmptyNoPayments : filtered.length === 0 ? renderEmptyNoResults : null
+            payments.length === 0 ? renderEmptyNoPayments : filtered.length === 0 ? renderEmptyNoResults : undefined
           }
         />
       )}

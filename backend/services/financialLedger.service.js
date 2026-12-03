@@ -1,3 +1,4 @@
+import { presentIssuedReceipt } from '../utils/receiptDisplay.utils.js';
 import crypto from 'crypto';
 import Payment from '../models/payment.model.js';
 import Order from '../models/order.model.js';
@@ -77,6 +78,13 @@ export const getOrderServiceTotal = (order, fallbackPayment = null) => {
   }
   return 0;
 };
+
+export function netReservationCredit(rows) {
+  const reservations = new Set(rows.filter(row => row.transactionType === 'reservation_fee').map(row => String(row._id)));
+  return roundMoney(rows.reduce((sum, row) =>
+    row.transactionType === 'reservation_fee' || (isRefundPayment(row) && reservations.has(String(row.relatedPayment)))
+      ? sum + getSignedAmount(row) : sum, 0));
+}
 
 export const summarizeLedgerRows = (payments = [], serviceTotal = 0) => {
   const verifiedPayments = payments
@@ -208,7 +216,9 @@ export const buildLedgerTransaction = (payment, { orderPayments = [], order: exp
   const order = explicitOrder || row.order || {};
   const customer = row.customer || order.customer || {};
   const vehicle = row.vehicle || order.vehicle || {};
-  const serviceTotal = getOrderServiceTotal(order, row);
+  const issued = row.receiptSnapshot;
+  const serviceTotal = issued?.originalBookingTotal && issued.receiptKind === 'reservation_payment'
+    ? issued.originalBookingTotal : firstMoney(row.grandTotal, getOrderServiceTotal(order, row));
   const snapshot = summarizeLedgerRows(orderPayments.length ? orderPayments : [row], serviceTotal);
   const amountSubmitted = getSubmittedAmount(row);
   const amountVerified = getVerifiedAmount(row);
@@ -218,27 +228,31 @@ export const buildLedgerTransaction = (payment, { orderPayments = [], order: exp
   const services = getServiceLines(order, row).map((line) => ({
     id: line.serviceId,
     name: line.name,
-    price: line.value,
+    price: roundMoney(line.value / line.quantity),
     qty: line.quantity,
   }));
 
   return {
+    receiptSnapshot: presentIssuedReceipt(row.receiptSnapshot),
+    downpayment: row.downpayment,
     id: row.invoiceId || objectIdString(row),
     paymentId: objectIdString(row),
     transactionId: row.invoiceId || objectIdString(row),
     invoiceId: row.invoiceId || null,
     orderId: objectIdString(order),
-    orderNumber: order?.orderNumber || null,
-    bookingReference: order?.bookingReference || null,
+    orderNumber: issued?.orderNumber ?? (order?.orderNumber || null),
+    bookingReference: issued?.bookingReference ?? (order?.bookingReference || null),
     bookingId: order?.bookingReference || order?.orderNumber || objectIdString(order),
     customerId: objectIdString(customer) || objectIdString(row.customer),
-    customerName: customer?.name || order?.customerName || 'Historical customer',
-    customerEmail: customer?.email || '',
-    customerPhone: customer?.phone || customer?.phoneNumber || customer?.contactNumber || order?.customerPhone || '',
+    customerName: issued?.customer.name ?? (customer?.name || order?.customerName || 'Historical customer'),
+    customerEmail: issued?.customer.email ?? (customer?.email || ''),
+    customerPhone: issued?.customer.phone ?? (customer?.phone || customer?.phoneNumber || customer?.contactNumber || order?.customerPhone || ''),
     vehicleId: objectIdString(vehicle),
-    vehiclePlate: order?.vehiclePlate || vehicle?.plateNumber || '',
-    vehicleInfo: [order?.vehicleYear || vehicle?.year, order?.vehicleMake || vehicle?.make, order?.vehicleModel || vehicle?.model].filter(Boolean).join(' '),
-    services,
+    vehiclePlate: issued?.vehicle.plate ?? (order?.vehiclePlate || vehicle?.plateNumber || ''),
+    vehicleInfo: issued?.vehicle.description ?? ([order?.vehicleYear || vehicle?.year, order?.vehicleMake || vehicle?.make, order?.vehicleModel || vehicle?.model].filter(Boolean).join(' ')),
+    services: row.receiptSnapshot?.lineItems?.map(item => ({
+      name: item.name, price: item.unitPrice, qty: item.quantity,
+    })) || (row.items?.length ? row.items.map(item => ({ name: item.name, price: item.price, qty: item.quantity || 1 })) : services),
     transactionType: row.transactionType || 'full_service_payment',
     amountSubmitted,
     amountVerified,
@@ -265,7 +279,7 @@ export const buildLedgerTransaction = (payment, { orderPayments = [], order: exp
     additionalFees: firstMoney(row.additionalFees, order?.additionalFees),
     grandTotal: serviceTotal,
     amountPaid: amountVerified,
-    balanceRemaining: snapshot.outstandingBalance,
+    balanceRemaining: issued?.bookingBalanceAtIssue ?? row.balanceRemaining ?? snapshot.outstandingBalance,
     amount: amountSubmitted,
     total: signedAmount || amountSubmitted,
     order,
@@ -326,6 +340,7 @@ export const createVerifiedLedgerPayment = async ({
   paymentReference = null,
   checkoutReference = null,
   splitPayments = [],
+  issueReceipt,
   metadata = {},
   expectedAmount = null,
   invoiceId = null,
@@ -391,6 +406,17 @@ export const createVerifiedLedgerPayment = async ({
       changedBy: actorId,
     }],
   };
+  if (issueReceipt) {
+    paymentPayload.receiptSnapshot = issueReceipt(paymentPayload, existingRows, before);
+    const receipt = paymentPayload.receiptSnapshot;
+    paymentPayload.downpayment = before.netVerified;
+    paymentPayload.subtotal = receipt.subtotal;
+    paymentPayload.discountAmount = receipt.discount;
+    paymentPayload.taxVatAmount = receipt.tax;
+    paymentPayload.additionalFees = receipt.additionalFees;
+    paymentPayload.cashReceived = receipt.cashReceived;
+    paymentPayload.changeGiven = receipt.changeGiven;
+  }
   const created = await Payment.create(session ? [paymentPayload] : paymentPayload, session ? { session } : undefined);
   const payment = Array.isArray(created) ? created[0] : created;
   order.invoiceId = order.invoiceId || payment.invoiceId;

@@ -1,3 +1,5 @@
+import { issuedStaffDisplayName, presentIssuedReceipt } from "../utils/receiptDisplay.utils.js";
+import { receiptSummaryRows } from "../utils/issuedReceipt.utils.js";
 import mongoose from "mongoose";
 import Payment from "../models/payment.model.js";
 import InvoiceRecord from "../models/invoiceRecord.model.js";
@@ -12,11 +14,7 @@ import {
 import { hydrateReceiptSnapshot } from "../utils/receiptSnapshot.utils.js";
 import { USER_PHONE_SELECT_FIELDS } from "../utils/phone-client.utils.js";
 import { resolvePlainVehiclePlate } from "../utils/vehiclePlate.utils.js";
-import {
-  resolveCustomerReceiptCoverage,
-  resolveReceiptReservationFee,
-  resolveReceiptPriorPayments,
-} from "../utils/customerReceiptDetails.utils.js";
+import { legacyServiceReceipt } from "../utils/issuedInvoice.utils.js";
 
 // Never substitute the latest order invoice: a reservation and its final balance
 // are separate transactions, even when they belong to the same order.
@@ -95,6 +93,8 @@ export async function findCustomerPaymentInvoiceMetadata(payments) {
         invoiceNumber: 1,
         order: 1,
         payment: 1,
+        taxAmount: "$snapshot.computed.taxVatTotal",
+        taxTreatment: "$snapshot.taxTreatment",
         hasLineItems: {
           $gt: [{ $size: { $ifNull: ["$snapshot.lineItems", []] } }, 0],
         },
@@ -121,6 +121,9 @@ const RECEIPT_PAYMENT_FIELDS = [
   "_id",
   "invoiceId",
   "invoiceRecord",
+  "receiptSnapshot",
+  "metadata.remainingBalance",
+  "cashReceived changeGiven paymentReference discount grandTotal subtotal taxVatAmount",
   "order",
   "customer",
   "vehicle",
@@ -166,7 +169,12 @@ const receiptError = (res, status, code, message) =>
   res.status(status).json({ success: false, code, message });
 
 /** Read only, customer-owned receipt for one specific payment. */
-export const getMyPaymentReceipt = async (req, res, next) => {
+export const getMyPaymentReceipt = (req, res, next) => readPaymentReceipt(req, res, next);
+
+// Mounted behind the existing POS manager role check. The order must belong to the payment customer.
+export const getStaffPaymentDocument = (req, res, next) => readPaymentReceipt(req, res, next, true);
+
+const readPaymentReceipt = async (req, res, next, staffAccess = false) => {
   const receiptStartedAt = performance.now();
   const receiptStartedIso = new Date().toISOString();
   const receiptTimings = {
@@ -238,7 +246,7 @@ export const getMyPaymentReceipt = async (req, res, next) => {
     const paymentStartedAt = performance.now();
     const payment = await Payment.findOne({
       _id: req.params.paymentId,
-      customer: req.user.id,
+      ...(staffAccess ? {} : { customer: req.user.id }),
     })
       .select(RECEIPT_PAYMENT_FIELDS)
       .lean();
@@ -264,11 +272,18 @@ export const getMyPaymentReceipt = async (req, res, next) => {
         "Receipt could not be found.",
       );
 
+    if (payment.receiptSnapshot) {
+      const owned = await Order.exists({ _id: payment.order, customer: payment.customer });
+      if (!owned) return receiptError(res, 404, "RECEIPT_NOT_FOUND", "Receipt could not be found.");
+      res.setHeader("Cache-Control", "private, no-store");
+      return res.json({ success: true, data: presentIssuedReceipt(payment.receiptSnapshot) });
+    }
+
     const orderPromise = (async () => {
       const startedAt = performance.now();
       const result = await Order.findOne({
         _id: payment.order,
-        customer: req.user.id,
+        customer: payment.customer,
       }).select(RECEIPT_ORDER_FIELDS);
       receiptTimings.orderLookup = performance.now() - startedAt;
       return result;
@@ -306,16 +321,8 @@ export const getMyPaymentReceipt = async (req, res, next) => {
         "RECEIPT_ORDER_MISSING",
         "Order for this receipt could not be found.",
       );
-    if (!customerDocument)
-      return receiptError(
-        res,
-        404,
-        "RECEIPT_CUSTOMER_MISSING",
-        "Customer for this receipt could not be found.",
-      );
-
     const order = orderDocument.toObject();
-    const customer = customerDocument.toObject();
+    const customer = customerDocument?.toObject() || {};
     const vehicleStartedAt = performance.now();
     const vehicleId = payment.vehicle || order.vehicle;
     const vehicleDocument = vehicleId
@@ -331,20 +338,6 @@ export const getMyPaymentReceipt = async (req, res, next) => {
         customer,
       });
       const vehicle = snapshot.vehicle;
-      if (![vehicle.year, vehicle.make, vehicle.model, vehicle.plate].some(Boolean))
-        return receiptError(
-          res,
-          422,
-          "RECEIPT_VEHICLE_MISSING",
-          "Vehicle snapshot missing for this receipt.",
-        );
-      if (!order.serviceType)
-        return receiptError(
-          res,
-          422,
-          "RECEIPT_SERVICE_MISSING",
-          "Service snapshot missing for this receipt.",
-        );
       const amount = getVerifiedAmount(payment);
       const payloadStartedAt = performance.now();
       const payload = {
@@ -356,7 +349,7 @@ export const getMyPaymentReceipt = async (req, res, next) => {
         orderNumber: order.orderNumber || "",
         issuedAt: getPaymentEffectiveAt(payment),
         paymentDate: getPaymentEffectiveAt(payment),
-        staffName: reviewer?.name || staff?.name || "",
+        staffName: issuedStaffDisplayName(reviewer?.name, staff?.name),
         paymentMethod: payment.method,
         paymentStatus: payment.status,
         splitPayments: payment.splitPayments || [],
@@ -385,10 +378,13 @@ export const getMyPaymentReceipt = async (req, res, next) => {
         additionalFees: 0,
         serviceTotal: amount,
         priorPayments: 0,
+        originalBookingTotal: order.pricingSnapshot?.quotedPrice ??
+          (payment.metadata?.remainingBalance != null ? Math.round((payment.metadata.remainingBalance + amount) * 100) / 100 : null),
+        bookingBalanceAtIssue: payment.metadata?.remainingBalance ?? null,
+        paymentReference: payment.paymentReference,
         reservationFee: amount,
         totalPaid: amount,
         totalReceived: amount,
-        balanceDue: 0,
         notes: [
           `Service: ${order.serviceType}.`,
           "Acknowledgement of your initial booking payment. This reservation fee is credited toward your service bill.",
@@ -396,6 +392,8 @@ export const getMyPaymentReceipt = async (req, res, next) => {
       };
       receiptTimings.receiptPayload = performance.now() - payloadStartedAt;
       res.setHeader("Cache-Control", "private, no-store");
+      payload.summaryRows = receiptSummaryRows(payload);
+      if (payment.paymentReference) payload.notes += ` GCash reference: ${payment.paymentReference}`;
       return res.json({ success: true, data: payload });
     }
 
@@ -432,124 +430,11 @@ export const getMyPaymentReceipt = async (req, res, next) => {
         "Receipt could not be found.",
       );
 
-    const invoiceCreatorStartedAt = performance.now();
-    const invoiceCreator = invoice.createdBy
-      ? await User.findById(invoice.createdBy).select("name").lean()
-      : null;
-    receiptTimings.populateRelations +=
-      performance.now() - invoiceCreatorStartedAt;
-
     const payloadStartedAt = performance.now();
-    const snapshot = hydrateReceiptSnapshot(invoice.snapshot, {
-      ...order,
-      customer,
-    });
-    const computed = snapshot.computed;
-    const vehicle = snapshot.vehicle || {};
-    const number = (value) =>
-      Number.isFinite(Number(value)) ? Number(value) : 0;
-    const transactionStartedAt = performance.now();
-    const orderPayments = await Payment.find({
-      order: payment.order,
-      customer: req.user.id,
-    })
-      .select(
-        "transactionType status amount amountVerified amountPaid effectiveAt reviewedAt createdAt relatedPayment",
-      )
-      .lean();
-    receiptTimings.transactionLookup = performance.now() - transactionStartedAt;
-    const priorPayments = resolveReceiptPriorPayments(snapshot, payment, orderPayments);
-    const reservationFee = resolveReceiptReservationFee(
-      { ...snapshot, downpayment: priorPayments },
-      payment,
-      orderPayments,
-    );
-    const amountPaid = getVerifiedAmount(payment);
-    const balanceDue = Math.max(
-      0,
-      number(
-        payment.balanceRemaining ??
-          computed.grandTotal - priorPayments - amountPaid,
-      ),
-    );
+    const payload = await legacyServiceReceipt(invoice, payment, order, customer, reviewer, staff);
     receiptTimings.receiptPayload = performance.now() - payloadStartedAt;
     res.setHeader("Cache-Control", "private, no-store");
-    return res.json({
-      success: true,
-      data: {
-        receiptKind: "official_service",
-        receiptNumber: invoice.invoiceNumber,
-        transactionNumber: payment.invoiceId,
-        transactionType: payment.transactionType,
-        bookingReference:
-          snapshot.bookingReference || order.bookingReference || "",
-        orderNumber: snapshot.orderNumber || order.orderNumber || "",
-        issuedAt:
-          snapshot.issuedAt ||
-          invoice.createdAt ||
-          getPaymentEffectiveAt(payment),
-        staffName:
-          snapshot.payment?.staff?.name ||
-          staff?.name ||
-          reviewer?.name ||
-          invoice.signatures?.salesName ||
-          invoiceCreator?.name ||
-          "",
-        paymentDate: getPaymentEffectiveAt(payment),
-        paymentMethod: payment.method,
-        paymentStatus: payment.status,
-        splitPayments: payment.splitPayments || [],
-        customer: {
-          name:
-            snapshot.customerName ||
-            customer.name ||
-            order.customerName ||
-            "",
-          email: snapshot.customerEmail || customer.email || "",
-          phone: snapshot.customerPhone || "",
-        },
-        vehicle: {
-          description: [vehicle.year, vehicle.make, vehicle.model]
-            .filter(Boolean)
-            .join(" "),
-          plate: resolvePlainVehiclePlate(vehicle.plate || ""),
-          color: vehicle.color || "",
-          classification: vehicle.type || "",
-        },
-        servicePackage: snapshot.lineItems
-          .map((line) => line.name)
-          .filter(Boolean)
-          .join(", "),
-        coverage: resolveCustomerReceiptCoverage(
-          snapshot,
-          order.pricingSnapshot,
-        ),
-        company: {
-          name: COMPANY_BRANDING.brandName,
-          address: COMPANY_BRANDING.address,
-          phone: COMPANY_BRANDING.phone,
-          email: COMPANY_BRANDING.email,
-        },
-        lineItems: snapshot.lineItems.map((line) => ({
-          name: line.name,
-          quantity: number(line.quantity ?? 1),
-          unitPrice: number(line.unitPrice),
-          amount: number(
-            line.lineTotal ?? line.unitPrice * (line.quantity ?? 1),
-          ),
-        })),
-        subtotal: number(computed.subtotal),
-        discount: number(computed.discountTotal),
-        tax: number(computed.taxVatTotal),
-        additionalFees: number(computed.additionalFeesTotal),
-        serviceTotal: number(computed.grandTotal),
-        priorPayments,
-        reservationFee,
-        totalPaid: amountPaid,
-        totalReceived: Math.round((priorPayments + amountPaid) * 100) / 100,
-        balanceDue,
-      },
-    });
+    return res.json({ success: true, data: payload });
   } catch (error) {
     console.error("[RECEIPT] details failed", {
       paymentId: receiptContext.paymentId,
