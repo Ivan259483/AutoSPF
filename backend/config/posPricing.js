@@ -1,6 +1,6 @@
-// Ship this revision first. After activation, it remains a rollback target
-// that reads issued records and blocks new tax-inclusive edits and payments.
-export const inclusiveVatEnabled = false;
+// Deploy the VAT-disabled compatibility revision before this one so a rollback
+// can still read inclusive bills and their issued records.
+export const inclusiveVatEnabled = true;
 
 export const inclusiveVatUnavailable = {
   success: false,
