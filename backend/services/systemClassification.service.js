@@ -1,3 +1,4 @@
+import { storedRoleValues } from '../constants/roles.js';
 import mongoose from 'mongoose';
 import ActivityLog from '../models/activityLog.model.js';
 import AIServiceRequest from '../models/aIServiceRequest.model.js';
@@ -115,7 +116,7 @@ export const OPERATIONAL_ROOTS = Object.freeze({
 
 const STAFF_CLASSIFICATION_ROOT = Object.freeze({
   model: User,
-  filter: { role: { $in: ['office_admin', 'sales', 'staff_quality_checker'] } },
+  filter: { role: { $in: storedRoleValues('office_admin', 'sales', 'staff_quality_checker') } },
   projection: 'name email role createdAt',
   label: (doc) => asLabel(
     `${doc.name || ''} ${doc.email || ''} ${doc.role || ''}`,

@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { config } from '../config/environment.js';
-import { STAFF_2FA_ROLES, requiresStaffTwoFactor } from '../constants/roles.js';
+import { STAFF_2FA_ROLES, requiresStaffTwoFactor, storedRoleValues } from '../constants/roles.js';
 import OTP from '../models/oTP.model.js';
 import StaffVerificationIssuance from '../models/staffVerificationIssuance.model.js';
 import StaffVerificationToken from '../models/staffVerificationToken.model.js';
@@ -157,7 +157,7 @@ export async function issueStaffVerificationLink(user, { enforceCooldown = false
     const currentUser = await User.findOne({
       _id: user._id,
       email,
-      role: { $in: STAFF_2FA_ROLES },
+      role: { $in: storedRoleValues(...STAFF_2FA_ROLES) },
       isVerified: false,
       isDeleted: { $ne: true },
       isActive: true,
@@ -342,7 +342,7 @@ export async function consumeStaffVerificationToken(rawToken) {
     {
       _id: user._id,
       email,
-      role: { $in: STAFF_2FA_ROLES },
+      role: { $in: storedRoleValues(...STAFF_2FA_ROLES) },
       isDeleted: { $ne: true },
       isActive: true,
       status: { $ne: 'suspended' },

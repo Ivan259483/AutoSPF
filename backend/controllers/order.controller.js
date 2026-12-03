@@ -1,3 +1,4 @@
+import { inclusiveVatEnabled, inclusiveVatUnavailable } from '../config/posPricing.js';
 import { requireVehiclePricing } from '../services/vehicleIntelligence.service.js';
 import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
@@ -29,6 +30,7 @@ import {
   isServiceStaffRole,
   isStaffRole,
   normalizeToCanonical,
+  storedRoleValues,
 } from '../constants/roles.js';
 import { emitBookingManagerNotification } from '../utils/bookingManagerNotifications.utils.js';
 import {
@@ -211,7 +213,7 @@ const findAssignableQualityChecker = async (userId) => {
   if (!mongoose.isValidObjectId(id)) return null;
   return User.findOne({
     _id: id,
-    role: 'staff_quality_checker',
+    role: { $in: storedRoleValues('staff_quality_checker') },
     isActive: true,
     isVerified: true,
     isDeleted: { $ne: true },
@@ -4758,6 +4760,12 @@ export const operateFinalPayment = async (req, res, next) => {
     const prevPayStatus = order.status;
     const ledgerRows = await getOrderLedger(order._id);
     const billing = await Billing.findOne({ order: id });
+    if (billing?.taxTreatment === 'inclusive') {
+      if (!inclusiveVatEnabled) return res.status(409).json(inclusiveVatUnavailable);
+      if (req.body.expectedVersion == null) {
+        return res.status(409).json({ success: false, code: 'BILLING_CHANGED', message: 'Reload the tax-inclusive bill before paying.' });
+      }
+    }
     const prior = summarizeLedgerRows(ledgerRows).netVerified;
     const totals = billing?.lineItems?.length ? computeBillingTotals({
       lineItems: billing.lineItems, discount: billing.discount, taxTreatment: billing.taxTreatment,

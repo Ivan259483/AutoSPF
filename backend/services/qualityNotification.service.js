@@ -1,3 +1,4 @@
+import { storedRoleValues } from '../constants/roles.js';
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import Notification from '../models/notification.model.js';
@@ -281,7 +282,7 @@ export function createQualityNotificationService({
       const assigned = await leanQuery(
         UserModel.findOne({
           _id: assignedId,
-          role: QUALITY_NOTIFICATION_ROLE,
+          role: { $in: storedRoleValues(QUALITY_NOTIFICATION_ROLE) },
           isActive: { $ne: false },
           isVerified: true,
           isDeleted: { $ne: true },

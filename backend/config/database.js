@@ -3,7 +3,11 @@ import path from 'path';
 import { isAtlasStartupProtected } from './atlasStartup.js';
 
 const connectDB = async () => {
+  const nodeEnv = process.env.RENDER === 'true' ? 'production' : process.env.NODE_ENV || 'development';
   const protectStartup = isAtlasStartupProtected();
+  if (nodeEnv === 'production' && !process.env.MONGODB_URI) {
+    throw new Error('Production requires an explicit MongoDB URI.');
+  }
   if (protectStartup && !process.env.MONGODB_URI?.startsWith('mongodb+srv://')) {
     throw new Error('The local Atlas connection requires an explicit Atlas URI.');
   }
@@ -31,7 +35,6 @@ const connectDB = async () => {
     return await connectWithUri(primaryUri);
   } catch (error) {
     if (protectStartup) throw new Error('The configured Atlas database is unavailable.');
-    const nodeEnv = process.env.NODE_ENV || 'development';
     console.error(`MongoDB connection failed (${nodeEnv}): ${error.message}`);
 
     // In development, automatically fall back to local MongoDB to keep the app usable.

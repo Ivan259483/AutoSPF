@@ -1,3 +1,5 @@
+import { inclusiveVatEnabled, inclusiveVatUnavailable } from '../config/posPricing.js';
+import Billing from '../models/billing.model.js';
 import { presentIssuedReceipt, recordedTaxRow } from '../utils/receiptDisplay.utils.js';
 import crypto from 'crypto';
 import mongoose from 'mongoose';
@@ -2316,6 +2318,15 @@ export const createPOSTransaction = async (req, res, next) => {
     }
     if (order.paymentStatus === 'paid') {
       return res.status(400).json({ success: false, message: 'Order is already paid' });
+    }
+    if (await Billing.exists({ order: orderId, taxTreatment: 'inclusive' })) {
+      if (!inclusiveVatEnabled) return res.status(409).json(inclusiveVatUnavailable);
+      return res.status(409).json({
+        success: false, code: 'BILLING_CHANGED', message: 'Settle this tax-inclusive bill through billing checkout.',
+      });
+    }
+    if (taxTreatment === 'inclusive' && !inclusiveVatEnabled) {
+      return res.status(409).json(inclusiveVatUnavailable);
     }
 
     const allItems = [

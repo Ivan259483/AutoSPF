@@ -10,6 +10,7 @@ import { sendOtpEmail, sendWelcomeEmail, sendPasswordResetEmail, sendPasswordSet
 import {
   getInvalidUserRoleMessage,
   isValidUserRole,
+  normalizeToCanonical,
   LOGIN_OTP_REQUIRED_ROLES,
   STAFF_ASSIGNABLE_ROLES,
   STAFF_2FA_AUTH_LEVEL,
@@ -292,6 +293,7 @@ const buildLoginOtpResponseData = (record, extra = {}) => {
 
 function serializeUserForAuthResponse(user) {
   const userObject = user.toObject({ virtuals: true });
+  userObject.role = normalizeToCanonical(user.role);
   delete userObject.password;
   delete userObject._id;
   delete userObject.__v;
@@ -303,7 +305,7 @@ function serializeUserForAuthResponse(user) {
 const buildAuthTokenClaims = (user, additionalClaims = {}) => ({
   id: user._id,
   email: user.email,
-  role: user.role,
+  role: normalizeToCanonical(user.role),
   authVersion: normalizeAuthVersion(user.authVersion),
   ...additionalClaims,
 });
@@ -2364,12 +2366,7 @@ export const login = async (req, res, next) => {
 
     scheduleLastSeen(user, req);
 
-    const userObject = user.toObject({ virtuals: true });
-    delete userObject.password;
-    delete userObject._id;
-    delete userObject.__v;
-    attachPhoneForClient(user, userObject);
-    attachProfileImageForClient(user, userObject);
+    const userObject = serializeUserForAuthResponse(user);
 
     logActivity({
       userId: user._id, userName: user.name || emailNormalized, userRole: user.role,
@@ -2441,12 +2438,7 @@ export const getCurrentUser = async (req, res, next) => {
       });
     }
 
-    const userObject = user.toObject({ virtuals: true });
-    delete userObject.password;
-    delete userObject._id;
-    delete userObject.__v;
-    attachPhoneForClient(user, userObject);
-    attachProfileImageForClient(user, userObject);
+    const userObject = serializeUserForAuthResponse(user);
 
     res.json({
       success: true,

@@ -1,3 +1,4 @@
+import { storedRoleValues } from '../constants/roles.js';
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import AccountSetupToken from '../models/accountSetupToken.model.js';
@@ -1275,7 +1276,7 @@ const applyCleanupPlan = async (operation, fresh, session) => {
     const archived = await User.updateMany(
       {
         _id: { $in: asObjectIds(ids.staffArchive) },
-        role: { $in: ['office_admin', 'sales', 'staff_quality_checker'] },
+        role: { $in: storedRoleValues('office_admin', 'sales', 'staff_quality_checker') },
         isDeleted: { $ne: true },
       },
       {

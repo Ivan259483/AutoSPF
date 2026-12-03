@@ -20,11 +20,11 @@ import rateLimit from 'express-rate-limit';
 import mongoSanitize from 'express-mongo-sanitize';
 import mongoose from 'mongoose';
 import connectDB from './config/database.js';
+import { inclusiveVatEnabled } from './config/posPricing.js';
 import { isAtlasStartupProtected } from './config/atlasStartup.js';
 import errorHandler from './middleware/errorHandler.middleware.js';
 import { initializeMailer } from './utils/mail.utils.js'; // Import mailer
 import { isCloudinaryConfigured, getCloudinaryMissingConfigMessage, getCloudinaryRuntimeDiagnostics } from './utils/cloudinaryStorage.utils.js';
-import { migrateLegacyUserRoles } from './utils/migrateLegacyUserRoles.utils.js';
 import { initSocket, initChangeStreams } from './utils/socket.utils.js';
 import { cleanupExpiredReservations } from './utils/inventory.utils.js';
 import { startAppointmentReminderScheduler } from './services/appointmentReminder.service.js';
@@ -250,6 +250,7 @@ app.use((req, res, next) => {
 
 const getHealthPayload = () => ({
   status: 'ok',
+  inclusiveVatEnabled,
   uptime: process.uptime(),
   timestamp: new Date().toISOString(),
 });
@@ -383,8 +384,8 @@ const startServer = async () => {
     await connectDB();
     console.log('✅ MongoDB connected successfully');
     const protectStartup = isAtlasStartupProtected();
-    if (!protectStartup) await migrateLegacyUserRoles();
-    const startupSystemState = await getSystemState();
+    const production = config.nodeEnv === 'production' || process.env.RENDER === 'true';
+    const startupSystemState = await getSystemState({ initialize: !production });
     try {
       if (!startupSystemState.protectedAdministratorId) {
         const error = new Error('No protected administrator ID is stored. Run the one-time protected-administrator migration.');
@@ -469,7 +470,7 @@ const startServer = async () => {
       });
 
       if (protectStartup) {
-        console.log('[STARTUP] Local Atlas connection ready. Startup migration and background workers are disabled.');
+        console.log('[STARTUP] Local Atlas connection ready. Background workers are disabled for this local instance.');
         return;
       }
 

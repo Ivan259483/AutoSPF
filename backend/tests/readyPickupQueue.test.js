@@ -10,6 +10,7 @@ process.env.JWT_SECRET ||= 'test_jwt_secret';
 process.env.ENCRYPTION_KEY ||= '12345678901234567890123456789012';
 
 const { config } = await import('../config/environment.js');
+const { inclusiveVatEnabled } = await import('../config/posPricing.js');
 const { STAFF_2FA_AUTH_LEVEL, requiresStaffTwoFactor } = await import('../constants/roles.js');
 const { initSocket } = await import('../utils/socket.utils.js');
 const socketEvents = [];
@@ -600,6 +601,11 @@ for (const taxTreatment of ['inclusive', 'exclusive']) {
     const sales = await seedUser('sales');
     const headers = { Authorization: `Bearer ${tokenFor(sales)}` };
     const billingUrl = `/api/bookings/${order.id}/billing`;
+    if (taxTreatment === 'exclusive') {
+      await Billing.collection.updateOne({ _id: billing._id }, { $unset: { taxTreatment: '' } });
+      const legacy = await requestJson(billingUrl, { headers });
+      assert.equal(legacy.body.data.taxTreatment, 'exclusive');
+    }
     const additionalService = 'Additional interior treatment with a long description for the printed service table';
     const lineItems = [
       { name: 'Booked service', unitPrice: 1000, quantity: 1 },
@@ -611,6 +617,27 @@ for (const taxTreatment of ['inclusive', 'exclusive']) {
     const body = { lineItems: [{ ...lineItems[0], serviceId }, lineItems[1]], taxTreatment, taxVatAmount: 45.25,
       additionalFees: 10, discount: { discountType: 'percent', value: 10, reason: 'Approved loyalty discount' } };
     const saved = await requestJson(billingUrl, { method: 'PUT', headers, body: JSON.stringify({ ...body, expectedVersion: billing.version }) });
+    if (taxTreatment === 'inclusive' && !inclusiveVatEnabled) {
+      assert.equal(saved.response.status, 409);
+      assert.equal(saved.body.code, 'POS_INCLUSIVE_VAT_UNAVAILABLE');
+      assert.equal((await Billing.findById(billing.id)).taxTreatment, 'exclusive');
+      await Billing.collection.updateOne({ _id: billing._id }, { $set: { taxTreatment, taxVatAmount: 45.25 } });
+      const storedBill = await requestJson(billingUrl, { headers });
+      assert.equal(storedBill.body.data.computed.grandTotal, 1000);
+      const legacyEdit = await requestJson(billingUrl, {
+        method: 'PUT', headers, body: JSON.stringify({ taxTreatment: 'exclusive' }),
+      });
+      assert.equal(legacyEdit.response.status, 409);
+      assert.equal(legacyEdit.body.code, 'POS_INCLUSIVE_VAT_UNAVAILABLE');
+      const checkout = await requestJson(billingUrl + '/checkout', {
+        method: 'POST', headers, body: JSON.stringify({ paymentMethod: 'cash', cashReceived: 900 }),
+      });
+      assert.equal(checkout.response.status, 409);
+      assert.equal(checkout.body.code, 'POS_INCLUSIVE_VAT_UNAVAILABLE');
+      assert.equal(await Payment.countDocuments({ order: order.id }), 1);
+      assert.equal((await Billing.findById(billing.id)).taxTreatment, 'inclusive');
+      return;
+    }
     assert.equal(saved.response.status, 200);
     const stale = await requestJson(billingUrl, {
       method: 'PUT', headers, body: JSON.stringify({ expectedVersion: billing.version, discount: { value: 1 } }),
@@ -628,6 +655,14 @@ for (const taxTreatment of ['inclusive', 'exclusive']) {
     const cash = taxTreatment === 'exclusive';
     const tender = cash ? { paymentMethod: 'cash', cashReceived: 1050 } :
       { paymentMethod: 'gcash', amountReceived: due, paymentReference: 'TEST-REFERENCE-123' };
+    if (taxTreatment === 'inclusive') {
+      const legacyCheckout = await requestJson(billingUrl + '/checkout', {
+        method: 'POST', headers, body: JSON.stringify(tender),
+      });
+      assert.equal(legacyCheckout.response.status, 409);
+      assert.equal(legacyCheckout.body.code, 'BILLING_CHANGED');
+      assert.equal(await Payment.countDocuments({ order: order.id }), 1);
+    }
     const checkout = () => requestJson(billingUrl + '/checkout', {
       method: 'POST', headers, body: JSON.stringify({ ...tender, expectedVersion: saved.body.data.version, expectedBalance: due }),
     });
@@ -697,6 +732,30 @@ for (const taxTreatment of ['inclusive', 'exclusive']) {
   });
 }
 
+test('the first tax-inclusive billing save does not require a version for a missing bill', async () => {
+  const { order, billing } = await seedEligibleOrder();
+  await Billing.deleteOne({ _id: billing._id });
+  const sales = await seedUser('sales');
+  const response = await requestJson(`/api/bookings/${order.id}/billing`, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${tokenFor(sales)}` },
+    body: JSON.stringify({
+      lineItems: [{ name: 'Booked service', unitPrice: 1000, quantity: 1 }],
+      taxTreatment: 'inclusive',
+      taxVatAmount: 100,
+    }),
+  });
+  if (inclusiveVatEnabled) {
+    assert.equal(response.response.status, 200, JSON.stringify(response.body));
+    assert.equal(response.body.data.computed.grandTotal, 1000);
+    assert.equal(response.body.data.computed.balanceDue, 800);
+  } else {
+    assert.equal(response.response.status, 409);
+    assert.equal(response.body.code, 'POS_INCLUSIVE_VAT_UNAVAILABLE');
+    assert.equal(await Billing.countDocuments({ order: order.id }), 0);
+  }
+});
+
 test('partial installment, reservation and final settlement keep distinct applied amounts on retry', async () => {
   const { customer, order } = await seedEligibleOrder();
   const sales = await seedUser('sales');
@@ -742,6 +801,12 @@ test('direct POS receipt, billing workspace and invoice share the settled receip
     discount: { discountType: 'fixed', value: 50, reason: 'Fixture authorization' },
     taxVatAmount: 30, taxTreatment: 'inclusive', downpayment: 200, paymentMethod: 'cash', cashReceived: 800,
   }) });
+  if (!inclusiveVatEnabled) {
+    assert.equal(result.response.status, 409);
+    assert.equal(result.body.code, 'POS_INCLUSIVE_VAT_UNAVAILABLE');
+    assert.equal(await Payment.countDocuments({ order: order.id }), 1);
+    return;
+  }
   assert.ok(result.response.ok, JSON.stringify(result.body));
   const receipt = result.body.data.receipt.receiptSnapshot;
   assert.deepEqual([receipt.serviceTotal, receipt.totalPaid, receipt.changeGiven], [950, 750, 50]);
@@ -761,14 +826,26 @@ test('completed-work payment uses the approved bill and issues the warranty rece
     rendered = form.getBuffer();
     return { data: { secure_url: 'https://fixture.invalid/warranty.pdf', public_id: 'fixture' } };
   });
-  const { order } = await seedEligibleOrder({ order: { status: 'completed' } });
+  const { order, billing } = await seedEligibleOrder({ order: { status: 'completed' } });
   const staff = await seedUser('sales');
   const headers = { Authorization: `Bearer ${tokenFor(staff)}` };
   const base = `/api/bookings/${order.id}`;
   const saved = await requestJson(base + '/billing', { method: 'PUT', headers, body: JSON.stringify({
     lineItems: [{ name: 'Agreed service', unitPrice: 1000, quantity: 1 }],
     discount: { discountType: 'fixed', value: 80, reason: 'Authorized' }, taxTreatment: 'inclusive', taxVatAmount: 50,
+    expectedVersion: billing.version,
   }) });
+  if (!inclusiveVatEnabled) {
+    assert.equal(saved.response.status, 409);
+    await Billing.collection.updateOne({ _id: billing._id }, { $set: { taxTreatment: 'inclusive', taxVatAmount: 50 } });
+    const blocked = await requestJson(base + '/pay', { method: 'POST', headers, body: JSON.stringify({
+      finalPaymentAmount: 800, expectedVersion: billing.version, paymentMethod: 'cash',
+    }) });
+    assert.equal(blocked.response.status, 409);
+    assert.equal(blocked.body.code, 'POS_INCLUSIVE_VAT_UNAVAILABLE');
+    assert.equal(await Payment.countDocuments({ order: order.id }), 1);
+    return;
+  }
   assert.equal(saved.response.status, 200);
   const pay = amount => requestJson(base + '/pay', { method: 'POST', headers, body: JSON.stringify({
     finalPaymentAmount: amount, expectedVersion: saved.body.data.version, paymentMethod: 'gcash', paymentReference: 'FIXTURE-COMPLETED',

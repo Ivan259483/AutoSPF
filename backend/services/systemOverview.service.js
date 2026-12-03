@@ -1,3 +1,4 @@
+import { storedRoleValues } from '../constants/roles.js';
 import ExternalCleanupJob from '../models/externalCleanupJob.model.js';
 import Order from '../models/order.model.js';
 import PaymentReconciliationEvent from '../models/paymentReconciliationEvent.model.js';
@@ -130,7 +131,7 @@ export async function getSystemOverview(user) {
   if (capabilities.protectedAdministrator) {
     const [handoverCandidates, inventoryProducts] = await Promise.all([
       User.find({
-        role: 'office_admin',
+        role: { $in: storedRoleValues('office_admin') },
         isActive: true,
         isVerified: true,
         status: 'active',

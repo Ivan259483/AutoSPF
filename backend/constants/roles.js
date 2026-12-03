@@ -128,6 +128,11 @@ export const normalizeToCanonical = (role) => {
   return LEGACY_USER_ROLE_MAP[lowered] ?? lowered;
 };
 
+export const storedRoleValues = (...roles) => [
+  ...roles,
+  ...Object.keys(LEGACY_USER_ROLE_MAP).filter((alias) => roles.includes(LEGACY_USER_ROLE_MAP[alias])),
+];
+
 export const isValidUserRole = (role) =>
   typeof role === 'string' && USER_ROLE_SET.has(normalizeToCanonical(role));
 

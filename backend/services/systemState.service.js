@@ -111,13 +111,15 @@ export const inventoryBaselineMatchesActiveProducts = (baseline, activeProductId
     && baseline.productSetHash === computeActiveProductSetHash(activeIds);
 };
 
-export async function getSystemState({ session = null, lean = false } = {}) {
+export async function getSystemState({ session = null, lean = false, initialize = true } = {}) {
   let query = SystemState.findOne({ key: SYSTEM_STATE_KEY });
   query = applySession(query, session);
   let state = await query;
 
   if (!state) {
-    if (isAtlasStartupProtected()) throw new Error('The existing Atlas lifecycle record is unavailable.');
+    if (!initialize || isAtlasStartupProtected()) {
+      throw new Error('The existing lifecycle record is unavailable.');
+    }
     try {
       const created = await SystemState.create([stateDefaults()], session ? { session } : undefined);
       state = created[0];

@@ -1,3 +1,4 @@
+import { inclusiveVatEnabled, inclusiveVatUnavailable } from '../config/posPricing.js';
 import { presentIssuedReceipt } from '../utils/receiptDisplay.utils.js';
 import crypto from 'crypto';
 import mongoose from 'mongoose';
@@ -712,6 +713,12 @@ export const putBilling = async (req, res, next) => {
       if (!billing) {
         billing = new Billing({ order: orderId });
       }
+      if (body.taxTreatment === 'inclusive' || billing.taxTreatment === 'inclusive') {
+        if (!inclusiveVatEnabled) return res.status(409).json(inclusiveVatUnavailable);
+        if (!billing.isNew && body.expectedVersion == null) {
+          return res.status(409).json({ success: false, code: 'BILLING_CHANGED', message: 'Reload the tax-inclusive bill before saving.' });
+        }
+      }
       if (body.expectedVersion != null && body.expectedVersion !== billing.version) {
         return res.status(409).json({
           success: false, code: 'BILLING_CHANGED', message: 'Billing changed. Reload this pickup order before saving.',
@@ -909,6 +916,12 @@ export const checkoutBilling = async (req, res, next) => {
         'POS_CHECKOUT_BILLING_STATE_MISMATCH',
         'Billing is checked out but no completed payment could be found.'
       );
+    }
+    if (billing.taxTreatment === 'inclusive') {
+      if (!inclusiveVatEnabled) return res.status(409).json(inclusiveVatUnavailable);
+      if (req.body.expectedVersion == null || req.body.expectedBalance == null) {
+        return sendFailure(409, 'BILLING_CHANGED', 'Reload the tax-inclusive bill before checkout.');
+      }
     }
     if (!billing.lineItems?.length) {
       return sendFailure(400, 'POS_CHECKOUT_LINE_ITEMS_REQUIRED', 'Add at least one line item before checkout');

@@ -1,3 +1,4 @@
+import { normalizeToCanonical, storedRoleValues } from '../constants/roles.js';
 import crypto from 'node:crypto';
 import mongoose from 'mongoose';
 import ExternalCleanupJob from '../models/externalCleanupJob.model.js';
@@ -131,7 +132,7 @@ const validateHandoverInvitation = ({ name, email } = {}) => {
 
 const isReusablePendingOfficeAdmin = (user) => Boolean(
   user
-  && user.role === 'office_admin'
+  && normalizeToCanonical(user.role) === 'office_admin'
   && user.isVerified !== true
   && user.isActive === true
   && user.isDeleted !== true
@@ -145,7 +146,7 @@ const assertReusablePendingOfficeAdmin = (user) => {
   if (!user) return;
   if (isReusablePendingOfficeAdmin(user)) return;
   throw new SystemManagementError(
-    user.role === 'office_admin' && user.isVerified === true
+    normalizeToCanonical(user.role) === 'office_admin' && user.isVerified === true
       ? 'This Office Admin already has an account. Select it after a successful password-plus-OTP sign-in.'
       : 'This email is already linked to an account and cannot be used for a client administrator invitation.',
     'HANDOVER_INVITATION_ACCOUNT_CONFLICT',
@@ -394,7 +395,7 @@ async function buildHandoverPlan(targetUserId, { session = null } = {}) {
     target = await query;
     if (
       !target
-      || target.role !== 'office_admin'
+      || normalizeToCanonical(target.role) !== 'office_admin'
       || target.isVerified !== true
       || target.isActive !== true
       || target.isDeleted === true
@@ -516,7 +517,7 @@ export async function executeHandover({ actor, body = {}, firebaseAuth = null })
         const promoted = await User.updateOne(
           {
             _id: targetId,
-            role: 'office_admin',
+            role: { $in: storedRoleValues('office_admin') },
             isVerified: true,
             isActive: true,
             isDeleted: { $ne: true },
