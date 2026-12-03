@@ -1,4 +1,4 @@
-import { inclusiveVatEnabled, inclusiveVatUnavailable } from '../config/posPricing.js';
+import { inclusiveBillCheckoutRequired, inclusiveVatEnabled, inclusiveVatUnavailable } from '../config/posPricing.js';
 import Billing from '../models/billing.model.js';
 import { presentIssuedReceipt, recordedTaxRow } from '../utils/receiptDisplay.utils.js';
 import crypto from 'crypto';
@@ -570,6 +570,10 @@ const getOrderForPayment = async (orderId, user) => {
 };
 
 const getOutstandingForOrder = async (order) => {
+  if (await Billing.exists({ order: order._id, taxTreatment: 'inclusive', status: { $ne: 'checked_out' } })) {
+    const response = inclusiveVatEnabled ? inclusiveBillCheckoutRequired : inclusiveVatUnavailable;
+    throw Object.assign(new Error(response.message), { statusCode: 409, code: response.code });
+  }
   const rows = await getOrderLedger(order._id);
   const snapshot = summarizeLedgerRows(rows, getOrderServiceTotal(order));
   return { rows, ...snapshot };
@@ -624,13 +628,7 @@ export const createStripePaymentIntent = async (req, res, next) => {
 
     const invoiceId = order.invoiceId || generateInvoiceId();
     if (!order.invoiceId) {
-      if (billingVersion) {
-    order.items = allItems.map(item => ({
-      product: item.serviceId || undefined, name: item.name, price: item.price, quantity: item.quantity,
-    }));
-    order.serviceType = allItems.map(item => item.name).join(', ');
-  }
-  order.invoiceId = invoiceId;
+      order.invoiceId = invoiceId;
       await order.save();
     }
 
@@ -704,13 +702,7 @@ export const createStripeCheckoutSession = async (req, res, next) => {
 
     const invoiceId = order.invoiceId || generateInvoiceId();
     if (!order.invoiceId) {
-      if (billingVersion) {
-    order.items = allItems.map(item => ({
-      product: item.serviceId || undefined, name: item.name, price: item.price, quantity: item.quantity,
-    }));
-    order.serviceType = allItems.map(item => item.name).join(', ');
-  }
-  order.invoiceId = invoiceId;
+      order.invoiceId = invoiceId;
       await order.save();
     }
 
@@ -825,13 +817,7 @@ export const createLocalPaymentPlaceholder = async (req, res, next) => {
 
     const invoiceId = order.invoiceId || generateInvoiceId();
     if (!order.invoiceId) {
-      if (billingVersion) {
-    order.items = allItems.map(item => ({
-      product: item.serviceId || undefined, name: item.name, price: item.price, quantity: item.quantity,
-    }));
-    order.serviceType = allItems.map(item => item.name).join(', ');
-  }
-  order.invoiceId = invoiceId;
+      order.invoiceId = invoiceId;
       await order.save();
     }
 
@@ -2320,10 +2306,7 @@ export const createPOSTransaction = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'Order is already paid' });
     }
     if (await Billing.exists({ order: orderId, taxTreatment: 'inclusive' })) {
-      if (!inclusiveVatEnabled) return res.status(409).json(inclusiveVatUnavailable);
-      return res.status(409).json({
-        success: false, code: 'BILLING_CHANGED', message: 'Settle this tax-inclusive bill through billing checkout.',
-      });
+      return res.status(409).json(inclusiveVatEnabled ? inclusiveBillCheckoutRequired : inclusiveVatUnavailable);
     }
     if (taxTreatment === 'inclusive' && !inclusiveVatEnabled) {
       return res.status(409).json(inclusiveVatUnavailable);

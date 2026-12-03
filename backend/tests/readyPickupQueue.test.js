@@ -18,6 +18,7 @@ let socketServer;
 const { default: Billing } = await import('../models/billing.model.js');
 const { default: Order } = await import('../models/order.model.js');
 const { default: Payment } = await import('../models/payment.model.js');
+const { issueServiceReceipt } = await import('../utils/issuedReceipt.utils.js');
 const {
   buildDefaultRecurringSchedule,
   default: ShopAvailability,
@@ -636,6 +637,34 @@ for (const taxTreatment of ['inclusive', 'exclusive']) {
       assert.equal(checkout.body.code, 'POS_INCLUSIVE_VAT_UNAVAILABLE');
       assert.equal(await Payment.countDocuments({ order: order.id }), 1);
       assert.equal((await Billing.findById(billing.id)).taxTreatment, 'inclusive');
+
+      // Model a completed sale written by the activated revision.
+      const receipt = issueServiceReceipt({
+        order, staffName: sales.name, issuedAt: new Date(), invoiceId: 'ROLLBACK-FIXTURE',
+        items: [{ name: 'Booked service', price: 1000, quantity: 1 }],
+        priorLedger: [{ transactionType: 'reservation_fee', status: 'succeeded', amountVerified: 200 }],
+        financials: {
+          subtotal: 1000, tax: 45.25, taxTreatment, serviceTotal: 1000,
+          priorPayments: 200, totalPaid: 800, balanceDue: 0, paymentMethod: 'cash',
+        },
+      });
+      const posted = await Payment.create({
+        order: order.id, customer: customer.id, invoiceId: receipt.receiptNumber,
+        amount: 800, amountVerified: 800, method: 'cash', status: 'succeeded',
+        transactionType: 'service_balance', receiptSnapshot: receipt,
+        checkoutReference: `pos-final:${order.id}`, balanceRemaining: 0,
+      });
+      const issued = await requestJson(`/api/payments/my/${posted.id}/receipt`, {
+        headers: { Authorization: `Bearer ${tokenFor(customer)}` },
+      });
+      const serializedReceipt = JSON.parse(JSON.stringify(receipt));
+      assert.deepEqual(issued.body.data, serializedReceipt);
+      const replay = await requestJson(billingUrl + '/checkout', {
+        method: 'POST', headers, body: JSON.stringify({ paymentMethod: 'cash', cashReceived: 800 }),
+      });
+      assert.equal(replay.response.status, 200, JSON.stringify(replay.body));
+      assert.deepEqual(replay.body.data.receipt.receiptSnapshot, serializedReceipt);
+      assert.equal(await Payment.countDocuments({ order: order.id }), 2);
       return;
     }
     assert.equal(saved.response.status, 200);
@@ -754,6 +783,29 @@ test('the first tax-inclusive billing save does not require a version for a miss
     assert.equal(response.body.code, 'POS_INCLUSIVE_VAT_UNAVAILABLE');
     assert.equal(await Billing.countDocuments({ order: order.id }), 0);
   }
+});
+
+test('customer payment initiation preserves legacy invoice allocation and rejects stale inclusive totals', async () => {
+  const { order, billing, customer } = await seedEligibleOrder();
+  const headers = { Authorization: `Bearer ${tokenFor(customer)}` };
+  const body = JSON.stringify({ orderId: order.id, method: 'gcash' });
+  await Billing.updateOne({ _id: billing._id }, { taxTreatment: 'inclusive', taxVatAmount: 100 });
+
+  for (const route of ['local', 'stripe/intent', 'stripe/checkout']) {
+    const result = await requestJson(`/api/payments/${route}`, { method: 'POST', headers, body });
+    assert.equal(result.response.status, 409, JSON.stringify(result.body));
+    assert.equal(result.body.code, inclusiveVatEnabled ? 'BILLING_CHANGED' : 'POS_INCLUSIVE_VAT_UNAVAILABLE');
+  }
+  assert.equal(await Payment.countDocuments({ order: order.id }), 1);
+  assert.ok(!(await Order.findById(order.id)).invoiceId);
+
+  await Billing.updateOne({ _id: billing._id }, { $unset: { taxTreatment: '' } });
+  const result = await requestJson('/api/payments/local', { method: 'POST', headers, body });
+  assert.equal(result.response.status, 200, JSON.stringify(result.body));
+  const pending = await Payment.findById(result.body.data.paymentId);
+  assert.equal(pending.status, 'pending');
+  assert.equal(pending.amount, 800);
+  assert.equal(pending.invoiceId, (await Order.findById(order.id)).invoiceId);
 });
 
 test('partial installment, reservation and final settlement keep distinct applied amounts on retry', async () => {
