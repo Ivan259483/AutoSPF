@@ -664,6 +664,8 @@ export default function CustomerDashboard() {
   const [activeSection, setActiveSection] = useState<DashboardSection>(() =>
     resolveCustomerDashboardSection(location.pathname, location.search)
   );
+  const needsCustomerBookings = CUSTOMER_BOOKINGS_DATA_SECTIONS.includes(activeSection);
+  const needsGarageOnboarding = activeSection === 'dashboard';
   const { user, logout, updateUser } = useAuth();
   const navigate = useNavigate();
   const bookingPackages = usePublishedBookingPackages();
@@ -730,8 +732,6 @@ export default function CustomerDashboard() {
     index: number;
   } | null>(null);
 
-  /** Prevents overlapping GET /bookings calls (poll + socket debounce) from stacking and timing out together. */
-  const bookingsLoadLockRef = useRef(false);
   /** Socket-driven silent refetch — avoids full page reload; see bookings `load()` effect. */
   const loadBookingsRef = useRef<((opts?: { silent?: boolean }) => Promise<void>) | null>(null);
   const silentBookingsRefetchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1175,33 +1175,35 @@ export default function CustomerDashboard() {
   }, [fetchVehiclesAndApply]);
 
   const vehicleOwnerId = String(user?._id || user?.id || '').trim();
+  const garageOnboardingLoadedFor = useRef('');
 
   useEffect(() => {
     if (!vehicleOwnerId) {
+      garageOnboardingLoadedFor.current = '';
       setGarageOnboardingSeen(null);
       setShowOnboarding(false);
       return;
     }
+    if (!needsGarageOnboarding || garageOnboardingLoadedFor.current === vehicleOwnerId) return;
 
-    let active = true;
+    const controller = new AbortController();
     setGarageOnboardingSeen(null);
     setShowOnboarding(false);
 
-    void api.get('/customers/me')
+    void api.get('/customers/me', { signal: controller.signal })
       .then((response) => {
-        if (!active) return;
+        if (controller.signal.aborted) return;
+        garageOnboardingLoadedFor.current = vehicleOwnerId;
         setGarageOnboardingSeen(response.data?.data?.garageOnboardingSeen === true);
       })
       .catch((error) => {
-        if (!active) return;
+        if (controller.signal.aborted) return;
         console.warn('[Garage] Failed to load onboarding status:', error);
         setGarageOnboardingSeen(null);
       });
 
-    return () => {
-      active = false;
-    };
-  }, [vehicleOwnerId]);
+    return () => controller.abort();
+  }, [vehicleOwnerId, needsGarageOnboarding]);
 
   useEffect(() => {
     if (!vehicleOwnerId) {
@@ -2834,42 +2836,43 @@ export default function CustomerDashboard() {
     setActiveSection(nextSection);
   }, [location.pathname, location.search, navigate]);
 
-  // Fetch customer booking records for dashboard, tracker, documents, and payment views.
+  // Share the booking list across sections that use it, including the sidebar tracker shortcut.
+  const bookingCustomerId = String(user?.id || user?._id || '');
+  const bookingCustomerName = user?.name;
   useEffect(() => {
-    if (!CUSTOMER_BOOKINGS_DATA_SECTIONS.includes(activeSection) || !user) return;
+    if (!needsCustomerBookings || !bookingCustomerId) return;
+
+    let disposed = false;
+    let loading = false;
+    let refreshQueued = false;
 
     const load = async (opts?: { silent?: boolean }) => {
       const silent = !!opts?.silent;
-      if (bookingsLoadLockRef.current) {
-        if (!silent && customerBookingsLoadedOnceRef.current) {
-          setMyBookingsLoading(false);
-        }
+      if (loading) {
+        refreshQueued = refreshQueued || silent;
         return;
       }
-      bookingsLoadLockRef.current = true;
-      // ── Bust cache before every fetch so polling always gets fresh data ──
-      // The cache TTL (5s) matches the poll interval, meaning the cache would
-      // always be fresh and the poll would return stale data. Invalidating first
-      // guarantees we hit the network on every poll tick.
-      invalidate('/bookings');
+      loading = true;
 
       const showBlockingLoader = !silent && !customerBookingsLoadedOnceRef.current;
       if (showBlockingLoader) setMyBookingsLoading(true);
       try {
         const { OrderService } = await import('../lib/order-service');
+        if (disposed) return;
         const res = await OrderService.getAllOrders({
           suppressErrorToast: true,
+          fresh: silent,
           limit: 50,
           sortBy: 'createdAt',
           sortOrder: 'desc',
         });
+        if (disposed) return;
         if (res.success && Array.isArray(res.data)) {
           const mine = res.data
             .filter((o: any) => {
               // Normalize both sides to strings — ObjectId from DB serializes as string
-              const myId = String(user.id || user._id || '');
               const cid = String(o.customerId || o.customer?._id || o.customer || '');
-              return cid === myId || o.customerName === user.name;
+              return cid === bookingCustomerId || o.customerName === bookingCustomerName;
             })
             .sort((a: any, b: any) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
           const mergedMine = mergeBookingsPreservingTrackerMedia(myBookingsRef.current, mine);
@@ -2903,16 +2906,19 @@ export default function CustomerDashboard() {
           setActivities(nextActivities);
         }
       } catch (e) {
-        console.warn('[MyBookings]', e);
+        if (!disposed) console.warn('[MyBookings]', e);
       } finally {
-        bookingsLoadLockRef.current = false;
-        if (showBlockingLoader) {
-          customerBookingsLoadedOnceRef.current = true;
-          setCustomerBookingsLoadedOnce(true);
-          setMyBookingsLoading(false);
-        } else if (!silent && !customerBookingsLoadedOnceRef.current) {
-          customerBookingsLoadedOnceRef.current = true;
-          setCustomerBookingsLoadedOnce(true);
+        loading = false;
+        if (!disposed) {
+          if (showBlockingLoader) {
+            customerBookingsLoadedOnceRef.current = true;
+            setCustomerBookingsLoadedOnce(true);
+            setMyBookingsLoading(false);
+          }
+          if (refreshQueued) {
+            refreshQueued = false;
+            void load({ silent: true });
+          }
         }
       }
     };
@@ -2924,18 +2930,20 @@ export default function CustomerDashboard() {
     // Slow backup poll only; socket events are the primary live update path. It runs only while
     // some booking is still live — once the backend ends tracking there is nothing to request.
     const interval = setInterval(() => {
-      if (!myBookingsRef.current.some((booking) => bookingCustomerTrackingState(booking) === 'live')) return;
+      if (document.hidden || !myBookingsRef.current.some((booking) => bookingCustomerTrackingState(booking) === 'live')) return;
       load({ silent: true });
     }, 60_000);
 
     return () => {
+      disposed = true;
+      loadBookingsRef.current = null;
       clearInterval(interval);
       if (silentBookingsRefetchTimerRef.current) {
         clearTimeout(silentBookingsRefetchTimerRef.current);
         silentBookingsRefetchTimerRef.current = null;
       }
     };
-  }, [activeSection, user]);
+  }, [needsCustomerBookings, bookingCustomerId, bookingCustomerName]);
 
   const activeTrackerBooking = useMemo(() => {
     if (targetTrackerBookingId) {

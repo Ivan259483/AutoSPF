@@ -110,7 +110,7 @@ test('customer Services stays browseable and vehicle validation begins only from
   const vehicleService = readFrontendSource('lib/vehicle-service.ts');
 
   assert.match(vehicleService, /api\.get\('\/customers\/vehicles'/);
-  assert.match(dashboard, /api\.get\('\/customers\/me'\)/);
+  assert.match(dashboard, /api\.get\('\/customers\/me', \{ signal: controller\.signal \}\)/);
   assert.match(dashboard, /api\.patch\('\/customers\/me\/garage-onboarding'\)/);
   assert.doesNotMatch(dashboard, /setShowOnboarding\(true\)/);
   assert.match(dashboard, /VehicleService\.getVehicles\(\)/);

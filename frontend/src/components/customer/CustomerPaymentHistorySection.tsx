@@ -86,13 +86,13 @@ export function CustomerPaymentHistorySection() {
     };
   } | null>(null);
   const [error, setError] = useState("");
-  const [reload, setReload] = useState(0);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [range, setRange] = useState("all");
   const [page, setPage] = useState(1);
   const realtimeRefreshTimer = useRef<number | null>(null);
+  const refreshHistory = useRef<(() => void) | null>(null);
 
   const handlePaymentHistoryChange = useCallback(() => {
     if (realtimeRefreshTimer.current !== null) {
@@ -100,7 +100,7 @@ export function CustomerPaymentHistorySection() {
     }
     realtimeRefreshTimer.current = window.setTimeout(() => {
       realtimeRefreshTimer.current = null;
-      setReload((value) => value + 1);
+      refreshHistory.current?.();
     }, 300);
   }, []);
 
@@ -109,28 +109,49 @@ export function CustomerPaymentHistorySection() {
   useEffect(() => () => {
     if (realtimeRefreshTimer.current !== null) {
       window.clearTimeout(realtimeRefreshTimer.current);
+      realtimeRefreshTimer.current = null;
     }
   }, []);
 
   useEffect(() => {
     const controller = new AbortController();
-    if (!data) setLoading(true);
-    setError("");
-    CustomerPaymentService.getHistory(controller.signal)
-      .then((result) => {
-        if (!controller.signal.aborted) setData(result);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted)
-          setError(
-            "Your payment history could not be loaded. Please try again.",
-          );
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
-    return () => controller.abort();
-  }, [reload]);
+    let running = false;
+    let refreshQueued = false;
+    let hasData = false;
+
+    const loadHistory = async () => {
+      if (running) {
+        refreshQueued = true;
+        return;
+      }
+      running = true;
+      // A change received during a read may be newer than that response.
+      // Finish the current read and coalesce pending refreshes into one more read.
+      do {
+        refreshQueued = false;
+        if (!hasData) setLoading(true);
+        setError("");
+        try {
+          const result = await CustomerPaymentService.getHistory(controller.signal);
+          if (controller.signal.aborted) return;
+          hasData = true;
+          setData(result);
+        } catch {
+          if (controller.signal.aborted) return;
+          setError("Your payment history could not be loaded. Please try again.");
+        }
+        setLoading(false);
+      } while (refreshQueued);
+      running = false;
+    };
+
+    refreshHistory.current = () => void loadHistory();
+    refreshHistory.current();
+    return () => {
+      refreshHistory.current = null;
+      controller.abort();
+    };
+  }, []);
 
   const filtered = useMemo(() => {
     const cutoff = range === "all" ? 0 : Date.now() - Number(range) * 86400000;
@@ -309,7 +330,7 @@ export function CustomerPaymentHistorySection() {
             className="customer-payment-icon-button"
             aria-label="Refresh payment history"
             disabled={loading}
-            onClick={() => setReload((value) => value + 1)}
+            onClick={() => refreshHistory.current?.()}
           >
             <RefreshCw
               size={16}
@@ -400,7 +421,7 @@ export function CustomerPaymentHistorySection() {
             <p>Please try again.</p>
             <button
               className="customer-payment-button"
-              onClick={() => setReload((value) => value + 1)}
+              onClick={() => refreshHistory.current?.()}
             >
               Try again
             </button>

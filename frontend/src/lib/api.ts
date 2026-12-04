@@ -177,22 +177,23 @@ api.interceptors.response.use(
     async (error) => {
         const { response, config } = error;
         const suppressErrorToast = Boolean((config as any)?.meta?.suppressErrorToast);
-        const suppressCancelLog = Boolean((config as any)?.meta?.suppressCancelLog);
         const suppressExpectedErrorLog =
             Boolean((config as any)?.meta?.suppressExpectedErrorLog) && response?.status === 404;
-        const isCanceled =
-            error?.code === 'ERR_CANCELED' ||
-            error?.name === 'CanceledError' ||
-            error?.message === 'canceled';
+        const code = error?.code;
 
-        if (suppressCancelLog && isCanceled) {
+        if (axios.isCancel(error) || code === 'ERR_CANCELED') {
+            if (import.meta.env.DEV && !config?.meta?.suppressCancelLog) {
+                console.debug('[API] Request canceled:', config?.method, config?.url);
+            }
             return Promise.reject(error);
         }
 
         // Log precise error details for debugging
-        const status = response?.status || 'NETWORK_ERROR';
+        const status = response?.status ?? code ?? 'UNKNOWN';
         const message = response?.data?.message || error.message;
         const endpoint = config?.url || 'unknown';
+        // Axios's XHR adapter uses ECONNABORTED for both timeouts and native aborts.
+        const timedOut = code === 'ETIMEDOUT' || (code === 'ECONNABORTED' && /^timeout\b/i.test(error.message));
 
         if (!suppressExpectedErrorLog) {
             console.error(`🚨 [API ERROR ${status}]:`, {
@@ -330,12 +331,18 @@ api.interceptors.response.use(
                     description: message || 'Something went wrong on our end. Please try again later.'
                 });
             }
-        } else if (status === 'NETWORK_ERROR') {
-            // Network Error - No response from server
+        } else if (timedOut || code === 'ECONNABORTED') {
+            if (!suppressErrorToast) {
+                toast.error(timedOut ? 'Request timed out' : 'Request interrupted', {
+                    id: `api-${code}:${endpoint}`,
+                    description: 'Please try again.'
+                });
+            }
+        } else if (code === 'ERR_NETWORK') {
             if (!suppressErrorToast) {
                 toast.error('Connection Error', {
                     id: 'api-network-error',
-                    description: 'Please check your internet connection and try again.'
+                    description: 'Could not reach the service. Please try again.'
                 });
             }
         } else if (response?.status) {

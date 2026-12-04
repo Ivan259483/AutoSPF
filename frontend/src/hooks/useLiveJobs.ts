@@ -41,6 +41,10 @@ export function useLiveJobs(
     options: { pollJobs?: boolean } = {},
 ) {
     const pollJobs = options.pollJobs !== false;
+    const userId = user?.id;
+    const alternateUserId = user?._id;
+    const userRole = user?.role || '';
+    const usesStaffQueue = isServiceStaffRole(userRole) && getSafeUserRole(userRole) !== 'staff_quality_checker';
     const [jobs, setJobs] = useState<Booking[]>([]);
     const [isLoading, setIsLoading] = useState(false);
 
@@ -56,10 +60,7 @@ export function useLiveJobs(
     const fetchJobs = useCallback(async (silent = false) => {
         if (!silent) setIsLoading(true);
         try {
-            if (
-                isServiceStaffRole(user?.role || '') &&
-                getSafeUserRole(user?.role) !== 'staff_quality_checker'
-            ) {
+            if (usesStaffQueue) {
                 const res = await OrderService.getStaffQueue();
                 if (res.success && Array.isArray(res.data)) {
                     setJobs(res.data);
@@ -83,37 +84,23 @@ export function useLiveJobs(
         } finally {
             if (!silent) setIsLoading(false);
         }
-    }, [user?.role]);
+    }, [usesStaffQueue]);
 
     useEffect(() => {
-        if (!user) return;
-
-        // ── Initial fetch ────────────────────────────────────────────────────
-        if (pollJobs) fetchJobs(false);
-
-        // ── Backup poll: 60 s — true last-resort if socket is silent ────────
-        const syncInterval = pollJobs
-            ? setInterval(() => {
-                console.log('[useLiveJobs] 60s backup poll');
-                fetchJobs(true);
-            }, SYNC_INTERVAL_MS)
-            : null;
+        if (!userId && !alternateUserId) return;
 
         // ── Use the SHARED socket — no new io() connection ───────────────────
         const socket = getSharedSocket();
 
         // Join correct rooms — also fires on reconnect via 'connect' listener
         const joinRoom = () => {
-            if (isAdminDashboardRole(user.role)) socket.emit('join_room', 'admin:chat');
-            if (
-                isServiceStaffRole(user.role) &&
-                getSafeUserRole(user.role) !== 'staff_quality_checker'
-            ) {
-                socket.emit('join_room', `staff:${user.id}`);
+            if (isAdminDashboardRole(userRole)) socket.emit('join_room', 'admin:chat');
+            if (userId && usesStaffQueue) {
+                socket.emit('join_room', `staff:${userId}`);
             }
-            socket.emit('join_room', `user:${user.id}`);
-            if ((user as any)._id && (user as any)._id !== user.id) {
-                socket.emit('join_room', `user:${(user as any)._id}`);
+            if (userId) socket.emit('join_room', `user:${userId}`);
+            if (alternateUserId && alternateUserId !== userId) {
+                socket.emit('join_room', `user:${alternateUserId}`);
             }
         };
 
@@ -139,11 +126,25 @@ export function useLiveJobs(
         };
         socket.on('notification:customer', handleCustomerNotification);
 
+        const removeRealtimeListeners = () => {
+            socket.off('connect', joinRoom);
+            socket.off('booking:status', handleBookingStatus);
+            socket.off('orderUpdated', handleOrderUpdated);
+            socket.off('notification:customer', handleCustomerNotification);
+        };
+        if (!pollJobs) return removeRealtimeListeners;
+
+        void fetchJobs();
+        const syncInterval = setInterval(() => {
+            console.log('[useLiveJobs] 60s backup poll');
+            void fetchJobs(true);
+        }, SYNC_INTERVAL_MS);
+
         // ── db_change — MongoDB Change Stream events ──────────────────────────
         // Patch local state directly from the fullDocument in the socket payload.
         // This eliminates the HTTP refetch that was previously triggered here.
         const handleDbChange = (payload: any) => {
-            if (!pollJobs || payload.collection !== 'orders') return;
+            if (payload.collection !== 'orders') return;
 
             const { operationType, documentKey, fullDocument } = payload;
 
@@ -160,10 +161,7 @@ export function useLiveJobs(
 
             if (operationType === 'insert') {
                 // Legacy staff queue roles: refetch; QC + admins use full-order path below
-                if (
-                    isServiceStaffRole(user.role) &&
-                    getSafeUserRole(user.role) !== 'staff_quality_checker'
-                ) {
+                if (usesStaffQueue) {
                     fetchJobs(true); // can't filter by assignment without fullDocument context
                     return;
                 }
@@ -221,8 +219,7 @@ export function useLiveJobs(
                 }
 
                 if (
-                    isServiceStaffRole(user.role) &&
-                    getSafeUserRole(user.role) !== 'staff_quality_checker' &&
+                    usesStaffQueue &&
                     (updatedJob.paymentStatus !== 'paid' || updatedJob.status === 'pending')
                 ) {
                     return validJobs;
@@ -248,7 +245,6 @@ export function useLiveJobs(
         // ── Visibility & Focus refresh ────────────────────────────────────────
         let visibilityTimer: ReturnType<typeof setTimeout> | null = null;
         const handleVisibility = () => {
-            if (!pollJobs) return;
             if (document.visibilityState === 'visible') {
                 if (visibilityTimer) clearTimeout(visibilityTimer);
                 visibilityTimer = setTimeout(() => {
@@ -261,14 +257,11 @@ export function useLiveJobs(
         window.addEventListener('focus', handleVisibility);
 
         return () => {
-            if (syncInterval) clearInterval(syncInterval);
+            clearInterval(syncInterval);
             if (visibilityTimer) clearTimeout(visibilityTimer);
 
             // Remove only OUR listeners — do NOT disconnect the shared socket
-            socket.off('connect', joinRoom);
-            socket.off('booking:status', handleBookingStatus);
-            socket.off('orderUpdated', handleOrderUpdated);
-            socket.off('notification:customer', handleCustomerNotification);
+            removeRealtimeListeners();
             socket.off('db_change', handleDbChange);
             for (const event of jobEvents) {
                 socket.off(event, handleJobUpdate);
@@ -276,7 +269,7 @@ export function useLiveJobs(
             document.removeEventListener('visibilitychange', handleVisibility);
             window.removeEventListener('focus', handleVisibility);
         };
-    }, [user, fetchJobs, pollJobs]);
+    }, [userId, alternateUserId, userRole, usesStaffQueue, fetchJobs, pollJobs]);
 
     return { jobs, setJobs, isLoading };
 }
