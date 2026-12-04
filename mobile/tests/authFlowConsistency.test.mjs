@@ -32,7 +32,7 @@ test('reset password uses the hero, branded actions, inline spacing, and reserve
   assert.doesNotMatch(forgotPasswordSource, /footer=\{actions\}/);
   assert.match(forgotPasswordSource, /<View\s+style=\{\[\s*styles\.actionSlot/);
   assert.match(forgotPasswordSource, /actionSlot: \{ marginTop: 12 \}/);
-  assert.match(inputSource, /errorSlot:\s*\{[\s\S]*?height: 20/);
+  assert.match(inputSource, /errorSlot:\s*\{\s*minHeight: 20\b/);
 
   const reservedSlots = forgotPasswordSource.match(/reserveErrorSpace/g) ?? [];
   assert.equal(reservedSlots.length, 3);

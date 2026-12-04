@@ -92,13 +92,30 @@
   "private": true,
   "overrides": {
     "@expo/fingerprint": {
-      "minimatch": "11.0.1"
+      "minimatch": "11.0.9"
     },
     "@firebase/firestore": {
       "@grpc/grpc-js": "1.13.6"
     },
-    "minimatch@>=7 <11.0.1": "11.0.9",
-    "glob@>=9 <14.0.2": "14.0.6"
+    "test-exclude@7": {
+      "minimatch": "11.0.9",
+      "glob": "14.0.6"
+    },
+    "@jest/reporters": {
+      "glob": "14.0.6"
+    },
+    "jest-config": {
+      "glob": "14.0.6"
+    },
+    "jest-runtime": {
+      "glob": "14.0.6"
+    },
+    "engine.io-client": {
+      "ws": "8.23.1"
+    },
+    "test-exclude@6": {
+      "glob": "7.2.3"
+    }
   },
   "jest": {
     "preset": "jest-expo",
@@ -114,5 +131,11 @@
       "^@/(.*)$": "<rootDir>/src/$1"
     },
     "resolver": "react-native-reanimated/jest/resolver"
+  },
+  "allowScripts": {
+    "@firebase/util@1.15.1": true,
+    "@parcel/watcher@2.6.0": true,
+    "fsevents@2.3.3": true,
+    "protobufjs@7.6.6": true
   }
 }

@@ -54,7 +54,7 @@ function InnerLayout() {
   const { isDark, colors } = useTheme();
   const { session, token, profile, initialized, pendingLoginOtp, loginOtpVerified,
     sessionRestoreUnavailable, retrySessionRestore } = useAuth();
-  const segments = useSegments();
+  const segments: readonly string[] = useSegments();
   const router = useRouter();
   const [authFontsLoaded, authFontsError] = useFonts(AuthFontAssets);
 

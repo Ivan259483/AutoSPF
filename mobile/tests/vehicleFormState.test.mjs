@@ -43,17 +43,19 @@ test('Brand then Model clears stale pricing and applies the API classification',
   assert.equal(form.classificationStatus, 'classified');
 });
 
-test('unknown vehicles remain saveable without inventing a pricing category', async () => {
+test('unknown vehicles keep their entered model and require classification review', async () => {
   let form = patchVehicleForm(startingVehicle(), { model: 'Prototype' });
   await requestVehicleClassification(
     form,
     (update) => { form = update(form); },
-    async () => ({ status: 'review_required', pricingCategory: null }),
+    async () => ({ status: 'review_required', vehicleType: 'Other', pricingCategory: null, requiresReview: true }),
   ).done;
 
-  assert.equal(form.type, 'Other');
+  assert.equal(form.model, 'Prototype');
+  assert.equal(form.type, '');
   assert.equal(form.pricingCategory, null);
   assert.equal(form.classificationStatus, 'review_required');
+  assert.equal(form.classificationRequiresReview, true);
 });
 
 test('a stale classification response cannot overwrite the current model', async () => {

@@ -140,14 +140,16 @@ test('tracker summary exposes stage count, never a fabricated service percentage
   assert.doesNotMatch(serialized, /percent|progressPct|%/i);
 });
 
-test('TrackScreen has no dangling resolveStep reference and uses the canonical resolver', () => {
+test('TrackScreen delegates customer stage resolution to the canonical resolver', () => {
   const trackPath = fileURLToPath(new URL('../src/app/(customer)/track.tsx', import.meta.url));
   const source = readFileSync(trackPath, 'utf8');
 
-  assert.doesNotMatch(source, /\bresolveStep\b/);
-  assert.match(source, /resolveCustomerTrackerStageIndex\(booking\)/);
+  assert.match(source, /function resolveStep\(booking:[^)]*\): number \{[^}]*return resolveCustomerTrackerStage\(booking\)\.stageIndex;/);
+  assert.match(source, /booking \? resolveStep\(booking\) : -1/);
   assert.match(source, /export default function TrackScreen\(\)/);
-  assert.match(source, /Stage \{stageNumber\} of \{CUSTOMER_TRACKER_STAGE_COUNT\}/);
+  assert.match(source, /TRACKER_STEPS\.map\([\s\S]*?currentIdx=\{stepIdx\}/);
+  assert.match(source, /return resolveCustomerTrackerStage\(booking\)\.progress;/);
+  assert.match(source, /<CircularRing pct=\{pct\}/);
   assert.doesNotMatch(source, /getTrackerPipelineProgressPct|% service complete|QC team online/);
 });
 
