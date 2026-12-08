@@ -287,6 +287,31 @@ function latestPerSlot(rows) {
   return bySlot;
 }
 
+function signEvidenceIntent(doc, now) {
+  const timestamp = Math.floor(now.getTime() / 1000);
+  const uploadPreset = String(process.env.CLOUDINARY_STAGE_EVIDENCE_PRESET || '').trim();
+  const params = {
+    public_id: buildStageEvidencePublicId(doc),
+    timestamp: String(timestamp),
+    allowed_formats: ALLOWED_FORMATS.join(','),
+    tags: 'stage-evidence',
+    eager: STAGE_EVIDENCE_EAGER_THUMB,
+    eager_async: 'true',
+    overwrite: 'false',
+    ...(uploadPreset ? { upload_preset: uploadPreset } : {}),
+  };
+  const { cloudName, apiKey, signature } = signCloudinaryUploadParams(params);
+  return {
+    slot: doc.slot,
+    evidenceId: String(doc._id),
+    attemptId: doc.attemptId,
+    status: doc.status,
+    uploadUrl: `https://api.cloudinary.com/v1_1/${cloudName}/image/upload`,
+    fields: { ...params, api_key: apiKey, signature },
+    expiresAt: new Date(timestamp * 1000 + STAGE_EVIDENCE_INTENT_TTL_MS).toISOString(),
+  };
+}
+
 /**
  * Validates a batch, supersedes older in-flight attempts for the same slots, creates one ledger
  * row per photo and returns the exact signed Cloudinary form fields for each.
@@ -322,6 +347,38 @@ export async function createEvidenceIntents({ orderId, user, stage, items }) {
   const orderObjectId = toObjectId(orderId);
   const slots = normalized.map((item) => item.slot);
   const now = new Date();
+  const uploaderId = mongoose.Types.ObjectId.isValid(String(user?.id || '')) ? user.id : null;
+  // Renew one expired signature without creating another asset or ledger row.
+  if (items.some((item) => item?.resumeAttemptId !== undefined)) {
+    const attemptId = items[0]?.resumeAttemptId;
+    if (items.length !== 1 || !uploaderId || typeof attemptId !== 'string'
+      || !/^[a-f0-9-]{36}$/i.test(attemptId)) {
+      throw new StageEvidenceError(400, 'INVALID_ATTEMPT', 'Invalid upload attempt.');
+    }
+    const record = await StageEvidencePhoto.findOne({
+      orderId: orderObjectId,
+      stage,
+      slot: slots[0],
+      attemptId,
+      uploadedBy: uploaderId,
+      storage: 'direct',
+      supersededAt: null,
+      'lastError.code': { $ne: 'SUPERSEDED' },
+    }).lean();
+    if (!record || await StageEvidencePhoto.exists({
+      orderId: orderObjectId,
+      stage,
+      slot: slots[0],
+      $or: [
+        { createdAt: { $gt: record.createdAt } },
+        { createdAt: record.createdAt, _id: { $gt: record._id } },
+      ],
+    })) {
+      throw new StageEvidenceError(409, 'SUPERSEDED', 'This upload attempt is no longer current.');
+    }
+    return [signEvidenceIntent(record, now)];
+  }
+
   await sweepStaleAttempts(orderObjectId);
 
   const priorRows = await StageEvidencePhoto.find({ orderId: orderObjectId, stage, slot: { $in: slots } })
@@ -335,7 +392,6 @@ export async function createEvidenceIntents({ orderId, user, stage, items }) {
     { $set: { status: 'FAILED', supersededAt: now, lastError: { code: 'SUPERSEDED', message: 'Replaced by a newer upload.', at: now } } }
   );
 
-  const uploaderId = mongoose.Types.ObjectId.isValid(String(user?.id || '')) ? user.id : null;
   const created = await StageEvidencePhoto.insertMany(normalized.map((item) => {
     const previous = prior.get(item.slot);
     return {
@@ -353,29 +409,7 @@ export async function createEvidenceIntents({ orderId, user, stage, items }) {
     };
   }));
 
-  const timestamp = Math.floor(now.getTime() / 1000);
-  const uploadPreset = String(process.env.CLOUDINARY_STAGE_EVIDENCE_PRESET || '').trim();
-  return created.map((doc) => {
-    const params = {
-      public_id: buildStageEvidencePublicId(doc),
-      timestamp: String(timestamp),
-      allowed_formats: ALLOWED_FORMATS.join(','),
-      tags: 'stage-evidence',
-      eager: STAGE_EVIDENCE_EAGER_THUMB,
-      eager_async: 'true',
-      ...(uploadPreset ? { upload_preset: uploadPreset } : {}),
-    };
-    const { cloudName, apiKey, signature } = signCloudinaryUploadParams(params);
-    return {
-      slot: doc.slot,
-      evidenceId: String(doc._id),
-      attemptId: doc.attemptId,
-      status: doc.status,
-      uploadUrl: `https://api.cloudinary.com/v1_1/${cloudName}/image/upload`,
-      fields: { ...params, api_key: apiKey, signature },
-      expiresAt: new Date(timestamp * 1000 + STAGE_EVIDENCE_INTENT_TTL_MS).toISOString(),
-    };
-  });
+  return created.map((doc) => signEvidenceIntent(doc, now));
 }
 
 async function hasNewerSuccessfulAttempt(record) {

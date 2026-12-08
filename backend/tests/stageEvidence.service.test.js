@@ -186,6 +186,30 @@ test('commit is idempotent for the same attempt', async () => {
   assert.equal(saved.trackerStageMedia.length, 1);
 });
 
+test('expired evidence intents can be re-signed only for the current slot and uploader', async () => {
+  const order = await createOrder({ assignedDetailer: qcUser.id });
+  const [initial] = await createEvidenceIntents({
+    orderId: order._id, user: qcUser, stage: 'received', items: [{ slot: 'preassessment_form' }],
+  });
+  const renewal = { slot: 'preassessment_form', resumeAttemptId: initial.attemptId };
+  await failEvidence({
+    orderId: order._id, evidenceId: initial.evidenceId, attemptId: initial.attemptId, code: 'STALE',
+  });
+  const renew = (item, user = qcUser) => createEvidenceIntents({
+    orderId: order._id, user, stage: 'received', items: [item],
+  });
+  const [renewed] = await renew(renewal);
+  assert.equal(renewed.fields.overwrite, 'false');
+  assert.equal(renewed.fields.public_id, initial.fields.public_id);
+  assert.equal(renewed.evidenceId, initial.evidenceId);
+  assert.equal(renewed.attemptId, initial.attemptId);
+  assert.equal(await StageEvidencePhoto.countDocuments({ orderId: order._id }), 1);
+  await assert.rejects(renew({ ...renewal, slot: 'front' }), { code: 'SUPERSEDED' });
+  await assert.rejects(renew(renewal, { ...qcUser, id: String(new mongoose.Types.ObjectId()) }), { code: 'SUPERSEDED' });
+  await renew({ slot: 'preassessment_form' });
+  await assert.rejects(renew(renewal), { code: 'SUPERSEDED' });
+});
+
 test('commit rejects forged signatures and assets from another slot or order', async () => {
   const order = await createOrder({ assignedDetailer: qcUser.id });
   const otherOrder = await createOrder({ assignedDetailer: qcUser.id });

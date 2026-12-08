@@ -16,7 +16,7 @@
  */
 
 export type EvidenceUploadState = 'PENDING' | 'UPLOADING' | 'SUCCESS' | 'FAILED' | 'RETRY';
-export type EvidenceUploadPhase = 'waiting' | 'optimizing' | 'signing' | 'uploading' | 'saving' | 'done' | 'failed';
+export type EvidenceUploadPhase = 'waiting' | 'optimizing' | 'signing' | 'connecting' | 'uploading' | 'processing' | 'saving' | 'done' | 'failed';
 
 export type OptimizedEvidenceImage = {
   blob: Blob;
@@ -27,7 +27,12 @@ export type OptimizedEvidenceImage = {
   ms: number;
 };
 
-export type EvidenceIntentRequest = { slot: string; bytes: number; originalBytes: number };
+export type EvidenceIntentRequest = {
+  slot: string;
+  bytes: number;
+  originalBytes: number;
+  resumeAttemptId?: string;
+};
 
 export type EvidenceIntent = {
   slot: string;
@@ -69,7 +74,8 @@ export interface EvidenceUploadTransport {
     orderId: string,
     intent: EvidenceIntent,
     response: CloudinaryUploadResponse,
-    description?: string
+    description?: string,
+    signal?: AbortSignal
   ): Promise<EvidenceCommitResult>;
   reportFailure?(orderId: string, intent: EvidenceIntent, code: string, message: string): Promise<void>;
   /** Server-side upload, used when direct Cloudinary upload is unavailable. */
@@ -84,7 +90,7 @@ export interface EvidenceUploadTransport {
   ): Promise<EvidenceCommitResult>;
 }
 
-const RETRYABLE_CODES = new Set(['NETWORK', 'TIMEOUT', 'STALLED', 'INTENT_EXPIRED', 'INTENT_MISSING']);
+const RETRYABLE_CODES = new Set(['NETWORK', 'TIMEOUT', 'STALLED', 'INTENT_EXPIRED', 'INTENT_MISSING', 'EVIDENCE_WRITE_CONFLICT']);
 const TERMINAL_CODES = new Set(['UNSUPPORTED_IMAGE', 'SUPERSEDED', 'ABORTED']);
 
 export function isRetryableUploadFailure(status: number | null, code = ''): boolean {
@@ -115,7 +121,7 @@ export type EvidenceUploadItem = {
   slot: string;
   state: EvidenceUploadState;
   phase: EvidenceUploadPhase;
-  /** 0–100: optimize 0–10, upload 10–95, commit 95–100. */
+  /** Percentage of bytes sent. Completion is tracked separately. */
   progress: number;
   attempt: number;
   autoRetries: number;
@@ -258,6 +264,8 @@ type Job = {
   file: Blob | null;
   description?: string;
   image?: OptimizedEvidenceImage;
+  intent?: EvidenceIntent;
+  intentExpired?: boolean;
   uploaded?: { intent: EvidenceIntent; response: CloudinaryUploadResponse };
   controller: AbortController;
   waiters: Array<(outcome: EvidenceUploadOutcome) => void>;
@@ -421,7 +429,7 @@ export class EvidenceUploadQueue {
       error: null,
       retryable: false,
       settledAt: null,
-      progress: job.uploaded ? 95 : job.image ? 10 : 0,
+      progress: job.uploaded ? 100 : 0,
     });
     const outcome = this.waitFor(job);
     void this.run(job);
@@ -457,14 +465,14 @@ export class EvidenceUploadQueue {
         this.patch(job, { phase: 'waiting' });
         job.image = await this.optimizeLimiter.run(async () => {
           throwIfAborted(signal);
-          this.patch(job, { state: 'UPLOADING', phase: 'optimizing', progress: 2 });
+          this.patch(job, { state: 'UPLOADING', phase: 'optimizing' });
           const t0 = this.now();
           const image = await this.transport.optimize(job.file as Blob);
           this.patchTimings(job, { optimizeMs: this.now() - t0 });
           return image;
         });
         job.file = null;
-        this.patch(job, { optimizedBytes: job.image.blob.size, progress: 10 });
+        this.patch(job, { optimizedBytes: job.image.blob.size });
       }
       throwIfAborted(signal);
       const image = job.image;
@@ -474,11 +482,11 @@ export class EvidenceUploadQueue {
         this.patch(job, { state: 'UPLOADING', phase: 'waiting', via: 'server' });
         result = await this.uploadLimiter.run(async () => {
           throwIfAborted(signal);
-          this.patch(job, { phase: 'uploading' });
+          this.patch(job, { phase: 'connecting', progress: 0 });
           const t0 = this.now();
           const serverResult = await this.transport.uploadViaServer!(
             job.orderId, job.stage, job.slot, image,
-            (fraction) => this.setProgress(job, 10 + fraction * 85),
+            (fraction) => this.setTransferProgress(job, fraction),
             signal,
             job.description
           );
@@ -487,51 +495,65 @@ export class EvidenceUploadQueue {
         });
       } else {
         if (!job.uploaded) {
-          this.patch(job, { state: 'UPLOADING', phase: 'signing', via: 'direct' });
-          const t0 = this.now();
-          const intent = await this.requestIntent(job, { slot: job.slot, bytes: image.blob.size, originalBytes: image.originalBytes });
-          this.patchTimings(job, { signMs: this.now() - t0 });
+          this.patch(job, { state: 'UPLOADING', via: 'direct' });
+          const request = { slot: job.slot, bytes: image.blob.size, originalBytes: image.originalBytes };
+          if (!job.intent) {
+            this.patch(job, { phase: 'signing' });
+            const t0 = this.now();
+            job.intent = await this.requestIntent(job, request);
+            this.patchTimings(job, { signMs: this.now() - t0 });
+          }
           throwIfAborted(signal);
 
           this.patch(job, { phase: 'waiting' });
-          const response = await this.uploadLimiter.run(async () => {
+          job.uploaded = await this.uploadLimiter.run(async () => {
             throwIfAborted(signal);
-            this.patch(job, { phase: 'uploading' });
+            let intent = job.intent!;
+            if (job.intentExpired || Date.parse(intent.expiresAt) <= this.now()) {
+              this.patch(job, { phase: 'signing' });
+              const t0 = this.now();
+              const [renewed] = await this.transport.createIntents(job.orderId, job.stage, [
+                { ...request, resumeAttemptId: intent.attemptId },
+              ]);
+              if (renewed?.attemptId !== intent.attemptId || renewed.evidenceId !== intent.evidenceId) {
+                throw new EvidenceUploadError('INTENT_MISSING', 'The server did not renew this photo upload.');
+              }
+              job.intent = intent = renewed;
+              job.intentExpired = false;
+              this.patchTimings(job, { signMs: this.now() - t0 });
+            }
+            throwIfAborted(signal);
+            this.patch(job, { phase: 'connecting', progress: 0 });
             const t1 = this.now();
             try {
-              return await this.transport.uploadToCloudinary(
-                intent, image, (fraction) => this.setProgress(job, 10 + fraction * 85), signal
+              const response = await this.transport.uploadToCloudinary(
+                intent, image, (fraction) => this.setTransferProgress(job, fraction), signal
               );
+              return { intent, response };
             } catch (error) {
-              if (!isAbortError(error) && this.transport.reportFailure) {
-                const failure = toUploadError(error);
-                void this.transport.reportFailure(job.orderId, intent, failure.code, failure.message).catch(() => {});
-              }
+              if (error instanceof EvidenceUploadError && error.code === 'INTENT_EXPIRED') job.intentExpired = true;
               throw error;
             } finally {
               this.patchTimings(job, { uploadMs: this.now() - t1 });
             }
           });
-          job.uploaded = { intent, response };
         }
 
         throwIfAborted(signal);
-        this.patch(job, { state: 'UPLOADING', phase: 'saving', progress: 96 });
+        this.patch(job, { state: 'UPLOADING', phase: 'saving', progress: 100 });
         const t2 = this.now();
         try {
-          result = await this.transport.commit(job.orderId, job.uploaded.intent, job.uploaded.response, job.description);
-        } catch (error) {
-          const failure = toUploadError(error);
-          // A rejected commit (bad signature, wrong slot…) will never succeed with the same
-          // upload — the next retry must upload again instead of re-committing.
-          if (!failure.retryable) job.uploaded = undefined;
-          throw error;
+          result = await this.transport.commit(job.orderId, job.uploaded.intent, job.uploaded.response, job.description, signal);
         } finally {
           this.patchTimings(job, { commitMs: this.now() - t2 });
         }
       }
 
+      throwIfAborted(signal);
+      if (result.superseded) throw new EvidenceUploadError('SUPERSEDED', 'A newer photo was selected for this slot.');
+      if (!result.photoUrl) throw new EvidenceUploadError('SAVE_NOT_CONFIRMED', 'The server did not confirm that the photo was saved.');
       job.image = undefined;
+      job.uploaded = undefined;
       this.patch(job, {
         state: 'SUCCESS',
         phase: 'done',
@@ -550,9 +572,9 @@ export class EvidenceUploadQueue {
       }
       const error = toUploadError(raw);
 
-      if (error.code === 'DIRECT_UPLOAD_UNAVAILABLE' && this.directUpload && this.transport.uploadViaServer) {
+      if (error.code === 'DIRECT_UPLOAD_UNAVAILABLE' && !job.intent && this.transport.uploadViaServer) {
+        if (this.directUpload) this.logger.warn('[EVIDENCE-UPLOAD] Direct Cloudinary upload unavailable; switching to server upload.');
         this.directUpload = false;
-        this.logger.warn('[EVIDENCE-UPLOAD] Direct Cloudinary upload unavailable; switching to server upload.');
         return this.run(job);
       }
       if (error.code === 'STALLED') {
@@ -582,6 +604,9 @@ export class EvidenceUploadQueue {
       }
 
       const failure = { code: error.code, message: error.message };
+      if (job.intent && !job.uploaded && error.code !== 'SUPERSEDED') {
+        void this.transport.reportFailure?.(job.orderId, job.intent, error.code, error.message).catch(() => {});
+      }
       this.patch(job, {
         state: 'FAILED',
         phase: 'failed',
@@ -719,11 +744,12 @@ export class EvidenceUploadQueue {
     };
   }
 
-  private setProgress(job: Job, value: number) {
-    const progress = Math.max(0, Math.min(95, Math.round(value)));
+  private setTransferProgress(job: Job, fraction: number) {
+    const progress = Math.min(100, Math.floor(fraction * 100));
+    const phase = progress === 100 ? 'processing' : 'uploading';
     const current = this.items.get(job.key);
-    if (!current || current.progress === progress) return;
-    this.patch(job, { progress });
+    if (!current || (current.phase === phase && current.progress === progress)) return;
+    this.patch(job, { progress, phase });
   }
 
   private patchTimings(job: Job, timings: EvidenceUploadItem['timings']) {

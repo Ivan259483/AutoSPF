@@ -14,6 +14,7 @@ import {
 } from './upload-queue';
 
 const DEFAULT_STALL_MS = 20_000;
+const CONNECT_WAIT_MS = 10_000;
 /** After the last byte is sent, Cloudinary ingests and responds; allow for that separately. */
 const RESPONSE_WAIT_MS = 30_000;
 
@@ -48,38 +49,46 @@ export function uploadEvidenceToCloudinary(
       complete();
     };
 
-    const arm = (ms: number, code: 'STALLED' | 'TIMEOUT') => {
+    let bytesSent = 0;
+    const connectionError = () => new EvidenceUploadError(
+      'CLOUDINARY_UNREACHABLE',
+      'Could not connect to photo storage. Check your connection and retry.',
+      { retryable: false }
+    );
+    const arm = (ms: number, error: () => EvidenceUploadError) => {
       if (watchdog) clearTimeout(watchdog);
       watchdog = setTimeout(() => {
+        finish(() => reject(error()));
         xhr.abort();
-        finish(() => reject(new EvidenceUploadError(
-          code,
-          code === 'STALLED'
-            ? `Upload stalled — no progress for ${Math.round(stallMs / 1000)} seconds.`
-            : 'Cloudinary did not respond in time.',
-          { retryable: true }
-        )));
       }, ms);
     };
 
     const onAbort = () => {
-      xhr.abort();
       finish(() => reject(new DOMException('Aborted', 'AbortError')));
+      xhr.abort();
     };
     signal.addEventListener('abort', onAbort, { once: true });
 
     xhr.open('POST', intent.uploadUrl);
     xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && event.total > 0) onProgress(Math.min(1, event.loaded / event.total));
-      arm(stallMs, 'STALLED');
+      if (settled || event.loaded <= bytesSent) return;
+      bytesSent = event.loaded;
+      onProgress(event.lengthComputable && event.total > 0 ? Math.min(1, bytesSent / event.total) : 0);
+      arm(stallMs, () => new EvidenceUploadError('STALLED', 'The photo transfer stopped making progress.'));
     };
     xhr.upload.onload = () => {
+      if (settled) return;
+      bytesSent = Math.max(1, bytesSent);
       onProgress(1);
-      arm(RESPONSE_WAIT_MS, 'TIMEOUT');
+      arm(RESPONSE_WAIT_MS, () => new EvidenceUploadError('TIMEOUT', 'Cloudinary did not confirm the photo in time.'));
     };
-    xhr.onerror = () => finish(() => reject(
-      new EvidenceUploadError('NETWORK', 'Network error while uploading to Cloudinary.', { status: 0, retryable: true })
+    const onNetworkError = () => finish(() => reject(
+      bytesSent === 0
+        ? connectionError()
+        : new EvidenceUploadError('NETWORK', 'The connection to photo storage was interrupted.', { status: 0 })
     ));
+    xhr.onerror = onNetworkError;
+    xhr.onabort = onNetworkError;
     xhr.onload = () => finish(() => {
       let body: any = null;
       try {
@@ -112,7 +121,7 @@ export function uploadEvidenceToCloudinary(
     for (const [name, value] of Object.entries(intent.fields)) form.append(name, String(value));
     form.append('file', image.blob, `${intent.slot}.${extensionFor(image.mimeType)}`);
 
-    arm(stallMs, 'STALLED');
+    arm(CONNECT_WAIT_MS, connectionError);
     xhr.send(form);
   });
 }

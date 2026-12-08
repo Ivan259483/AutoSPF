@@ -1582,15 +1582,19 @@ function QCGateChecklistPanel({
 }
 
 function uploadStatusLabel(item?: EvidenceUploadItem): string {
-  if (!item) return 'Uploading...';
+  if (!item) return 'Preparing';
   if (item.state === 'RETRY' && item.phase === 'waiting') return 'Retrying…';
   switch (item.phase) {
     case 'optimizing':
       return 'Optimizing';
     case 'signing':
       return 'Preparing';
+    case 'connecting':
+      return 'Connecting to photo storage';
     case 'uploading':
-      return `Uploading ${item.progress}%`;
+      return item.progress > 0 ? `Uploading ${item.progress}%` : 'Uploading';
+    case 'processing':
+      return 'Confirming upload';
     case 'saving':
       return 'Saving';
     default:
@@ -1668,7 +1672,10 @@ function CurrentGateCard({
   const uploadLockedReason = viewerIsQualityChecker && assignedQcId && viewer?.id && assignedQcId !== String(viewer.id)
     ? `Assigned to ${job.technician && !['Assigned', 'Unassigned'].includes(job.technician) ? job.technician : 'another Quality Checker'} — only the assigned Quality Checker can upload evidence for this order.`
     : null;
-  const failedSlotKeys = slotRows.filter((slot) => failedSlots[slot]);
+  const failedSlotKeys = slotRows.filter((slot) => {
+    const item = uploadItems.get(slot);
+    return item ? item.state === 'FAILED' && item.retryable : failedSlots[slot];
+  });
   const openSlotCount = slotRows.filter(
     (slot) => !mediaRepresentsSavedPhoto(getMediaForSlot(mediaList, currentStage, slot)) && !uploadingSlots[slot] && !previewUrls[slot]
   ).length;
@@ -1822,7 +1829,7 @@ function CurrentGateCard({
    * with a Retry affordance instead of silently reverting to "Photo saved"/empty.
    */
   const runSlotUpload = useCallback(
-    async (slot: StaffGateSlotKey, file: File, options?: { retry?: boolean }) => {
+    async (slot: StaffGateSlotKey, file?: File, options?: { retry?: boolean }) => {
       if (inFlightSlotsRef.current[slot]) return;
       clearSlotFailure(slot);
       setBrokenImageSlots((current) => {
@@ -1832,10 +1839,11 @@ function CurrentGateCard({
         return next;
       });
 
-      const previewUrl = URL.createObjectURL(file);
       inFlightSlotsRef.current[slot] = true;
-      failedFilesRef.current[slot] = file;
-      setSlotPreview(slot, previewUrl);
+      if (file && (!options?.retry || !previewUrlsRef.current[slot])) {
+        failedFilesRef.current[slot] = file;
+        setSlotPreview(slot, URL.createObjectURL(file));
+      }
       setUploadingSlots((current) => ({ ...current, [slot]: true }));
 
       let result: QCStagePhotoUploadResult = { success: false };
@@ -1923,7 +1931,7 @@ function CurrentGateCard({
 
   const retrySlotUpload = (slot: StaffGateSlotKey) => {
     const file = failedFilesRef.current[slot];
-    if (!file || inFlightSlotsRef.current[slot]) return;
+    if (!file && !uploadItems.get(slot)?.retryable) return;
     // Reuses the already-optimized photo and, if Cloudinary already has it, only re-commits.
     void runSlotUpload(slot, file, { retry: true });
   };
@@ -2085,14 +2093,15 @@ function CurrentGateCard({
           const filled = mediaRepresentsSavedPhoto(entry);
           const previewUrl = previewUrls[slot];
           const displayUrl = resolveEvidenceImageUrl(entry, previewUrl);
-          const failed = !!failedSlots[slot];
+          const uploadItem = uploadItems.get(slot);
+          const failed = uploadItem ? uploadItem.state === 'FAILED' : !!failedSlots[slot];
+          const canRetry = uploadItem?.retryable ?? Boolean(failedFilesRef.current[slot]);
           const brokenImage = !!brokenImageSlots[slot] && !failed;
           const canRenderImage = Boolean(displayUrl);
-          const hasVisual = filled || Boolean(previewUrl) || failed;
-          const uploadItem = uploadItems.get(slot);
           // The queue outlives this card, so an upload still shows after a remount.
           const uploading = !!uploadingSlots[slot]
             || Boolean(uploadItem && uploadItem.state !== 'SUCCESS' && uploadItem.state !== 'FAILED');
+          const hasVisual = filled || Boolean(previewUrl) || failed || uploading;
           const removing = !!removingSlots[slot];
           const saved = !!successfulSlots[slot];
           const pending = !previewUrl && !failed && Boolean(entry?.photoPending) && displayUrl.startsWith('data:');
@@ -2177,9 +2186,11 @@ function CurrentGateCard({
                       ) : (
                         <ImageIcon className="h-7 w-7" strokeWidth={1.75} />
                       )}
-                      <span className="text-[10px] font-bold leading-snug text-slate-500">
-                        {detailsLoading ? 'Loading saved photo...' : 'Photo saved'}
-                      </span>
+                      {filled && !uploading && !failed ? (
+                        <span className="text-[10px] font-bold leading-snug text-slate-500">
+                          {detailsLoading ? 'Loading saved photo...' : 'Photo saved'}
+                        </span>
+                      ) : null}
                     </div>
                   )}
                   {uploading ? (
@@ -2188,7 +2199,7 @@ function CurrentGateCard({
                       <span className="text-[10px] font-black uppercase tracking-[0.1em] tabular-nums">
                         {uploadStatusLabel(uploadItem)}
                       </span>
-                      {uploadItem ? (
+                      {uploadItem?.phase === 'uploading' && uploadItem.progress > 0 ? (
                         <div className="absolute inset-x-3 bottom-3 h-1.5 overflow-hidden rounded-full bg-white/30">
                           <div
                             className="h-full rounded-full bg-white transition-[width] duration-200"
@@ -2202,14 +2213,25 @@ function CurrentGateCard({
                     <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-slate-950/60 px-3 text-center text-white">
                       <AlertTriangle className="h-5 w-5" strokeWidth={2} />
                       <span className="text-[10px] font-bold leading-snug">
-                        {failed ? 'Upload failed' : 'Unable to load photo'}
+                        {failed
+                          ? uploadItem?.error?.code === 'CLOUDINARY_UNREACHABLE'
+                            ? 'Could not connect to photo storage'
+                            : uploadItem?.error?.code === 'UNSUPPORTED_IMAGE'
+                              ? 'Choose a JPG, PNG, or WebP photo'
+                              : 'Upload failed'
+                          : 'Unable to load photo'}
                       </span>
                       <button
                         type="button"
-                        onClick={() => (failed ? retrySlotUpload(slot) : retryImageLoad(slot))}
+                        onClick={() => {
+                          if (!failed) retryImageLoad(slot);
+                          else if (canRetry) retrySlotUpload(slot);
+                          else triggerUpload(slot);
+                        }}
+                        disabled={failed && (readOnly || Boolean(uploadLockedReason))}
                         className="rounded-full bg-white px-2.5 py-1 text-[9px] font-black uppercase tracking-[0.08em] text-slate-900"
                       >
-                        Retry
+                        {failed && !canRetry ? 'Choose photo' : 'Retry'}
                       </button>
                     </div>
                   ) : null}

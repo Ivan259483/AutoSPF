@@ -19,7 +19,7 @@ function initialUploadConcurrency(): number {
   const connection = typeof navigator !== 'undefined' ? (navigator as any).connection : null;
   const effectiveType = String(connection?.effectiveType || '');
   if (connection?.saveData || ['slow-2g', '2g', '3g'].includes(effectiveType)) return 2;
-  return 5;
+  return 3;
 }
 
 const directUpload = String(import.meta.env.VITE_EVIDENCE_DIRECT_UPLOAD ?? 'true').toLowerCase() !== 'false';

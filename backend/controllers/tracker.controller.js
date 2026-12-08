@@ -169,12 +169,16 @@ async function settleReadyPickupQueue(orderId, { removed = false } = {}) {
   }
 }
 
-async function buildMediaResponse(orderId, stage, slot) {
+async function buildMediaResponse(orderId, stage, slot, evidenceId) {
   const light = await loadOrderForTrackerEmit(orderId);
   const trackerStageMedia = buildResponsiveTrackerMedia(light?.trackerStageMedia);
-  const savedMedia = [...trackerStageMedia].reverse().find((entry) => (
-    entry.stage === stage && (!slot || normalizePhotoSlot(entry.slot, entry.stage) === slot)
-  ));
+  const savedMedia = evidenceId
+    ? buildResponsiveTrackerMedia(
+      light?.trackerStageMedia?.filter((entry) => String(entry?.evidenceId) === String(evidenceId))
+    )[0]
+    : [...trackerStageMedia].reverse().find((entry) => (
+      entry.stage === stage && (!slot || normalizePhotoSlot(entry.slot, entry.stage) === slot)
+    ));
   return { trackerStageMedia, savedMedia };
 }
 
@@ -331,8 +335,9 @@ export const commitStageEvidence = async (req, res, next) => {
 
     const { trackerStageMedia, savedMedia } = await timeOperation(
       { req, res, kind: 'db', name: 'stageEvidence.commit.response' },
-      () => buildMediaResponse(order._id, record.stage, record.slot)
+      () => buildMediaResponse(order._id, record.stage, record.slot, record._id)
     );
+    const superseded = result.superseded || !savedMedia;
 
     res.json({
       success: true,
@@ -340,15 +345,15 @@ export const commitStageEvidence = async (req, res, next) => {
         id: String(order._id),
         evidenceId: String(record._id),
         status: record.status,
-        superseded: result.superseded,
+        superseded,
         alreadyCommitted: result.alreadyCommitted,
-        photoUrl: result.photoUrl,
+        photoUrl: savedMedia?.photoUrl,
         savedMedia,
         trackerStageMedia,
       },
     });
 
-    if (!result.superseded && !result.alreadyCommitted) {
+    if (!superseded && !result.alreadyCommitted) {
       runEvidencePostProcessing(req, {
         orderId: order._id,
         orderNumber: order.orderNumber,

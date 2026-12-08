@@ -142,7 +142,7 @@ test('retry re-sends only the failed photo and reuses its optimized image', asyn
   const retried = await queue.retry(leftKey);
   assert.equal(retried.success, true);
   assert.equal(fake.calls.optimize.filter((label) => label === 'left').length, 1, 'image is not re-optimized');
-  assert.deepEqual(fake.calls.intents.at(-1), ['left'], 'only the failed slot is re-signed');
+  assert.equal(fake.calls.intents.length, 1, 'the failed slot reuses its signed attempt');
   assert.equal(fake.calls.uploads.length, 6, 'five first attempts + one retry');
   assert.equal(queue.get(leftKey)!.attempt, 2);
 });
@@ -178,6 +178,36 @@ test('transient failures auto-retry and pass through the RETRY state', async () 
   assert.equal(outcome.success, true);
   assert.ok(states.has('RETRY'));
   assert.equal(queue.get(key)!.autoRetries, 1);
+  assert.equal(fake.calls.intents.length, 1);
+  assert.deepEqual(fake.calls.failures, [], 'intermediate network errors do not write a new ledger state');
+});
+
+test('an unreachable upload host fails independently and a manual retry reuses the intent', async () => {
+  const fake = createFakeTransport();
+  fake.transport.uploadToCloudinary = async (intent) => {
+    fake.calls.uploads.push(intent.attemptId);
+    throw new EvidenceUploadError('CLOUDINARY_UNREACHABLE', 'Cannot connect', { retryable: false });
+  };
+  const queue = new EvidenceUploadQueue(fake.transport, baseOptions);
+  const key = evidenceUploadKey(ORDER, 'received', 'front');
+  const states: Array<[string, number]> = [];
+  queue.subscribe(() => {
+    const item = queue.get(key);
+    if (item) states.push([item.phase, item.progress]);
+  });
+
+  const result = await queue.enqueue({ orderId: ORDER, stage: 'received', slot: 'front', file: file('front') });
+  assert.equal(result.error?.code, 'CLOUDINARY_UNREACHABLE');
+  assert.equal(fake.calls.uploads.length, 1);
+  assert.equal(queue.get(key)?.retryable, true, 'manual retry remains available');
+  assert.ok(states.some(([phase]) => phase === 'connecting'));
+  assert.ok(states.every(([, progress]) => progress === 0), 'progress does not appear before bytes are sent');
+
+  await queue.retry(key);
+  assert.equal(fake.calls.intents.length, 1);
+  assert.equal(fake.calls.uploads.length, 2);
+  assert.equal(fake.calls.uploads[0], fake.calls.uploads[1]);
+  assert.deepEqual(fake.calls.commits, []);
 });
 
 test('authorization failures are not auto-retried', async () => {

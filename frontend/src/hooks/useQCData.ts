@@ -558,7 +558,7 @@ export function useQCData({
   const patchJobTrackerMedia = useCallback(
     (
       orderId: string,
-      media: QCTrackerStageMedia[],
+      media: QCTrackerStageMedia[] | ((previous: QCTrackerStageMedia[]) => QCTrackerStageMedia[]),
       payload?: {
         status?: string;
         serviceTrackingStage?: string | null;
@@ -570,7 +570,7 @@ export function useQCData({
         updatedAt?: string;
       }
     ) => {
-      if (!orderId || media.length === 0) return;
+      if (!orderId || (Array.isArray(media) && media.length === 0)) return;
 
       setJobs((current) => {
         let changed = false;
@@ -579,7 +579,7 @@ export function useQCData({
           changed = true;
           return {
             ...job,
-            trackerStageMedia: media,
+            trackerStageMedia: typeof media === 'function' ? media(job.trackerStageMedia || []) : media,
             ...(payload?.status !== undefined ? { orderStatus: payload.status } : {}),
             ...(payload?.serviceTrackingStage !== undefined
               ? { serviceTrackingStage: payload.serviceTrackingStage }
@@ -1044,15 +1044,11 @@ export function useQCData({
             }
 
             const commit = (outcome.result || {}) as { trackerStageMedia?: unknown; savedMedia?: unknown; photoUrl?: string };
-            let trackerStageMedia = normalizeQcTrackerMediaList(commit.trackerStageMedia);
+            const trackerStageMedia = normalizeQcTrackerMediaList(commit.trackerStageMedia);
             const savedMedia = normalizeQcTrackerMediaEntry(commit.savedMedia)
               || findSavedTrackerMedia(trackerStageMedia, payload.stage, payload.slot);
-            if (trackerStageMedia.length > 0) {
-              patchJobTrackerMedia(orderId, trackerStageMedia);
-            } else if (savedMedia) {
-              const currentJob = jobsRef.current.find((job) => String(job.id) === String(orderId));
-              trackerStageMedia = upsertTrackerMediaList(currentJob?.trackerStageMedia || [], savedMedia);
-              patchJobTrackerMedia(orderId, trackerStageMedia);
+            if (savedMedia) {
+              patchJobTrackerMedia(orderId, (current) => upsertTrackerMediaList(current, savedMedia));
             }
             qcRequestCache.delete(`qc-job-detail:${orderId}`);
             return {

@@ -66,12 +66,12 @@ export const evidenceUploadTransport: EvidenceUploadTransport = {
 
   uploadToCloudinary: (intent, image, onProgress, signal) => uploadEvidenceToCloudinary(intent, image, onProgress, signal),
 
-  async commit(orderId, intent, response, description) {
+  async commit(orderId, intent, response, description, signal) {
     try {
       const res = await api.post(
         `/orders/${orderId}/stage-evidence/${intent.evidenceId}/commit`,
         { attemptId: intent.attemptId, ...response, ...(description ? { description } : {}) },
-        { ...QUIET, timeout: API_REQUEST_TIMEOUT_MS } as any
+        { ...QUIET, timeout: API_REQUEST_TIMEOUT_MS, signal } as any
       );
       return (res.data?.data || {}) as EvidenceCommitResult;
     } catch (error) {
