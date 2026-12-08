@@ -31,7 +31,7 @@ import {
 import ARModal from '@/components/webar/ARModal';
 import { getPublicApiOrigin, normalizeApiOrigin } from '@/lib/publicApiOrigin';
 
-type Severity = 'high' | 'medium' | 'low';
+type Severity = 'unassessed' | 'high' | 'medium' | 'low';
 
 type WebARDamage = {
   id: string;
@@ -75,6 +75,7 @@ type ScanLineItem = {
 };
 
 type ScanEstimate = {
+  reviewRequired?: boolean;
   formattedTotal?: string;
   formattedSubtotal?: string;
   totalEstimate?: number;
@@ -206,7 +207,8 @@ function formatPhp(value: number) {
 }
 
 function fallbackEstimate(damages: WebARDamage[]) {
-  const bands: Record<Severity, [number, number]> = {
+  if (damages.some(d => d.severity === 'unassessed')) return 'Pending technician inspection';
+  const bands: Partial<Record<Severity, [number, number]>> = {
     high: [12000, 23000],
     medium: [8000, 18000],
     low: [3500, 9000],
@@ -214,7 +216,7 @@ function fallbackEstimate(damages: WebARDamage[]) {
 
   const totals = damages.reduce(
     (acc, damage) => {
-      const [min, max] = bands[damage.severity || 'medium'] || bands.medium;
+      const [min, max] = bands[damage.severity || 'medium'] || bands.medium!;
       return { min: acc.min + min, max: acc.max + max };
     },
     { min: 0, max: 0 }
@@ -231,6 +233,7 @@ function severityClass(severity: string | undefined) {
 }
 
 function severityLabel(severity: string | undefined) {
+  if (severity === 'unassessed') return 'Pending review';
   if (severity === 'high') return 'High';
   if (severity === 'low') return 'Low';
   return 'Medium';
@@ -633,6 +636,7 @@ export default function ScanResultsPage() {
   }, [damages, scan?.estimate]);
 
   const lineItems = useMemo(() => {
+    if (scan?.estimate?.reviewRequired || damages.some(d => d.severity === 'unassessed')) return [];
     if (scan?.estimate?.lineItems?.length) {
       return scan.estimate.lineItems.map((line, index) => ({
         id: line.id || `line_${index + 1}`,
@@ -650,7 +654,7 @@ export default function ScanResultsPage() {
       severity: damage.severity || 'medium',
       amount: fallbackEstimate([damage]),
     }));
-  }, [damages, scan?.estimate?.lineItems]);
+  }, [damages, scan?.estimate]);
 
   const previewImageUrl = scan?.imageUrls?.[0] || null;
 
@@ -785,7 +789,7 @@ export default function ScanResultsPage() {
               <p className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">Recommended estimate</p>
               <p className="mt-2 text-3xl font-semibold tracking-tight">{estimateText}</p>
               <p className="mt-2 text-sm text-slate-600">
-                {scan?.estimate?.recommendedPackage?.name || scan?.recommendedPackage || session?.recommendedPackage || 'AutoSPF+ repair package'}
+                {scan?.estimate?.recommendedPackage?.name || scan?.recommendedPackage || session?.recommendedPackage || 'Pending shop assessment'}
               </p>
             </div>
 

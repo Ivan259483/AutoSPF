@@ -13,7 +13,8 @@
 import type { AiScanInputImage } from '@/services/api/aiService';
 import type { VehicleAngle } from './types';
 
-export type GuidedViewId = VehicleAngle;
+export type GuidedViewId = VehicleAngle | `unspecified_${number}`;
+export const isUnspecifiedView = (id: string) => /^unspecified_[1-5]$/.test(id);
 
 export type GuidedViewStatus =
   | 'pending'
@@ -50,10 +51,10 @@ const GUIDED_VIEW_LABELS: Record<string, string> = Object.fromEntries(
 );
 
 export const getGuidedViewLabel = (viewId: string): string =>
-  GUIDED_VIEW_LABELS[viewId] || viewId || 'View';
+  isUnspecifiedView(viewId) ? `Photo ${viewId.slice(-1)} · Unspecified` : GUIDED_VIEW_LABELS[viewId] || viewId || 'Unspecified';
 
 export const isGuidedViewId = (value: string): value is GuidedViewId =>
-  Object.prototype.hasOwnProperty.call(GUIDED_VIEW_LABELS, value);
+  isUnspecifiedView(value) || Object.prototype.hasOwnProperty.call(GUIDED_VIEW_LABELS, value);
 
 /**
  * Default damage-area hint for a guided view. Lives here, next to the view
@@ -97,18 +98,26 @@ export const createGuidedCaptureSet = (): GuidedCaptureSet =>
  * Attach (or replace) the image for one guided view. Every other view is left
  * exactly as it was, so retaking one bad angle never disturbs the rest.
  */
+export const nextUnspecifiedView = (set: GuidedCaptureSet): GuidedViewId | null => {
+  for (let i = 1; i <= MAX_GUIDED_VIEWS; i++) {
+    const id = `unspecified_${i}` as const;
+    if (!set[id]?.image) return id;
+  }
+  return null;
+};
+
 export const setGuidedViewImage = (
   set: GuidedCaptureSet,
   viewId: GuidedViewId,
   image: AiScanInputImage
 ): GuidedCaptureSet => {
-  if (!set[viewId]) return set;
+  if (!set[viewId]?.image && countReadyGuidedViews(set) >= MAX_GUIDED_VIEWS) return set;
   return {
     ...set,
     [viewId]: {
-      ...set[viewId],
+      viewId, label: getGuidedViewLabel(viewId),
       status: 'ready',
-      image: { ...image, angle: viewId, selectedDamageArea: image.selectedDamageArea || getDefaultDamageArea(viewId) },
+      image: { ...image, angle: viewId },
     },
   };
 };
@@ -126,8 +135,7 @@ export const clearGuidedViewImage = (
 
 /** Views that hold an image, always in the canonical GUIDED_VIEWS order. */
 export const getReadyGuidedViews = (set: GuidedCaptureSet): GuidedViewCapture[] =>
-  GUIDED_VIEWS
-    .map((view) => set[view.id])
+  Object.values(set)
     .filter((entry): entry is GuidedViewCapture & { image: AiScanInputImage } =>
       Boolean(entry && entry.image));
 
@@ -176,9 +184,9 @@ export const getGuidedViewStatusLabel = (status: GuidedViewStatus): string =>
 export const createGuidedViewProgress = (
   images: Pick<AiScanInputImage, 'angle'>[]
 ): GuidedViewProgress[] =>
-  images.map((image) => {
+  images.map((image, index) => {
     const viewId: GuidedViewId =
-      image.angle && isGuidedViewId(image.angle) ? image.angle : 'close_up';
+      image.angle && isGuidedViewId(image.angle) ? image.angle : `unspecified_${index + 1}`;
     return {
       viewId,
       label: getGuidedViewLabel(viewId),

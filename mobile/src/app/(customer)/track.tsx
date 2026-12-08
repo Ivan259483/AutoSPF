@@ -31,14 +31,12 @@ import { Ionicons } from '@expo/vector-icons';
 import { PageSkeleton as LoadingPageSkeleton, PremiumLoader } from '@/components/ui/loading';
 import { MotionModal } from '@/components/ui/MotionOverlay';
 import Animated, {
-  FadeIn,
   FadeInDown,
   useSharedValue,
   useAnimatedStyle,
   useAnimatedProps,
   useReducedMotion,
   cancelAnimation,
-  withDelay,
   withRepeat,
   withTiming,
   withSequence,
@@ -50,18 +48,16 @@ import { bookingService } from '@/services/api/bookingService';
 import { getApiErrorMessage } from '@/services/api/client';
 import AnimatedHeader from '@/components/ui/AnimatedHeader';
 import type { BookingRecord } from '@/services/api/types';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRealtimeSync } from '@/hooks/useRealtimeSync';
-import { useCustomerBookings } from '@/hooks/useCustomerBookings';
-import { isDefaultTrackBookingRow } from '@/utils/customerBookingLifecycle';
+import { CUSTOMER_BOOKINGS_QUERY_KEY, useCustomerBookings } from '@/hooks/useCustomerBookings';
+import { useCustomerCompletionSummary } from '@/hooks/useCustomerCompletionSummary';
+import { bookingShowsDefaultTracker, pickCustomerCurrentBooking } from '@/utils/customerBookingLifecycle';
 import {
   bookingHasCompletedCustomerHandover,
   bookingIsReadyForPickup,
-  bookingIsTerminalForLiveTracker,
-  bookingShowsCustomerLiveTracker,
   bookingTrackingIsCompleted,
-  pickCustomerCompletedTrackerBooking,
-  pickCustomerLiveTrackerBooking,
+  customerTrackingCompletionTime,
 } from '@/utils/customer-live-tracker-pick';
 import {
   getCustomerStageSlotPhotos,
@@ -173,18 +169,20 @@ function hasTrackerStageMediaField(booking: unknown): boolean {
   );
 }
 
+function trackerLifecyclePatch(payload: BookingRecord): Partial<BookingRecord> {
+  return Object.fromEntries(TRACKING_LIFECYCLE_FIELDS
+    .filter(field => payload[field] !== undefined)
+    .map(field => [field, payload[field]]));
+}
+
 function mergeTrackerMediaPayload(
   booking: BookingRecord | null,
   payload: BookingRecord | null | undefined
 ): BookingRecord | null {
   if (!booking || !payload) return booking;
   // A slow GET must never reopen tracking that the backend already ended.
-  const lifecycle: Partial<BookingRecord> = {};
-  if (!(bookingHasCompletedCustomerHandover(booking) && !bookingHasCompletedCustomerHandover(payload))) {
-    for (const field of TRACKING_LIFECYCLE_FIELDS) {
-      if (payload[field] !== undefined) (lifecycle as Record<string, unknown>)[field] = payload[field];
-    }
-  }
+  const lifecycle = bookingHasCompletedCustomerHandover(booking) && !bookingHasCompletedCustomerHandover(payload)
+    ? {} : trackerLifecyclePatch(payload);
   return {
     ...booking,
     ...lifecycle,
@@ -1092,205 +1090,81 @@ const tl = StyleSheet.create({
   },
 });
 
-// ─── History Card ─────────────────────────────────────────────────────────────
-function HistoryCard({ booking, index }: { booking: BookingRecord; index: number }) {
-  const service = booking.serviceName || booking.serviceType || 'Service';
-  const date    = booking.bookingDate || (booking as any).date || '';
-  const isDone  = ['completed', 'paid', 'released'].includes(booking.status);
-
+function CompletedTrackerSummary({ booking, onDocuments, onDone, isDismissing }: {
+  booking: BookingRecord;
+  onDocuments: () => void;
+  onDone?: () => void;
+  isDismissing?: boolean;
+}) {
+  const invoiceId = booking.customerReceiptInvoiceId;
+  const details = [
+    { label: 'Completed', value: formatCompletedAt(customerTrackingCompletionTime(booking)) },
+    ...(invoiceId ? [{ label: 'Receipt', value: invoiceId }] : []),
+    { label: 'Reference', value: getBookingReferenceLabel(booking) },
+  ];
   return (
-    <Animated.View entering={FadeInDown.delay(150 + index * 50).duration(200)}>
-      <View style={hc.card}>
-        <View style={hc.row}>
-          <View style={[hc.icon, { backgroundColor: isDone ? C.greenDim : 'rgba(239,68,68,0.08)' }]}>
-            <Ionicons
-              name={isDone ? 'checkmark-circle' : 'close-circle'}
-              size={18}
-              color={isDone ? C.green : '#EF4444'}
-            />
-          </View>
-          <View style={{ flex: 1 }}>
-            <Text style={hc.service}>{service}</Text>
-            <Text style={hc.date}>{date}</Text>
-          </View>
-          <View style={[hc.pill, { backgroundColor: isDone ? C.greenDim : 'rgba(239,68,68,0.08)' }]}>
-            <Text style={[hc.pillText, { color: isDone ? C.green : '#EF4444' }]}>
-              {isDone ? 'Done' : 'Cancelled'}
-            </Text>
-          </View>
+    <Animated.View
+      entering={FadeInDown.delay(80).duration(220)}
+      style={[s.stageCard, s.stageCardComplete]}
+      testID={onDone ? 'customer-service-complete-card' : undefined}
+    >
+      <View style={s.stageTopRow}>
+        <View style={{ flex: 1 }}>
+          <Text style={s.stageEyebrow}>{onDone ? 'SERVICE COMPLETE' : 'FINAL STATUS'}</Text>
+          <Text style={[s.stageTitle, s.stageTitleComplete]}>
+            {trackerKey(booking.status) === 'released' ? 'Released' : 'Completed'}
+          </Text>
         </View>
+        <Ionicons name="checkmark-circle" size={30} color={C.green} />
       </View>
+      {onDone && <Text style={s.stageDescription}>Your service timeline and photos are available in Service History.</Text>}
+      <View style={[s.stageMetaRow, s.stageMetaRowFit]}>
+        {details.map(({ label, value }) => (
+          <View key={label} style={[s.stageMetaItem, s.stageMetaItemFit]}>
+            <Text style={s.stageMetaLabel}>{label}</Text>
+            <Text style={[s.stageMetaValue, s.stageMetaValueFit]} numberOfLines={1}>{value}</Text>
+          </View>
+        ))}
+      </View>
+      <TouchableOpacity style={s.completionLink} accessibilityRole="button" onPress={onDocuments}>
+        <Text style={s.completionLinkText}>{invoiceId ? 'View Receipt & Invoice' : 'View Payments'}</Text>
+        <Ionicons name="receipt-outline" size={15} color={C.orange} />
+      </TouchableOpacity>
+      {onDone && (
+        <TouchableOpacity
+          style={[s.emptyBtn, s.completionDone]}
+          accessibilityRole="button"
+          disabled={isDismissing}
+          onPress={onDone}
+        >
+          <Text style={s.emptyBtnText}>Done</Text>
+        </TouchableOpacity>
+      )}
     </Animated.View>
   );
 }
-
-const hc = StyleSheet.create({
-  card:     { backgroundColor: C.surface, borderRadius: 12, borderWidth: 1, borderColor: C.border, padding: 14 },
-  row:      { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  icon:     { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-  service:  { fontSize: 13, fontWeight: '600', color: C.text },
-  date:     { fontSize: 11, color: C.textMut, marginTop: 2 },
-  pill:     { borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3 },
-  pillText: { fontSize: 10, fontWeight: '700' },
-});
-
-// ─── Service Complete Screen ──────────────────────────────────────────────────
-function ServiceCompleteCard({
-  booking,
-  countdown,
-  onViewSummary,
-}: {
-  booking: any;
-  countdown: number;
-  onViewSummary: () => void;
-}) {
-  const reducedMotion = useReducedMotion();
-  const checkScale = useSharedValue(0.4);
-  const ringScale  = useSharedValue(0.6);
-  const pulse      = useSharedValue(1);
-
-  useEffect(() => {
-    if (reducedMotion) {
-      checkScale.value = 1;
-      ringScale.value = 1;
-      pulse.value = 1;
-      return;
-    }
-    checkScale.value = withTiming(1, { duration: 500, easing: Easing.out(Easing.back(1.8)) });
-    ringScale.value  = withTiming(1, { duration: 600, easing: Easing.out(Easing.cubic) });
-    pulse.value = withDelay(
-      600,
-      withRepeat(
-        withSequence(
-          withTiming(1.07, { duration: 1400, easing: Easing.inOut(Easing.ease) }),
-          withTiming(1,    { duration: 1400, easing: Easing.inOut(Easing.ease) }),
-        ),
-        -1,
-        true,
-      ),
-    );
-    return () => {
-      cancelAnimation(checkScale);
-      cancelAnimation(ringScale);
-      cancelAnimation(pulse);
-    };
-  }, [checkScale, pulse, reducedMotion, ringScale]);
-
-  const checkStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: checkScale.value * pulse.value }],
-  }));
-  const ringStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: ringScale.value }],
-    opacity: ringScale.value,
-  }));
-
-  const orderNum = (() => {
-    if (booking?.orderNumber) return `ORD-${booking.orderNumber}`;
-    const raw = booking?._id || booking?.id || '';
-    return raw ? `ORD-${String(raw).slice(-8).toUpperCase()}` : '';
-  })();
-
-  return (
-    <View style={sc.container}>
-      <Animated.View entering={FadeIn.duration(350)} style={sc.card}>
-
-        {/* Animated green checkmark */}
-        <Animated.View style={ringStyle}>
-          <View style={sc.ringOuter}>
-            <Animated.View style={checkStyle}>
-              <Ionicons name="checkmark-circle" size={84} color={C.green} />
-            </Animated.View>
-          </View>
-        </Animated.View>
-
-        {/* Text block */}
-        <View style={sc.textBlock}>
-          <Text style={sc.title}>Service Complete</Text>
-          <Text style={sc.sub}>Your vehicle is ready for pickup.</Text>
-          {!!orderNum && <Text style={sc.order}>{orderNum}</Text>}
-        </View>
-
-        {/* Orange CTA */}
-        <TouchableOpacity style={sc.cta} onPress={onViewSummary} activeOpacity={0.85}>
-          <Text style={sc.ctaText}>View Booking Summary</Text>
-          <Ionicons name="arrow-forward" size={16} color="#000" />
-        </TouchableOpacity>
-
-        {/* Countdown hint */}
-        <Text style={sc.hint}>Redirecting in {countdown}s…</Text>
-      </Animated.View>
-    </View>
-  );
-}
-
-const sc = StyleSheet.create({
-  container: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 24,
-  },
-  card: {
-    width: '100%',
-    backgroundColor: C.surface,
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: C.greenBrd,
-    padding: 36,
-    alignItems: 'center',
-    gap: 22,
-    ...Platform.select({
-      ios:     { shadowColor: C.green, shadowOffset: { width: 0, height: 10 }, shadowOpacity: 0.15, shadowRadius: 28 },
-      android: { elevation: 8 },
-    }),
-  },
-  ringOuter: {
-    width: 112, height: 112, borderRadius: 56,
-    backgroundColor: C.greenDim,
-    alignItems: 'center', justifyContent: 'center',
-  },
-  textBlock: { alignItems: 'center', gap: 8 },
-  title: { fontSize: 26, fontWeight: '800', color: C.text, letterSpacing: -0.5 },
-  sub:   { fontSize: 14, color: C.textMut, textAlign: 'center', lineHeight: 20 },
-  order: { fontSize: 12, fontWeight: '700', color: C.textDim, letterSpacing: 1.2, marginTop: 2 },
-  cta: {
-    flexDirection: 'row', alignItems: 'center', gap: 8,
-    backgroundColor: C.orange, borderRadius: 14,
-    paddingVertical: 14, paddingHorizontal: 28,
-    width: '100%', justifyContent: 'center',
-    ...Platform.select({
-      ios:     { shadowColor: C.orange, shadowOffset: { width: 0, height: 5 }, shadowOpacity: 0.35, shadowRadius: 14 },
-      android: { elevation: 5 },
-    }),
-  },
-  ctaText: { fontSize: 15, fontWeight: '700', color: '#000' },
-  hint: { fontSize: 12, color: C.textDim, marginTop: -10 },
-});
 
 /** Stable fallback so `useMemo` never returns a fresh [] each render when the query has no data yet. */
 const EMPTY_BOOKINGS: BookingRecord[] = [];
 
 // ─── Main Screen ──────────────────────────────────────────────────────────────
 export default function TrackScreen() {
+  return <CustomerTracker />;
+}
+
+export function CustomerTracker({ archived = false }: { archived?: boolean }) {
   const reducedMotion = useReducedMotion();
   const { profile } = useAuth();
   const router      = useRouter();
   const insets      = useSafeAreaInsets();
   const { width: screenWidth } = useWindowDimensions();
   const { id: routeBookingId } = useLocalSearchParams<{ id?: string }>();
+  const isBookingSpecific = archived || Boolean(routeBookingId);
+  const queryClient = useQueryClient();
 
   const [uploading,      setUploading]      = useState(false);
   /** Local payment proof preview after upload (merged into derived `booking`). */
   const [paymentProofLocal, setPaymentProofLocal] = useState<string | null>(null);
-  // Release completion state
-  const [showComplete,   setShowComplete]   = useState(false);
-  const [completeBooking,setCompleteBooking]= useState<any>(null);
-  const [countdown,      setCountdown]      = useState(3);
-  // forceStepIdx: override step display when release fires before customer saw Step 5
-  const [forceStepIdx,   setForceStepIdx]   = useState<number | null>(null);
-  const prevStatusRef  = useRef<string | null>(null); // tracks previous status to detect transition
-  const countdownTimer = useRef<ReturnType<typeof setInterval> | null>(null);
-  const step5Timer     = useRef<ReturnType<typeof setTimeout> | null>(null);
   const premiumPulse = useSharedValue(0);
   const premiumSweep = useSharedValue(0);
 
@@ -1346,22 +1220,9 @@ export default function TrackScreen() {
     [bookingsQueryData]
   );
 
-  const defaultTrackBooking = useMemo(() => {
-    const trackerBooking = pickCustomerLiveTrackerBooking(allBookings);
-    if (trackerBooking) return trackerBooking;
-
-    // `isDefaultTrackBookingRow` only reads `status`, so it would still admit an order
-    // whose terminal state lives on `serviceTrackingStage`. Apply the canonical terminal
-    // guard as well, or a settled pickup order reappears here after the picker drops it.
-    const active = [...allBookings]
-      .filter((b: any) => isDefaultTrackBookingRow(b.status) && !bookingIsTerminalForLiveTracker(b))
-      .sort(
-        (a: any, b: any) =>
-          new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
-      );
-    // Nothing live: show the most recent job the backend marked completed as a finished summary.
-    return active[0] || pickCustomerCompletedTrackerBooking(allBookings) || null;
-  }, [allBookings]);
+  const currentBooking = useMemo(() => pickCustomerCurrentBooking(allBookings), [allBookings]);
+  const completion = useCustomerCompletionSummary(profile?.id, allBookings, !isBookingSpecific && !currentBooking);
+  const defaultTrackBooking = isBookingSpecific ? null : currentBooking ?? completion.booking ?? null;
 
   const routeBookingFromList = useMemo(
     () => routeBookingId
@@ -1371,14 +1232,11 @@ export default function TrackScreen() {
   );
 
   const trackerMediaBookingId = routeBookingId
-    || routeBookingFromList?.id
-    || routeBookingFromList?._id
-    || defaultTrackBooking?.id
-    || defaultTrackBooking?._id
+    || (!isBookingSpecific && (currentBooking?.id || currentBooking?._id))
     || '';
   // Once the backend ends tracking for this order, its evidence is history: loaded at most once,
   // never polled, and never refetched on focus or reconnect.
-  const trackerMediaRow = routeBookingFromList ?? (routeBookingId ? null : defaultTrackBooking);
+  const trackerMediaRow = routeBookingFromList ?? (isBookingSpecific ? null : currentBooking);
   const trackerMediaRowEnded = bookingHasCompletedCustomerHandover(trackerMediaRow);
   const {
     data: trackerMediaData,
@@ -1401,6 +1259,17 @@ export default function TrackScreen() {
   });
   const trackerMediaTrackingEnded =
     trackerMediaRowEnded || bookingHasCompletedCustomerHandover(trackerMediaData);
+
+  useEffect(() => {
+    if (!trackerMediaBookingId || !trackerMediaData || !bookingTrackingIsCompleted(trackerMediaData)) return;
+    // The media endpoint can report completion before the bookings list refreshes.
+    queryClient.setQueryData<BookingRecord[]>(CUSTOMER_BOOKINGS_QUERY_KEY, (rows) => {
+      const row = rows?.find(entry => (entry.id || entry._id) === trackerMediaBookingId);
+      if (!row || bookingHasCompletedCustomerHandover(row)) return rows;
+      const lifecycle = trackerLifecyclePatch(trackerMediaData);
+      return rows?.map(entry => entry === row ? { ...entry, ...lifecycle } : entry);
+    });
+  }, [queryClient, trackerMediaBookingId, trackerMediaData]);
 
   const bookingFromQuery = useMemo(() => {
     if (routeBookingId) return routeBookingFromList ?? trackerMediaData ?? null;
@@ -1446,8 +1315,8 @@ export default function TrackScreen() {
     return undefined;
   }, [profile, refetchTrackerMedia, trackerMediaBookingId, trackerMediaTrackingEnded]));
 
-  const isLoading =
-    isBookingsQueryLoading || (!!routeBookingId && !routeBookingFromList && isTrackerMediaLoading);
+  const isLoading = isBookingsQueryLoading || completion.isLoading
+    || (!!routeBookingId && !routeBookingFromList && isTrackerMediaLoading);
 
   const showLoadError =
     !isLoading &&
@@ -1468,81 +1337,7 @@ export default function TrackScreen() {
     bookingsQueryError,
   ]);
 
-  // ── Detect "Released" transition in real-time ─────────────────────────────
-  // Only fires when status CHANGES to released (not on initial load).
-  // prevStatusRef starts null → first assignment sets baseline without triggering.
-  //
-  // Step 5 buffer: if release fires while customer is still on Step ≤4 (e.g. staff
-  // pressed Release directly from Quality Check without Advancing to Ready for Pickup),
-  // we force-display Step 5 for 1.5s so the customer always sees the final step
-  // before the ServiceCompleteCard appears. This mirrors the web enforcement that
-  // Release is only valid after ready_pickup — but guards against timing gaps.
-  useEffect(() => {
-    if (!booking) return;
-    const bookingSnapshot = booking;
-    const newStatus = trackerKey(bookingSnapshot.status);
-    // Also detect via serviceTrackingStage for faster response (socket may deliver
-    // serviceTrackingStage = 'released' before order.status updates)
-    const newStage = trackerKey(bookingSnapshot.serviceTrackingStage);
-    const isReleased = newStatus === 'released' || newStage === 'released';
-
-    if (
-      isReleased &&
-      prevStatusRef.current !== null &&
-      prevStatusRef.current !== 'released' &&
-      !showComplete
-    ) {
-      const currentStep = resolveStep({ ...bookingSnapshot, status: prevStatusRef.current });
-
-      if (currentStep < 4) {
-        // Customer hasn't seen Step 5 yet — show it briefly first
-        setForceStepIdx(4);
-        step5Timer.current = setTimeout(() => {
-          setForceStepIdx(null);
-          if (bookingSnapshot) {
-            setCompleteBooking({ ...bookingSnapshot });
-            setShowComplete(true);
-
-          }
-        }, 1500);
-      } else if (bookingSnapshot) {
-        // Already at Ready for Pickup (Step 5) — show completion immediately
-        setCompleteBooking({ ...bookingSnapshot });
-        setShowComplete(true);
-
-      }
-    }
-
-    prevStatusRef.current = newStatus;
-  }, [booking?.status, booking?.serviceTrackingStage]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // ── Countdown timer — only decrements the number, never navigates ──────────
-  useEffect(() => {
-    if (!showComplete) return;
-    // Cancel the Step 5 buffer timer if it's still pending (shouldn't happen, but safe)
-    if (step5Timer.current) clearTimeout(step5Timer.current);
-    setCountdown(3);
-    countdownTimer.current = setInterval(() => {
-      setCountdown((prev) => (prev <= 1 ? 0 : prev - 1));
-    }, 1000);
-    return () => {
-      if (countdownTimer.current) clearInterval(countdownTimer.current);
-    };
-  }, [showComplete]);
-
-  // ── Navigation — fires after render once countdown reaches 0 ────────────────
-  // Kept separate so router.replace() is never called inside a state updater
-  // (which would trigger "Cannot update a component while rendering another").
-  useEffect(() => {
-    if (!showComplete || countdown !== 0) return;
-    clearInterval(countdownTimer.current!);
-    router.replace('/(screens)/appointments');
-  }, [showComplete, countdown]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // ── Derived state ──
-  // forceStepIdx takes priority: used during the 1.5s Step 5 buffer before ServiceCompleteCard
-  const resolvedStepRaw = booking ? resolveStep(booking) : -1;
-  const stepIdx = forceStepIdx !== null ? forceStepIdx : resolvedStepRaw;
+  const stepIdx = booking ? resolveStep(booking) : -1;
   const readyForPickupComplete = bookingIsReadyForPickup(booking);
   // The backend decides when tracking is over (customerTrackingState); never derived here.
   const postPayComplete = bookingTrackingIsCompleted(booking);
@@ -1559,13 +1354,8 @@ export default function TrackScreen() {
     if (postPayComplete || readyForPickupComplete) return 100;
     return resolveCustomerTrackerStage(booking).progress;
   }, [booking, postPayComplete, readyForPickupComplete]);
-  // Only an open tracking session renders the live tracker. Once the backend closes it
-  // (liveTracking inactive / not customer-visible) the tab shows the Service Complete card.
-  const hasActive =
-    !!booking &&
-    !postPayComplete &&
-    !bookingIsTerminalForLiveTracker(booking) &&
-    (bookingShowsCustomerLiveTracker(booking) || isDefaultTrackBookingRow(booking?.status || ''));
+  const showArchive = Boolean(routeBookingId) && postPayComplete;
+  const showTracker = booking && (showArchive || bookingShowsDefaultTracker(booking));
 
   const stepTimestamps = booking ? getCustomerTrackerTimestamps(booking) : ['', '', '', '', ''];
   const etaLabel       = booking ? getEtaLabel(booking) : '—';
@@ -1593,8 +1383,6 @@ export default function TrackScreen() {
       : resolveTrackerStageDescription(booking, activeMediaStage) || activeStep.detail
     : '';
   const referenceLabel = getBookingReferenceLabel(booking);
-  const finalStatusLabel = trackerKey(booking?.status) === 'released' ? 'Released' : 'Completed';
-  const completedAtLabel = formatCompletedAt(booking?.customerTrackingCompletedAt);
 
   // Vehicle info card
   const vehiclePlate = booking?.vehiclePlate || booking?.vehicleModel || 'Vehicle';
@@ -1615,10 +1403,11 @@ export default function TrackScreen() {
   const trackingComplete = readyForPickupComplete || postPayComplete || activeStep.id === 'ready_pickup';
   const pickupTimeLabel = formatTime(stepTimestamps[TRACKER_STEPS.length - 1]);
 
-  const pastBookings = allBookings.filter(
-    (b) => (!booking || b.id !== booking.id) &&
-    ['completed', 'paid', 'released', 'cancelled', 'rejected'].includes(b.status)
-  );
+  const openHistory = () => router.push({ pathname: '/(screens)/appointments', params: { tab: 'history' } });
+  const openCompletedDocuments = () => router.push({
+    pathname: '/(screens)/payments',
+    params: { orderId: booking?.id || booking?._id, open: 'service-receipt', invoiceId: booking?.customerReceiptInvoiceId ?? undefined },
+  });
 
   const onRefresh = async () => {
 
@@ -1659,21 +1448,7 @@ export default function TrackScreen() {
   // ── Render ────────────────────────────────────────────────────────────────
   return (
     <View style={{ flex: 1, backgroundColor: C.bg }}>
-      <AnimatedHeader />
-
-      {/* ── Service Complete (released) — full-content takeover ── */}
-      {showComplete ? (
-        <ServiceCompleteCard
-          booking={completeBooking}
-          countdown={countdown}
-          onViewSummary={() => {
-            if (countdownTimer.current) clearInterval(countdownTimer.current);
-
-            router.replace('/(screens)/appointments');
-          }}
-        />
-      ) : (
-      <>
+      {!archived && <AnimatedHeader />}
 
       <ScrollView
         style={{ flex: 1 }}
@@ -1715,96 +1490,40 @@ export default function TrackScreen() {
           </Animated.View>
 
         /* ───────── Service Complete (tracking session closed) ───────── */
-        ) : !hasActive && booking && postPayComplete ? (
-          <Animated.View
-            entering={FadeInDown.delay(80).duration(220)}
-            style={[s.stageCard, s.stageCardComplete]}
-            accessibilityLabel="Service complete"
-            testID="customer-service-complete-card"
-          >
-            <View style={s.stageTopRow}>
-              <View style={{ flex: 1 }}>
-                <Text style={s.stageEyebrow}>SERVICE COMPLETE ✓</Text>
-                <Text style={[s.stageTitle, s.stageTitleComplete]}>{finalStatusLabel}</Text>
-              </View>
-              <Ionicons name="checkmark-circle" size={30} color={C.green} />
-            </View>
-            <Text style={s.stageDescription}>
-              Payment confirmed and receipt issued. Live tracking has ended for this service.
-            </Text>
-            <View style={[s.stageMetaRow, s.stageMetaRowFit]}>
-              {[
-                { label: 'Completed', value: completedAtLabel },
-                { label: 'Receipt', value: booking.customerReceiptInvoiceId || 'Available' },
-                { label: 'Reference', value: referenceLabel },
-              ].map((item) => (
-                <View key={item.label} style={[s.stageMetaItem, s.stageMetaItemFit]}>
-                  <Text style={s.stageMetaLabel}>{item.label}</Text>
-                  <Text style={[s.stageMetaValue, s.stageMetaValueFit]} numberOfLines={1}>
-                    {item.value}
-                  </Text>
-                </View>
-              ))}
-            </View>
-            {[
-              { label: 'Receipt', icon: 'receipt-outline' as const, route: { pathname: '/(screens)/payments', params: { orderId: booking.id } } },
-              { label: 'Invoice', icon: 'document-text-outline' as const, route: { pathname: '/(screens)/payments', params: { orderId: booking.id } } },
-              { label: 'Service History', icon: 'time-outline' as const, route: '/(screens)/appointments' },
-            ].map((action) => (
-              <TouchableOpacity
-                key={action.label}
-                style={[s.emptyBtn, { alignSelf: 'stretch', justifyContent: 'center', marginTop: 10 }]}
-                activeOpacity={0.85}
-                accessibilityRole="button"
-                onPress={() => {
-                  Haptics.primaryPress();
-                  router.push(action.route as any);
-                }}
-              >
-                <Text style={s.emptyBtnText}>{action.label}</Text>
-                <Ionicons name={action.icon} size={15} color="#000" />
-              </TouchableOpacity>
-            ))}
-          </Animated.View>
+        ) : completion.booking && booking && postPayComplete ? (
+          <CompletedTrackerSummary
+            booking={booking}
+            onDocuments={openCompletedDocuments}
+            onDone={completion.dismiss}
+            isDismissing={completion.isDismissing}
+          />
 
         /* ───────────────── Empty State ──────────────── */
-        ) : !hasActive ? (
-          <>
+        ) : !showTracker ? (
             <Animated.View entering={FadeInDown.delay(80).duration(220)} style={s.emptyCard}>
               <View style={s.emptyIcon}>
                 <Ionicons name="car-outline" size={36} color={C.textDim} />
               </View>
-              <Text style={s.emptyTitle}>No Active Service</Text>
+              <Text style={s.emptyTitle}>{archived ? 'Service Timeline Unavailable' : 'No Active Service'}</Text>
               <Text style={s.emptySub}>
                 {'When you book a service, your real-time\nprogress will appear here.'}
               </Text>
               <TouchableOpacity
                 style={s.emptyBtn}
                 activeOpacity={0.85}
+                accessibilityRole="button"
                 onPress={() => {
                   Haptics.primaryPress();
-                  router.push('/(customer)/book');
+                  openHistory();
                 }}
               >
-                <Text style={s.emptyBtnText}>Book a Service</Text>
+                <Text style={s.emptyBtnText}>View Service History</Text>
                 <Ionicons name="arrow-forward" size={15} color="#000" />
               </TouchableOpacity>
             </Animated.View>
 
-            {pastBookings.length > 0 && (
-              <Animated.View entering={FadeInDown.delay(200).duration(220)}>
-                <Text style={s.sectionLabel}>PAST SERVICES</Text>
-                <View style={{ gap: 8 }}>
-                  {pastBookings.slice(0, 5).map((b, i) => (
-                    <HistoryCard key={b.id} booking={b} index={i} />
-                  ))}
-                </View>
-              </Animated.View>
-            )}
-          </>
-
         /* ───────────── Submitted GCash receipt — Sales review ──────────── */
-        ) : paymentState?.reservation === 'verifying' ? (
+        ) : !showArchive && paymentState?.reservation === 'verifying' ? (
           <Animated.View
             entering={FadeInDown.delay(120).duration(220)}
             style={[s.stateCard, { borderColor: 'rgba(245,158,11,0.38)' }]}
@@ -1826,7 +1545,7 @@ export default function TrackScreen() {
           </Animated.View>
 
         /* ───────────────── Rejected receipt ─────────────────── */
-        ) : paymentState?.reservation === 'action_required' ? (
+        ) : !showArchive && paymentState?.reservation === 'action_required' ? (
           <Animated.View
             entering={FadeInDown.delay(120).duration(220)}
             style={[s.stateCard, { borderColor: 'rgba(239,68,68,0.4)' }]}
@@ -1854,7 +1573,7 @@ export default function TrackScreen() {
           </Animated.View>
 
         /* ───────────────── Receipt actually missing ─────────────────── */
-        ) : paymentState?.reservation === 'required' ? (
+        ) : !showArchive && paymentState?.reservation === 'required' ? (
           <Animated.View
             entering={FadeInDown.delay(120).duration(220)}
             style={[s.stateCard, { borderColor: C.orangeBrd }]}
@@ -1913,47 +1632,7 @@ export default function TrackScreen() {
               <CircularRing pct={100} accent={C.green} animate={false} />
             </View>
 
-            <Animated.View
-              entering={FadeInDown.delay(120).duration(200)}
-              style={[s.stageCard, s.stageCardComplete]}
-              accessibilityLabel="Completed service summary"
-            >
-              <View style={s.stageTopRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={s.stageEyebrow}>FINAL STATUS</Text>
-                  <Text style={[s.stageTitle, s.stageTitleComplete]}>{finalStatusLabel}</Text>
-                </View>
-              </View>
-              <Text style={s.stageDescription}>
-                Payment settled and receipt issued. Your timeline and photo evidence remain below.
-              </Text>
-              <View style={[s.stageMetaRow, s.stageMetaRowFit]}>
-                {[
-                  { label: 'Completed', value: completedAtLabel },
-                  { label: 'Receipt', value: booking?.customerReceiptInvoiceId || 'Issued' },
-                  { label: 'Reference', value: referenceLabel },
-                ].map((item) => (
-                  <View key={item.label} style={[s.stageMetaItem, s.stageMetaItemFit]}>
-                    <Text style={s.stageMetaLabel}>{item.label}</Text>
-                    <Text style={[s.stageMetaValue, s.stageMetaValueFit]} numberOfLines={1}>
-                      {item.value}
-                    </Text>
-                  </View>
-                ))}
-              </View>
-              <TouchableOpacity
-                style={[s.emptyBtn, { alignSelf: 'flex-start', marginTop: 14 }]}
-                activeOpacity={0.85}
-                accessibilityRole="button"
-                onPress={() => {
-                  Haptics.primaryPress();
-                  router.push({ pathname: '/(screens)/payments', params: { orderId: booking?.id } } as any);
-                }}
-              >
-                <Text style={s.emptyBtnText}>View Receipt</Text>
-                <Ionicons name="receipt-outline" size={15} color="#000" />
-              </TouchableOpacity>
-            </Animated.View>
+            <CompletedTrackerSummary booking={booking} onDocuments={openCompletedDocuments} />
             </>
             ) : (
             <>
@@ -2065,7 +1744,7 @@ export default function TrackScreen() {
             </Animated.View>
 
             {/* ── Quick actions ── */}
-            <Animated.View entering={FadeInDown.delay(300).duration(200)} style={s.actionsRow}>
+            {!showArchive && <Animated.View entering={FadeInDown.delay(300).duration(200)} style={s.actionsRow}>
               <TouchableOpacity
                 style={s.actionBtn}
                 activeOpacity={0.85}
@@ -2088,14 +1767,11 @@ export default function TrackScreen() {
                 <Ionicons name="document-text-outline" size={15} color={C.text} />
                 <Text style={s.actionText}>Sign Waiver</Text>
               </TouchableOpacity>
-            </Animated.View>
+            </Animated.View>}
           </>
         )}
       </ScrollView>
 
-      {/* closes showComplete false branch */}
-      </>
-      )}
     </View>
   );
 }
@@ -2136,6 +1812,9 @@ const s = StyleSheet.create({
     }),
   },
   emptyBtnText: { fontSize: 14, fontWeight: '700', color: '#000' },
+  completionDone: { justifyContent: 'center', minHeight: 44, marginTop: 10 },
+  completionLink: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, minHeight: 44, marginTop: 10 },
+  completionLinkText: { fontSize: 14, fontWeight: '700', color: C.orange },
 
   // State cards
   stateCard: {

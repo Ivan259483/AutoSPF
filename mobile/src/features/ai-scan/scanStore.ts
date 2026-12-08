@@ -13,6 +13,7 @@
 import { useSyncExternalStore } from 'react';
 import type {
   AiScanResult,
+  AiScanDamage,
   AiScanInputImage,
   AiScan3DProgress,
   AiScanEstimate,
@@ -251,11 +252,23 @@ export const aiScanStore = {
     });
   },
 
+  reportPanel: (region: AiScanDamage, customerPanel: string) => {
+    if (!state.scan) return;
+    const damages = state.scan.damages.map(d => d.id === region.id && d.imageIndex === region.imageIndex
+      ? { ...d, customerPanel } : d);
+    update({ scan: { ...state.scan, damages } });
+  },
+
   setScan: (scan: AiScanResult) => {
-    const normalizedScan = normalizeAiScanResult(scan);
+    const sameScan = Boolean(scan.scanId && scan.scanId === state.scan?.scanId);
+    const normalizedScan = normalizeAiScanResult(sameScan ? { ...scan, damages: scan.damages.map(d => {
+      const existing = state.scan?.damages.find(p => p.id === d.id && p.imageIndex === d.imageIndex);
+      return existing?.customerPanel ? { ...d, customerPanel: existing.customerPanel } : d;
+    }) } : scan);
     const inspection = normalizeMultiViewInspection(scan);
     update({
       scan: normalizedScan,
+      capturedImages: sameScan ? state.capturedImages : [],
       inspection,
       guidedViewProgress: inspection
         ? resolveGuidedViewProgress(state.guidedViewProgress, inspection.views)

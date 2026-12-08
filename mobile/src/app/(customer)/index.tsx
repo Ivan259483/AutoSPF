@@ -59,14 +59,12 @@ import {
 } from '@/services/api/serviceService';
 import { vehicleService } from '@/services/api/vehicleService';
 import type { BookingRecord, ServiceOption, Vehicle } from '@/services/api/types';
-import { isBookingCountedAsActiveOnHome } from '@/utils/customerBookingLifecycle';
+import { pickCustomerCurrentBooking } from '@/utils/customerBookingLifecycle';
 import {
   bookingIsReadyForPickup,
-  bookingIsTerminalForLiveTracker,
   bookingShowsCustomerLiveTracker,
   bookingTrackingIsCompleted,
-  pickCustomerCompletedTrackerBooking,
-  pickCustomerLiveTrackerBooking,
+  customerTrackingCompletionTime,
 } from '@/utils/customer-live-tracker-pick';
 import {
   resolveCustomerHomeRailStep,
@@ -75,6 +73,7 @@ import {
 import { useNotifications } from '@/context/NotificationsContext';
 import { TabBarContentHeight } from '@/constants/theme';
 import { useCustomerBookings } from '@/hooks/useCustomerBookings';
+import { useCustomerCompletionSummary } from '@/hooks/useCustomerCompletionSummary';
 import { resolveCustomerPaymentState } from '@/utils/customer-payment-state';
 import { getPublishedServicePricePair } from '@/utils/service-offer-pricing';
 import { getCustomerTrackerTeam } from '@/utils/customer-tracker-details';
@@ -535,9 +534,6 @@ function HeaderSection({
 
 type HomeHeroMode = 'book' | 'upcoming' | 'active' | 'payment' | 'ready' | 'completed';
 
-/** How long a job the backend completed keeps the hero before it returns to booking. */
-const HOME_COMPLETED_HERO_WINDOW_MS = 72 * 60 * 60 * 1000;
-
 function formatHomeCompletedAt(value: unknown): string {
   const date = new Date(String(value || ''));
   if (Number.isNaN(date.getTime())) return 'Service finished';
@@ -593,11 +589,13 @@ function getOutstandingAmount(job: BookingRecord): number | null {
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // SECTION: Hero — booking, appointment, live service, or payment
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-function HeroSection({ job, isLoading, step, router }: {
+function HeroSection({ job, isLoading, step, router, onDone, isDismissing }: {
   job: BookingRecord | null;
   isLoading: boolean;
   step: number;
   router: ReturnType<typeof useRouter>;
+  onDone: () => void;
+  isDismissing: boolean;
 }) {
   const { width } = useWindowDimensions();
   const hero = getHomeHeroMetrics(width);
@@ -639,7 +637,7 @@ function HeroSection({ job, isLoading, step, router }: {
               ? 'car-sport-outline'
               : 'calendar-outline';
     const actionLabel = isCompleted
-      ? 'View Receipt'
+      ? job.customerReceiptInvoiceId ? 'View Receipt' : 'View Payments'
       : isPayment
       ? 'View Payment'
       : reservationActionRequired
@@ -651,11 +649,12 @@ function HeroSection({ job, isLoading, step, router }: {
           : isReady
             ? 'View Pickup'
             : 'Track My Car';
-    const actionRoute = isCompleted || isPayment
-      ? { pathname:'/(screens)/payments' as const, params:{ orderId:job.id } }
+    const actionRoute = isCompleted
+      ? { pathname:'/(screens)/payments' as const, params:{ orderId:job.id, open:'service-receipt', invoiceId:job.customerReceiptInvoiceId ?? undefined } }
+      : isPayment ? { pathname:'/(screens)/payments' as const, params:{ orderId:job.id } }
       : isUpcoming && !needsReservationReceipt && !reservationActionRequired
         ? { pathname:'/(screens)/booking-details' as const, params:{ id:job.id } }
-      : { pathname:'/(customer)/track' as const, params:{ id:job.id } };
+      : '/(customer)/track';
     const outstandingAmount = getOutstandingAmount(job);
     const eyebrow = isCompleted
       ? 'SERVICE COMPLETE'
@@ -690,21 +689,21 @@ function HeroSection({ job, isLoading, step, router }: {
 
     return (
       <Animated.View entering={FadeIn.duration(240)}>
-        <Tap onPress={() => router.push(actionRoute as any)} accessibilityLabel={actionLabel}>
-          <GBCard
-            colors={['rgba(238,103,42,0.34)','rgba(130,50,22,0.12)','rgba(238,103,42,0.18)']}
-            radius={26}
-            bg="#120D0B"
-            style={sh('#5B2110', 0.18, 18, 6)}
-          >
-            <LinearGradient
-              colors={['rgba(160,55,20,0.34)','rgba(83,31,17,0.17)','transparent']}
-              start={{x:0,y:0}} end={{x:1.2,y:1.2}}
-              style={StyleSheet.absoluteFill}
-            />
-            <Spec op={0.04} />
-            <View style={$.trGlow} />
+        <GBCard
+          colors={['rgba(238,103,42,0.34)','rgba(130,50,22,0.12)','rgba(238,103,42,0.18)']}
+          radius={26}
+          bg="#120D0B"
+          style={sh('#5B2110', 0.18, 18, 6)}
+        >
+          <LinearGradient
+            colors={['rgba(160,55,20,0.34)','rgba(83,31,17,0.17)','transparent']}
+            start={{x:0,y:0}} end={{x:1.2,y:1.2}}
+            style={StyleSheet.absoluteFill}
+          />
+          <Spec op={0.04} />
+          <View style={$.trGlow} />
 
+          <Tap onPress={() => router.push(actionRoute as any)} accessibilityLabel={actionLabel}>
             <View style={[$.trBody, reservationUnderReview && $.trBodyCompact]}>
               <View style={[$.trRow1, reservationUnderReview && $.trRow1Compact]}>
                 <View style={$.livePill}>
@@ -754,11 +753,11 @@ function HeroSection({ job, isLoading, step, router }: {
                   <View>
                     <Text style={$.paymentLabel}>COMPLETED</Text>
                     <Text style={$.paymentAmount} numberOfLines={1} adjustsFontSizeToFit>
-                      {formatHomeCompletedAt(job.customerTrackingCompletedAt)}
+                      {formatHomeCompletedAt(customerTrackingCompletionTime(job))}
                     </Text>
                   </View>
                   <Text style={$.paymentHint} numberOfLines={1}>
-                    {job.customerReceiptInvoiceId ? `Receipt ${job.customerReceiptInvoiceId}` : 'Receipt issued'}
+                    {job.customerReceiptInvoiceId ? `Receipt ${job.customerReceiptInvoiceId}` : 'Payment history'}
                   </Text>
                 </View>
               ) : isPayment ? (
@@ -780,7 +779,7 @@ function HeroSection({ job, isLoading, step, router }: {
                   <Ionicons name={isUpcoming ? 'information-circle-outline' : context.icon} size={13} color={D.w38} />
                   <Text style={$.trContextText} numberOfLines={2}>
                     {isCompleted
-                      ? 'Payment settled. Live tracking has ended; your timeline and photos stay in Tracker.'
+                      ? 'Your service timeline and photos are available in Service History.'
                       : reservationActionRequired
                       ? 'Review the payment details and submit a valid GCash receipt.'
                       : reservationUnderReview
@@ -802,8 +801,15 @@ function HeroSection({ job, isLoading, step, router }: {
                 </View>
               </View>
             </View>
-          </GBCard>
-        </Tap>
+          </Tap>
+          {isCompleted && (
+            <View style={$.completionActions}>
+              <MotionPressable onPress={onDone} disabled={isDismissing} style={$.completionDone} accessibilityRole="button">
+                <Text style={$.completionDoneText}>Done</Text>
+              </MotionPressable>
+            </View>
+          )}
+        </GBCard>
       </Animated.View>
     );
   }
@@ -987,9 +993,6 @@ function QuickSection({ router, completed, job, isLoading }: {
     );
   }
 
-  const trackerRoute = job
-    ? { pathname:'/(customer)/track' as const, params:{ id:job.id } }
-    : '/(customer)/track';
   const paymentRoute = job
     ? { pathname:'/(screens)/payments' as const, params:{ orderId:job.id } }
     : '/(screens)/payments';
@@ -1001,7 +1004,7 @@ function QuickSection({ router, completed, job, isLoading }: {
     { icon:'calendar-outline' as const, n:'New Booking', sub:'Schedule a service', r:'/(customer)/book', badge:0 },
     { icon:'car-sport-outline' as const, n:'My Vehicle', sub:'Garage and details', r:'/(screens)/vehicles', badge:0 },
     { icon:'scan-outline' as const, n:'AI Assessment', sub:'Check visible damage', r:'/(customer)/scan', badge:0 },
-    { icon:'receipt-outline' as const, n:'Service Records', sub:'History and receipts', r:'/(screens)/appointments', badge:completed },
+    { icon:'receipt-outline' as const, n:'Service Records', sub:'History and receipts', r:{ pathname:'/(screens)/appointments', params:{ tab:'history' } }, badge:completed },
   ];
   const currentBookingActions = [
     { icon:'calendar-outline' as const, n:'View Booking', sub:'Appointment details', r:bookingRoute, badge:0 },
@@ -1009,7 +1012,7 @@ function QuickSection({ router, completed, job, isLoading }: {
       icon:'navigate-outline' as const,
       n:'Track Booking',
       sub:'Follow booking progress',
-      r:trackerRoute,
+      r:'/(customer)/track',
       badge:0,
     }] : []),
     { icon:'wallet-outline' as const, n:'Payments', sub:'Transactions and receipts', r:paymentRoute, badge:0 },
@@ -1018,7 +1021,7 @@ function QuickSection({ router, completed, job, isLoading }: {
       icon:'receipt-outline' as const,
       n:'Service Records',
       sub:'History and receipts',
-      r:'/(screens)/appointments',
+      r:{ pathname:'/(screens)/appointments', params:{ tab:'history' } },
       badge:completed,
     }] : []),
   ];
@@ -1316,17 +1319,17 @@ function HistorySection({
       ? 'Book Your First Service'
       : 'View Booking History';
   const emptyActionRoute = hasCurrentBooking && currentBooking
-    ? { pathname:'/(customer)/track' as const, params:{ id:currentBooking.id } }
+    ? '/(customer)/track'
     : isFirstTimeCustomer
       ? '/(customer)/book'
-      : '/(screens)/appointments';
+      : { pathname:'/(screens)/appointments' as const, params:{ tab:'history' } };
 
   return (
     <Animated.View entering={FadeInUp.delay(500).duration(200)}>
       <Eye
         label="Recent Services"
         cta={history.length > 0 ? 'See All' : undefined}
-        onCta={() => router.push('/(screens)/appointments')}
+        onCta={() => router.push({ pathname:'/(screens)/appointments', params:{ tab:'history' } })}
       />
 
       {isLoading ? (
@@ -1365,7 +1368,7 @@ function HistorySection({
             <React.Fragment key={item.id}>
               {i > 0 && <View style={$.histDiv} />}
               <Animated.View entering={FadeInRight.delay(540 + i*55).duration(200)}>
-                <Tap onPress={() => router.push('/(screens)/appointments')} style={$.histRow}>
+                <Tap onPress={() => router.push({ pathname:'/(screens)/booking-details', params:{ id:item.id } })} style={$.histRow}>
                   <View style={$.histBubble}>
                     <Ionicons name="checkmark-circle" size={18} color={D.G} />
                   </View>
@@ -1397,7 +1400,7 @@ function HistorySection({
           ))}
 
           <View style={$.histFoot}>
-            <Pressable onPress={() => router.push('/(screens)/appointments')} style={$.histFootBtn} hitSlop={8}>
+            <Pressable onPress={() => router.push({ pathname:'/(screens)/appointments', params:{ tab:'history' } })} style={$.histFootBtn} hitSlop={8}>
               <Text style={$.histFootTxt}>View full service history</Text>
               <Ionicons name="arrow-forward" size={12} color={D.w38} />
             </Pressable>
@@ -1473,37 +1476,22 @@ export default function HomeScreen() {
     ]);
   }, [refreshBookings, servicesQuery, vehiclesQuery]);
 
-  const { job, completed, history, totalSpend } = useMemo(() => {
-    // The status-only active filter cannot see a terminal `serviceTrackingStage`, so the
-    // canonical terminal guard runs alongside it; otherwise a settled pickup order becomes
-    // the hero job again through the `activeRows[0]` fallback below.
-    const activeRows = bookings
-      .filter((b: BookingRecord) =>
-        isBookingCountedAsActiveOnHome(b.status) && !bookingIsTerminalForLiveTracker(b))
-      .sort(
-        (a: BookingRecord, b: BookingRecord) =>
-          new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
-      );
-    const trackerRows = bookings.filter((b: BookingRecord) => bookingShowsCustomerLiveTracker(b));
-    // Nothing live: a job the backend completed recently shows as a finished summary hero.
-    const completedJob = pickCustomerCompletedTrackerBooking(bookings);
-    const completedAtMs = new Date(completedJob?.customerTrackingCompletedAt || 0).getTime();
-    const recentCompletedJob = completedJob && Date.now() - completedAtMs < HOME_COMPLETED_HERO_WINDOW_MS
-      ? completedJob
-      : null;
-    const primaryJob = pickCustomerLiveTrackerBooking(trackerRows) ?? activeRows[0] ?? recentCompletedJob;
+  const { currentBooking, completed, history, totalSpend } = useMemo(() => {
     const completedRows = bookings.filter((b: BookingRecord) =>
-      ['completed','released','paid'].includes(String(b.status || '').toLowerCase())
+      bookingTrackingIsCompleted(b) || ['completed','released','paid'].includes(String(b.status || '').toLowerCase())
     );
     const recentHistory = completedRows.slice(0, 3);
 
     return {
-      job:primaryJob,
+      currentBooking:pickCustomerCurrentBooking(bookings),
       completed:completedRows,
       history:recentHistory,
       totalSpend:recentHistory.reduce((sum, booking) => sum + Number(booking.totalPrice || 0), 0),
     };
   }, [bookings]);
+
+  const completion = useCustomerCompletionSummary(profile?.id, bookings, !currentBooking);
+  const job = currentBooking ?? completion.booking ?? null;
 
   const heroStep = job ? resolveCustomerHomeRailStep(job) : 0;
 
@@ -1534,8 +1522,9 @@ export default function HomeScreen() {
         {/* 2. STATE-AWARE HERO */}
         <View style={$.heroSection}>
           <HeroSection
-            job={job} isLoading={isLoading}
+            job={job} isLoading={isLoading || completion.isLoading}
             step={heroStep} router={router}
+            onDone={completion.dismiss} isDismissing={completion.isDismissing}
           />
         </View>
 
@@ -1559,7 +1548,7 @@ export default function HomeScreen() {
           <QuickSection
             router={router}
             completed={completed.length}
-            job={job}
+            job={currentBooking ?? null}
             isLoading={isLoading}
           />
         </View>
@@ -1593,7 +1582,7 @@ export default function HomeScreen() {
             isLoading={isLoading}
             totalSpend={totalSpend}
             router={router}
-            currentBooking={job}
+            currentBooking={currentBooking ?? null}
             hasAnyBookings={bookings.length > 0}
           />
         </View>
@@ -1678,6 +1667,9 @@ const $ = StyleSheet.create({
     backgroundColor:'#F2E6D7', ...sh('#000',0.12,6,2),
   },
   trViewTxt: { color:'#3A1B10', fontSize:11, fontWeight:'800', letterSpacing:0.2 },
+  completionActions:{ alignItems:'flex-end', paddingHorizontal:16, paddingBottom:14 },
+  completionDone:{ minHeight:44, justifyContent:'center', paddingHorizontal:18, borderRadius:12, borderWidth:1, borderColor:D.w38 },
+  completionDoneText:{ color:D.w75, fontSize:12, fontWeight:'800' },
   appointmentSummary:{
     minHeight:54, marginTop:17, marginBottom:17, paddingHorizontal:14,
     flexDirection:'row', alignItems:'center', gap:10, borderRadius:15,

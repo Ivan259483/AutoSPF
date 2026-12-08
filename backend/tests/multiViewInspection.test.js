@@ -6,6 +6,7 @@
  * suite carries zero risk from this feature.
  */
 // The controller pulls in the encrypted-model chain, which requires a key.
+process.env.GROQ_API_KEY = '';
 process.env.ENCRYPTION_KEY ||= '12345678901234567890123456789012';
 
 import test from 'node:test';
@@ -367,12 +368,12 @@ test('a single view with zero detections is represented without inventing damage
     () => detectDamageAcrossViews(views, { requestId: 'inspection-one-clean' })
   ));
 
-  const front = result.views.find((view) => view.viewId === 'front');
-  const rear = result.views.find((view) => view.viewId === 'rear');
-  assert.equal(front.success, true);
-  assert.equal(front.noDamageDetected, true);
-  assert.equal(front.damages.length, 0);
-  assert.equal(rear.noDamageDetected, false);
+  // The two identical input buffers are processed concurrently.
+  assert.ok(result.views.every(view => view.success));
+  const clean = result.views.filter(view => view.noDamageDetected);
+  assert.equal(clean.length, 1);
+  assert.equal(clean[0].damages.length, 0);
+  assert.ok(result.damages.every(d => d.imageIndex !== clean[0].index));
   assert.equal(result.inspectionSummary.viewsWithDamage, 1);
   assert.equal(result.inspectionSummary.totalDetectedRegions, 1);
   assert.equal(result.noDamageDetected, false);
@@ -550,7 +551,7 @@ test('totalDetectedRegions counts regions, not views and not unique damages', as
 
 /* ── Downstream usability ──────────────────────────────────────────────────── */
 
-test('partial results still yield a usable estimate and downstream integration payloads', async () => {
+test('partial results defer the quote and retain downstream integration payloads', async () => {
   const views = await buildViews(['front', 'rear', 'left']);
   let call = 0;
 
@@ -568,8 +569,9 @@ test('partial results still yield a usable estimate and downstream integration p
   ));
 
   const estimate = buildEstimateFromDamages(result.damages);
-  assert.equal(estimate.lineItems.length, 2);
-  assert.ok(estimate.subtotalMax > 0);
+  assert.equal(estimate.reviewRequired, true);
+  assert.deepEqual(estimate.lineItems, []);
+  assert.equal(estimate.subtotalMax, null);
 
   const downstream = result.damageReport.downstream;
   assert.equal(downstream.recommendation.length, 2);

@@ -252,7 +252,7 @@ test('the results screen groups by view without mixing overlays across images', 
   assert.match(resultsSource, /VIEW_ZERO_DETECTION_MESSAGE/);
   assert.match(resultsSource, /Source view/);
   // One damage's mask, drawn over that damage's own source image.
-  assert.match(resultsSource, /<DamageMaskLayer damage=\{activeDamage\} \/>/);
+  assert.match(resultsSource, /<DiagnosisPhoto key=\{heroImage\} uri=\{heroImage\} damage=\{showOverlay \? activeDamage : undefined\}/);
   assert.match(resultsSource, /activeDamage\?\.imageIndex \?\? activeView\?\.index \?\? 0/);
 });
 

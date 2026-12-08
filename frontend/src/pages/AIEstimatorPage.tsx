@@ -42,7 +42,7 @@ interface AIEstimatorProps {
 type DamageReportItem = {
     id: string;
     label: string;
-    severity: 'High' | 'Medium' | 'Low';
+    severity: 'High' | 'Medium' | 'Low' | 'Pending review';
     cost: string;
     dot: string;
     confidence: number;
@@ -54,6 +54,7 @@ type DamageReportItem = {
 type RecommendedService = { name: string; duration: string; price: string };
 
 const SEVERITY_COLORS: Record<string, string> = {
+    'Pending review': 'bg-zinc-500/15 text-zinc-300 border-zinc-500/30',
     High: 'bg-red-500/15 text-red-300 border-red-500/30',
     Medium: 'bg-yellow-500/15 text-yellow-300 border-yellow-500/30',
     Low: 'bg-blue-500/15 text-blue-300 border-blue-500/30',
@@ -171,7 +172,7 @@ function AIEstimatorCore({ embedded = false, onBookingRequest }: AIEstimatorProp
             const lineItems = result.estimate?.lineItems || [];
             const reportItems = result.damages.map((damage) => {
                 const line = lineItems.find((item) => item.damageId === damage.id);
-                const severity = damage.severity === 'high' ? 'High' : damage.severity === 'low' ? 'Low' : 'Medium';
+                const severity = damage.severity === 'unassessed' ? 'Pending review' : damage.severity === 'high' ? 'High' : damage.severity === 'low' ? 'Low' : 'Medium';
                 return {
                     id: damage.id,
                     label: damage.type,
@@ -221,7 +222,7 @@ function AIEstimatorCore({ embedded = false, onBookingRequest }: AIEstimatorProp
             ? 'High'
             : damageItems.some((item) => item.severity === 'Medium')
                 ? 'Medium'
-                : damageItems.length ? 'Low' : 'None';
+                : damageItems.some(item => item.severity === 'Low') ? 'Low' : damageItems.length ? 'Pending review' : 'None';
 
     const handleBooking = () => {
         if (embedded && onBookingRequest) {
@@ -627,8 +628,8 @@ function AIEstimatorCore({ embedded = false, onBookingRequest }: AIEstimatorProp
                                     {/* Scanned image thumbnail */}
                                     {previewUrl && (
                                         <div className="px-6 pt-4">
-                                            <div className="relative rounded-xl overflow-hidden h-32 border border-zinc-800">
-                                                <img src={previewUrl} alt="Scanned vehicle" className="w-full h-full object-cover" />
+                                            <div className="relative rounded-xl overflow-hidden border border-zinc-800">
+                                                <img src={previewUrl} alt="Scanned vehicle" className="block w-full h-auto" />
                                                 {detectedDamages.length > 0 && (
                                                     <svg
                                                         viewBox="0 0 1 1"

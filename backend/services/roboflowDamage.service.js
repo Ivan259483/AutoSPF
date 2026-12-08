@@ -1,5 +1,6 @@
 import axios from 'axios';
 import sharp from 'sharp';
+import { identifyVehiclePanels } from '../utils/roboflowVision.utils.js';
 import { buildDamageIssue, buildDamageReport } from '../models/damageReport.model.js';
 import { timeOperation } from '../utils/performance.utils.js';
 import { mapWithConcurrency } from '../utils/concurrency.utils.js';
@@ -182,68 +183,79 @@ const looksLikePrediction = (value) => value && typeof value === 'object'
   );
 
 const resolveDimensions = (container = {}, fallback = {}) => ({
+  padding: container?.image?.padding ?? fallback.padding,
   width: Number(container?.image?.width || container?.width || fallback.width) || 1,
   height: Number(container?.image?.height || container?.height || fallback.height) || 1,
 });
 
-const toPoint = (point) => {
-  if (Array.isArray(point)) return { x: Number(point[0]) || 0, y: Number(point[1]) || 0 };
-  return { x: Number(point?.x) || 0, y: Number(point?.y) || 0 };
-};
-
 const extractPoints = (prediction) => {
-  const candidate = prediction.points
-    || prediction.polygon
-    || prediction.segmentation?.points
-    || prediction.mask?.points
-    || [];
-  const points = Array.isArray(candidate) && Array.isArray(candidate[0]) && candidate[0]?.length > 2
-    ? candidate[0]
-    : candidate;
-  return Array.isArray(points) ? points.map(toPoint) : [];
-};
-
-const toPixelPoints = (points, dimensions) => {
-  const likelyNormalized = points.length > 0
-    && points.every((point) => point.x >= 0 && point.x <= 1 && point.y >= 0 && point.y <= 1);
-  if (!likelyNormalized) return points;
-  return points.map((point) => ({
-    x: point.x * dimensions.width,
-    y: point.y * dimensions.height,
-  }));
+  const candidate = prediction.points ?? prediction.polygon ?? prediction.segmentation?.points ?? prediction.mask?.points;
+  if (!Array.isArray(candidate)) return [];
+  // Accept one flat COCO ring, coordinate pairs, or Roboflow point objects.
+  const ring = candidate.length === 1 && Array.isArray(candidate[0]) ? candidate[0] : candidate;
+  const points = [];
+  if (typeof ring[0] === 'number') {
+    if (ring.length % 2) return [];
+    for (let i = 0; i < ring.length; i += 2) points.push({ x: ring[i], y: ring[i + 1] });
+  } else {
+    for (const p of ring) {
+      if (Array.isArray(p) && p.length !== 2) return [];
+      points.push({ x: p?.x ?? p?.[0], y: p?.y ?? p?.[1] });
+    }
+  }
+  return points.length >= 3 && points.every(p => Number.isFinite(p.x) && Number.isFinite(p.y)) ? points : [];
 };
 
 const toPixelBoundingBox = (prediction, dimensions) => {
-  const raw = prediction.bbox || prediction.bounding_box || {};
-  let width = Number(raw.width ?? prediction.width) || 0;
-  let height = Number(raw.height ?? prediction.height) || 0;
-  let x = Number(raw.x ?? prediction.x) || 0;
-  let y = Number(raw.y ?? prediction.y) || 0;
-
-  const likelyNormalized = width <= 1 && height <= 1 && x <= 1 && y <= 1;
-  if (likelyNormalized) {
-    width *= dimensions.width;
-    height *= dimensions.height;
-    x *= dimensions.width;
-    y *= dimensions.height;
-  }
-
-  const isTopLeft = raw.xmin != null || raw.left != null || prediction.xmin != null;
-  if (raw.xmin != null || prediction.xmin != null) x = Number(raw.xmin ?? prediction.xmin) || 0;
-  if (raw.ymin != null || prediction.ymin != null) y = Number(raw.ymin ?? prediction.ymin) || 0;
-
-  // Roboflow inference predictions use center x/y unless explicit xmin/ymin fields exist.
-  if (!isTopLeft) {
-    x -= width / 2;
-    y -= height / 2;
-  }
-
-  return {
-    x: Math.max(0, x),
-    y: Math.max(0, y),
-    width: Math.max(0, Math.min(dimensions.width - Math.max(0, x), width)),
-    height: Math.max(0, Math.min(dimensions.height - Math.max(0, y), height)),
+  const box = prediction.bbox || prediction.bounding_box || prediction;
+  const left = box.xmin ?? box.left;
+  const top = box.ymin ?? box.top;
+  const width = Number(box.width ?? (box.xmax - left));
+  const height = Number(box.height ?? (box.ymax - top));
+  const x = Number(left ?? box.x) - (left == null ? width / 2 : 0);
+  const y = Number(top ?? box.y) - (top == null ? height / 2 : 0);
+  if (![x, y, width, height].every(Number.isFinite)) return { x: 0, y: 0, width: 0, height: 0 };
+  const normalized = prediction.normalized ?? (width <= 1 && height <= 1
+    && (width < 1 || height < 1) && x <= 1 && y <= 1);
+  const sx = normalized ? dimensions.width : 1;
+  const sy = normalized ? dimensions.height : 1;
+  const xmin = Math.max(0, x * sx);
+  const ymin = Math.max(0, y * sy);
+  return { x: xmin, y: ymin,
+    width: Math.max(0, Math.min(dimensions.width, (x + width) * sx) - xmin),
+    height: Math.max(0, Math.min(dimensions.height, (y + height) * sy) - ymin),
   };
+};
+
+// The production workflow returns coordinates on its input image. Internal
+// model letterboxing has already been undone. Never guess padding from aspect ratio.
+const mapPredictionFrame = (prediction, frame, source) => {
+  const width = source.width || frame.width;
+  const height = source.height || frame.height;
+  const pad = frame.padding ?? { left: 0, top: 0, right: 0, bottom: 0 };
+  const contentW = frame.width - pad.left - pad.right;
+  const contentH = frame.height - pad.top - pad.bottom;
+  const scale = Math.min(contentW / width, contentH / height);
+  const aligned = [pad.left, pad.right, pad.top, pad.bottom].every(v => Number.isFinite(v) && v >= 0)
+    && scale > 0 && Math.abs(width * scale - contentW) <= 1 && Math.abs(height * scale - contentH) <= 1;
+  const geometry = { imageWidth: width, imageHeight: height, points: [], boundingBox: { x: 0, y: 0, width: 0, height: 0 } };
+  if (!aligned) return geometry;
+  const px = x => (x - pad.left) * width / contentW;
+  const py = y => (y - pad.top) * height / contentH;
+  const box = toPixelBoundingBox(prediction, frame);
+  const x = Math.max(0, px(box.x));
+  const y = Math.max(0, py(box.y));
+  geometry.boundingBox = { x, y, width: Math.max(0, Math.min(width, px(box.x + box.width)) - x),
+    height: Math.max(0, Math.min(height, py(box.y + box.height)) - y) };
+  const points = extractPoints(prediction);
+  const inUnitSquare = points.every(p => p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1);
+  // A 1px polygon at the origin is also inside the unit square. In the
+  // ambiguous case the provider's pixel box distinguishes it from a unit mask.
+  const normalized = prediction.normalized ?? (inUnitSquare && (box.width > 1 || box.height > 1
+    || points.some(p => !Number.isInteger(p.x) || !Number.isInteger(p.y)) && !box.width));
+  const mapped = points.map(p => ({ x: px(normalized ? p.x * frame.width : p.x), y: py(normalized ? p.y * frame.height : p.y) }));
+  if (mapped.every(p => p.x >= 0 && p.x <= width && p.y >= 0 && p.y <= height)) geometry.points = mapped;
+  return geometry;
 };
 
 /**
@@ -285,21 +297,19 @@ export const parseRoboflowWorkflowResponse = (payload, context = {}) => {
       prediction.y,
       prediction.width,
       prediction.height,
+      JSON.stringify(prediction.points ?? prediction.polygon ?? prediction.bbox),
     ].join(':'));
     if (seen.has(identity)) continue;
     seen.add(identity);
     deduplicated.push({
       ...prediction,
-      points: toPixelPoints(extractPoints(prediction), item.dimensions),
-      boundingBox: toPixelBoundingBox(prediction, item.dimensions),
-      imageWidth: item.dimensions.width,
-      imageHeight: item.dimensions.height,
+      ...mapPredictionFrame(prediction, item.dimensions, context),
     });
   }
   return deduplicated;
 };
 
-const optimizeImage = async (file, maxImageEdge) => {
+export const optimizeImage = async (file, maxImageEdge) => {
   if (!file?.buffer?.length) {
     throw new RoboflowDamageError('The uploaded image is empty.', 'INVALID_IMAGE', 400);
   }
@@ -558,14 +568,12 @@ const enrichPredictionSubtype = async (prediction, image, config) => {
   if (!localization.credible) {
     return {
       damageSubtype: UNKNOWN_DAMAGE_SUBTYPE,
-      component: UNKNOWN_VEHICLE_PANEL,
       subtypeAnalysis: emptySubtypeAnalysis(localization.reason),
     };
   }
   if (!config.subtype.enabled || !config.subtype.endpoint) {
     return {
       damageSubtype: UNKNOWN_DAMAGE_SUBTYPE,
-      component: UNKNOWN_VEHICLE_PANEL,
       subtypeAnalysis: emptySubtypeAnalysis('subtype_enrichment_disabled'),
     };
   }
@@ -575,7 +583,6 @@ const enrichPredictionSubtype = async (prediction, image, config) => {
     if (!cropBuffer) {
       return {
         damageSubtype: UNKNOWN_DAMAGE_SUBTYPE,
-        component: UNKNOWN_VEHICLE_PANEL,
         subtypeAnalysis: emptySubtypeAnalysis('invalid_localization'),
       };
     }
@@ -585,7 +592,6 @@ const enrichPredictionSubtype = async (prediction, image, config) => {
       damageSubtype: subtypeAnalysis.accepted
         ? subtypeAnalysis.damageSubtype
         : UNKNOWN_DAMAGE_SUBTYPE,
-      component: UNKNOWN_VEHICLE_PANEL,
       subtypeAnalysis: {
         accepted: subtypeAnalysis.accepted,
         rawClass: subtypeAnalysis.rawClass,
@@ -605,7 +611,6 @@ const enrichPredictionSubtype = async (prediction, image, config) => {
   } catch {
     return {
       damageSubtype: UNKNOWN_DAMAGE_SUBTYPE,
-      component: UNKNOWN_VEHICLE_PANEL,
       subtypeAnalysis: emptySubtypeAnalysis('classifier_request_failed'),
     };
   }
@@ -683,7 +688,7 @@ const analyzeImageForDamage = async (file, config, context = {}) => {
   const {
     imageIndex = 0,
     metricLabel = `image.${imageIndex + 1}`,
-    angleHint = 'close_up',
+    angleHint = 'unspecified',
     damageAreaHint = '',
     regionConcurrency = Infinity,
     req,
@@ -713,14 +718,20 @@ const analyzeImageForDamage = async (file, config, context = {}) => {
         prediction.class || prediction.class_name || prediction.label || ''
       ).trim().toLowerCase();
       const confidence = Number(prediction.confidence ?? prediction.score);
-      return predictionClass === BINARY_DAMAGE_CLASS && confidence >= config.minConfidence;
+      return predictionClass === BINARY_DAMAGE_CLASS && confidence >= config.minConfidence && confidence <= 1;
     });
 
+  const regions = predictions.flatMap((prediction, index) =>
+    assessSubtypeLocalization(prediction, image, config.minConfidence).credible
+      ? [{ index, ...prediction.boundingBox }] : []);
+  const eligible = new Set(regions.map(region => region.index));
+  const panels = identifyVehiclePanels(image, regions);
   const issues = await mapWithConcurrency(
     predictions,
     regionConcurrency,
     async (prediction, index) => {
       const enrichment = await enrichPredictionSubtype(prediction, image, config);
+      const panelResult = await panels;
       return buildDamageIssue(prediction, {
         imageIndex,
         index,
@@ -729,6 +740,8 @@ const analyzeImageForDamage = async (file, config, context = {}) => {
         angleHint,
         damageAreaHint,
         ...enrichment,
+        panelStatus: eligible.has(index) ? panelResult.status : 'no_localization',
+        component: panelResult.panels.get(index) || UNKNOWN_VEHICLE_PANEL,
       });
     }
   );
@@ -748,21 +761,12 @@ const analyzeImageForDamage = async (file, config, context = {}) => {
   };
 };
 
-/** Shared severity-derived headline fields so both paths report identically. */
-const summarizeIssues = (issues, damageReport) => {
-  const severity = damageReport.highestSeverity;
-  return {
-    overallCondition: !issues.length
-      ? 'Excellent'
-      : severity === 'high' ? 'Poor' : severity === 'medium' ? 'Fair' : 'Good',
-    recommendedPackage: severity === 'high'
-      ? 'SPF 99 Premium'
-      : severity === 'medium' ? 'SPF 89 Advanced' : 'SPF 80 Essential',
-    urgency: severity === 'high'
-      ? 'Immediate'
-      : severity === 'medium' ? 'Can Wait' : 'Optional',
-  };
-};
+// A binary detector and a subtype classifier do not grade physical damage.
+const visualAssessment = Object.freeze({
+  overallCondition: 'Unassessed',
+  recommendedPackage: '',
+  urgency: 'Pending review',
+});
 
 export const detectDamageWithRoboflow = async (files, options = {}) => {
   const config = getRoboflowDamageConfig();
@@ -779,7 +783,7 @@ export const detectDamageWithRoboflow = async (files, options = {}) => {
   const analyzed = await Promise.all(files.map((file, index) => analyzeImageForDamage(file, config, {
     imageIndex: index,
     metricLabel: `image.${index + 1}`,
-    angleHint: options.angles?.[index] || 'close_up',
+    angleHint: options.angles?.[index] || 'unspecified',
     damageAreaHint: options.damageAreas?.[index] || '',
     regionConcurrency: Infinity,
     req: options.req,
@@ -797,7 +801,7 @@ export const detectDamageWithRoboflow = async (files, options = {}) => {
     requestId,
     vehicleDetected: true,
     noDamageDetected: issues.length === 0,
-    ...summarizeIssues(issues, damageReport),
+    ...visualAssessment,
     summary: issues.length
       ? `${issues.length} damage region${issues.length === 1 ? '' : 's'} detected by RF-DETR instance segmentation.`
       : ZERO_DETECTION_MESSAGE,
@@ -842,7 +846,7 @@ export const detectDamageAcrossViews = async (views, options = {}) => {
         const { issues, imageProcessing } = await analyzeImageForDamage(view.file, config, {
           imageIndex: index,
           metricLabel: `view.${viewId || index + 1}`,
-          angleHint: viewId || 'close_up',
+          angleHint: viewId || 'unspecified',
           damageAreaHint: view.damageAreaHint || '',
           regionConcurrency: MULTI_VIEW_MAX_CONCURRENCY,
           req: options.req,
@@ -921,7 +925,7 @@ export const detectDamageAcrossViews = async (views, options = {}) => {
     // Only the successfully analyzed views can be described as clean. A failed
     // view is never folded into this flag.
     noDamageDetected: issues.length === 0,
-    ...summarizeIssues(issues, damageReport),
+    ...visualAssessment,
     summary: buildInspectionSummaryMessage(inspectionSummary),
     damages: issues,
     damageReport,

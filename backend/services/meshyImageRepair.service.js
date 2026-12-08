@@ -83,11 +83,83 @@ const upstreamDiagnosticCode = (error) => {
   return `MESHY_IMAGE_REPAIR_${String(error?.code || 'NETWORK_ERROR').replace(/[^A-Z0-9_]/gi, '_').toUpperCase()}`;
 };
 
-const createRepairError = (message, code, { cause, upstreamStatus = null } = {}) => {
+const CONVERTIBLE_CLOUDINARY_EXTENSIONS = /\.(webp|avif|heic|heif|gif|bmp|tiff?|jfif)$/i;
+const SUPPORTED_IMAGE_EXTENSIONS = /\.(jpe?g|png)$/i;
+const SUPPORTED_CONTENT_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png']);
+const CONVERTIBLE_CONTENT_TYPES = new Set([
+  'image/webp',
+  'image/avif',
+  'image/heic',
+  'image/heif',
+  'image/gif',
+  'image/bmp',
+  'image/tiff',
+]);
+
+/**
+ * Meshy Image-to-Image requires JPG/JPEG/PNG reference images. When a scan
+ * image is archived on Cloudinary as WebP/HEIC/AVIF (or another non-JPG/PNG
+ * format), request a JPEG delivery URL via Cloudinary's on-the-fly transform
+ * and matching `.jpg` extension without mutating the scan's stored URL.
+ */
+export const toMeshyCompatibleReferenceUrl = (
+  referenceImageUrl,
+  { forceCloudinaryJpeg = false } = {}
+) => {
+  const raw = String(referenceImageUrl || '').trim();
+  if (!raw) return raw;
+
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return raw;
+  }
+
+  if (
+    parsed.protocol !== 'https:'
+    || parsed.hostname.toLowerCase() !== 'res.cloudinary.com'
+    || !parsed.pathname.includes('/image/upload/')
+    || /\/image\/upload\/s--[^/]+--\//.test(parsed.pathname)
+  ) {
+    return raw;
+  }
+
+  const hasConvertibleExt = CONVERTIBLE_CLOUDINARY_EXTENSIONS.test(parsed.pathname);
+  const hasSupportedExt = SUPPORTED_IMAGE_EXTENSIONS.test(parsed.pathname);
+  if (!forceCloudinaryJpeg && !hasConvertibleExt) {
+    return raw;
+  }
+
+  let nextPath = parsed.pathname;
+  if (/\/image\/upload\/[^/]*\bf_auto\b/.test(nextPath)) {
+    nextPath = nextPath.replace(/(\/image\/upload\/[^/]*)\bf_auto\b/, '$1f_jpg');
+  } else if (!/\/image\/upload\/[^/]*\bf_jpg\b/.test(nextPath)) {
+    nextPath = nextPath.replace('/image/upload/', '/image/upload/f_jpg,q_auto/');
+  }
+
+  if (hasConvertibleExt) {
+    nextPath = nextPath.replace(CONVERTIBLE_CLOUDINARY_EXTENSIONS, '.jpg');
+  } else if (forceCloudinaryJpeg && !/\.jpe?g$/i.test(nextPath)) {
+    nextPath = hasSupportedExt
+      ? nextPath.replace(SUPPORTED_IMAGE_EXTENSIONS, '.jpg')
+      : `${nextPath}.jpg`;
+  }
+
+  parsed.pathname = nextPath;
+  return parsed.toString();
+};
+
+const createRepairError = (
+  message,
+  code,
+  { cause, upstreamStatus = null, preflight = false } = {}
+) => {
   const error = new Error(message, cause ? { cause } : undefined);
   error.code = code;
   error.userMessage = message;
   error.upstreamStatus = upstreamStatus;
+  error.preflight = Boolean(preflight);
   if (cause?.response) error.response = cause.response;
   return error;
 };
@@ -155,15 +227,7 @@ const isPrivateHostname = (hostname) => {
   return normalized === '::1' || normalized.startsWith('fc') || normalized.startsWith('fd');
 };
 
-const inspectReferenceImage = async (referenceImageUrl, { httpClient, logger }) => {
-  const parsed = new URL(referenceImageUrl);
-  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || isPrivateHostname(parsed.hostname)) {
-    throw createRepairError(
-      CREATE_ERROR_MESSAGES.invalidReference,
-      'MESHY_IMAGE_REPAIR_INVALID_REFERENCE'
-    );
-  }
-
+const probeReferenceImage = async (referenceImageUrl, { httpClient }) => {
   let response;
   try {
     response = await httpClient.head(referenceImageUrl, {
@@ -175,7 +239,7 @@ const inspectReferenceImage = async (referenceImageUrl, { httpClient, logger }) 
     throw createRepairError(
       CREATE_ERROR_MESSAGES.temporarilyUnavailable,
       'MESHY_IMAGE_REPAIR_REFERENCE_CHECK_FAILED',
-      { cause: error }
+      { cause: error, preflight: true }
     );
   }
 
@@ -183,17 +247,55 @@ const inspectReferenceImage = async (referenceImageUrl, { httpClient, logger }) 
     .split(';')[0]
     .trim()
     .toLowerCase();
-  const reachable = Number(response?.status) >= 200 && Number(response?.status) < 400;
-  const supportedType = ['image/jpeg', 'image/jpg', 'image/png'].includes(contentType);
-  logger.info?.(`[MeshyImageRepair] sourceContentType=${contentType || 'unknown'}`);
-  if (!reachable || !supportedType) {
+  const status = Number(response?.status) || null;
+  const reachable = Number.isFinite(status) && status >= 200 && status < 400;
+  return { contentType, status, reachable };
+};
+
+const inspectReferenceImage = async (referenceImageUrl, { httpClient, logger }) => {
+  const parsed = new URL(referenceImageUrl);
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || isPrivateHostname(parsed.hostname)) {
     throw createRepairError(
       CREATE_ERROR_MESSAGES.invalidReference,
       'MESHY_IMAGE_REPAIR_INVALID_REFERENCE',
-      { upstreamStatus: Number(response?.status) || null }
+      { preflight: true }
     );
   }
-  return { contentType, status: Number(response.status) };
+
+  let resolvedReferenceUrl = referenceImageUrl;
+  let probe = await probeReferenceImage(resolvedReferenceUrl, { httpClient });
+
+  if (
+    probe.reachable
+    && !SUPPORTED_CONTENT_TYPES.has(probe.contentType)
+    && CONVERTIBLE_CONTENT_TYPES.has(probe.contentType)
+  ) {
+    const convertedUrl = toMeshyCompatibleReferenceUrl(resolvedReferenceUrl, {
+      forceCloudinaryJpeg: true,
+    });
+    if (convertedUrl !== resolvedReferenceUrl) {
+      logger.info?.(
+        `[MeshyImageRepair] sourceContentType=${probe.contentType} retrying Cloudinary JPEG delivery`
+      );
+      resolvedReferenceUrl = convertedUrl;
+      probe = await probeReferenceImage(resolvedReferenceUrl, { httpClient });
+    }
+  }
+
+  const supportedType = SUPPORTED_CONTENT_TYPES.has(probe.contentType);
+  logger.info?.(`[MeshyImageRepair] sourceContentType=${probe.contentType || 'unknown'}`);
+  if (!probe.reachable || !supportedType) {
+    throw createRepairError(
+      CREATE_ERROR_MESSAGES.invalidReference,
+      'MESHY_IMAGE_REPAIR_INVALID_REFERENCE',
+      { upstreamStatus: probe.status, preflight: true }
+    );
+  }
+  return {
+    referenceImageUrl: resolvedReferenceUrl,
+    contentType: probe.contentType,
+    status: probe.status,
+  };
 };
 
 export const isRepairVisualizationConfigured = () => (
@@ -287,6 +389,7 @@ export const startMeshyImageToImage = async ({
   if (!dependency.available) {
     const error = new Error(dependency.message);
     error.code = dependency.reason;
+    error.preflight = true;
     throw error;
   }
 
@@ -294,8 +397,42 @@ export const startMeshyImageToImage = async ({
   if (!/^https:\/\//i.test(normalizedReference)) {
     throw createRepairError(
       CREATE_ERROR_MESSAGES.invalidReference,
-      'MESHY_IMAGE_REPAIR_INVALID_REFERENCE'
+      'MESHY_IMAGE_REPAIR_INVALID_REFERENCE',
+      { preflight: true }
     );
+  }
+
+  const candidateReference = toMeshyCompatibleReferenceUrl(normalizedReference);
+  const endpoint = `${apiBase()}/image-to-image`;
+  let source;
+  try {
+    source = new URL(candidateReference);
+  } catch {
+    throw createRepairError(
+      CREATE_ERROR_MESSAGES.invalidReference,
+      'MESHY_IMAGE_REPAIR_INVALID_REFERENCE',
+      { preflight: true }
+    );
+  }
+  const sourceBasename = (source.pathname.split('/').filter(Boolean).at(-1) || '')
+    .replace(/[^a-zA-Z0-9._-]/g, '_')
+    .slice(0, 120);
+  logger.info?.(`[MeshyImageRepair] POST ${endpoint}`);
+  logger.info?.(`[MeshyImageRepair] sourceProtocol=${source.protocol} sourceHost=${source.hostname} sourceBasename=${sourceBasename || '(none)'}`);
+  if (candidateReference !== normalizedReference) {
+    logger.info?.('[MeshyImageRepair] normalized Cloudinary reference image to JPEG delivery');
+  }
+  logger.info?.(`[MeshyImageRepair] aiModel=${dependency.aiModel}`);
+  logger.info?.(`[MeshyImageRepair] configured=${Boolean(apiKey())}`);
+
+  let inspected;
+  try {
+    inspected = await inspectReferenceImage(candidateReference, { httpClient, logger });
+  } catch (error) {
+    logger.warn?.(`[MeshyImageRepair] responseStatus=${error?.upstreamStatus || 'source-check'}`);
+    logger.warn?.(`[MeshyImageRepair] responseBody=${sanitizeMeshyImageRepairErrorBody({ message: error?.userMessage || error?.message })}`);
+    logger.warn?.(`[MeshyImageRepair] errorCode=${error?.code || 'MESHY_IMAGE_REPAIR_REFERENCE_CHECK_FAILED'}`);
+    throw error;
   }
 
   // Image-to-Image is intentionally single-source. Never expand this array
@@ -303,27 +440,8 @@ export const startMeshyImageToImage = async ({
   const payload = {
     ai_model: dependency.aiModel,
     prompt: String(prompt || REPAIR_VISUALIZATION_PROMPT),
-    reference_image_urls: [normalizedReference],
+    reference_image_urls: [inspected.referenceImageUrl],
   };
-
-  const endpoint = `${apiBase()}/image-to-image`;
-  const source = new URL(normalizedReference);
-  const sourceBasename = (source.pathname.split('/').filter(Boolean).at(-1) || '')
-    .replace(/[^a-zA-Z0-9._-]/g, '_')
-    .slice(0, 120);
-  logger.info?.(`[MeshyImageRepair] POST ${endpoint}`);
-  logger.info?.(`[MeshyImageRepair] sourceProtocol=${source.protocol} sourceHost=${source.hostname} sourceBasename=${sourceBasename || '(none)'}`);
-  logger.info?.(`[MeshyImageRepair] aiModel=${dependency.aiModel}`);
-  logger.info?.(`[MeshyImageRepair] configured=${Boolean(apiKey())}`);
-
-  try {
-    await inspectReferenceImage(normalizedReference, { httpClient, logger });
-  } catch (error) {
-    logger.warn?.(`[MeshyImageRepair] responseStatus=${error?.upstreamStatus || 'source-check'}`);
-    logger.warn?.(`[MeshyImageRepair] responseBody=${sanitizeMeshyImageRepairErrorBody({ message: error?.userMessage || error?.message })}`);
-    logger.warn?.(`[MeshyImageRepair] errorCode=${error?.code || 'MESHY_IMAGE_REPAIR_REFERENCE_CHECK_FAILED'}`);
-    throw error;
-  }
 
   let response;
   try {

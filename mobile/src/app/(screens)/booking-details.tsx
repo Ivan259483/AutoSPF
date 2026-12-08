@@ -16,7 +16,7 @@ import { Palette } from '@/constants/theme';
 import { useCustomerBookingDetail } from '@/hooks/useCustomerBookings';
 import { getApiErrorMessage } from '@/services/api/client';
 import type { BookingRecord } from '@/services/api/types';
-import { bookingShowsCustomerLiveTracker } from '@/utils/customer-live-tracker-pick';
+import { bookingShowsCustomerLiveTracker, bookingTrackingIsCompleted } from '@/utils/customer-live-tracker-pick';
 import { resolveCustomerPaymentState } from '@/utils/customer-payment-state';
 import { Haptics } from '@/utils/haptics';
 
@@ -255,13 +255,31 @@ export default function BookingDetailsScreen() {
                   <Ionicons name="navigate-outline" size={18} color="#17100B" />
                   <Text style={styles.primaryActionText}>Track Booking</Text>
                 </MotionPressable>
+              ) : bookingTrackingIsCompleted(booking) ? (
+                <MotionPressable
+                  onPress={() => router.push({ pathname: '/(screens)/service-timeline', params: { id: booking.id } })}
+                  style={styles.primaryAction}
+                  accessibilityRole="button"
+                >
+                  <Ionicons name="time-outline" size={18} color="#17100B" />
+                  <Text style={styles.primaryActionText}>View Service Timeline</Text>
+                </MotionPressable>
               ) : null}
               <MotionPressable
-                onPress={() => router.push({ pathname: '/(screens)/payments', params: { orderId: booking.id } })}
+                onPress={() => router.push({
+                  pathname: '/(screens)/payments',
+                  params: bookingTrackingIsCompleted(booking)
+                    ? { orderId: booking.id, open: 'service-receipt', invoiceId: booking.customerReceiptInvoiceId ?? undefined }
+                    : { orderId: booking.id },
+                })}
                 style={styles.secondaryAction}
+                accessibilityRole="button"
               >
                 <Ionicons name="wallet-outline" size={18} color={C.accent} />
-                <Text style={styles.secondaryActionText}>View Payment Details</Text>
+                <Text style={styles.secondaryActionText}>
+                  {bookingTrackingIsCompleted(booking) && booking.customerReceiptInvoiceId
+                    ? 'View Receipt & Invoice' : 'View Payment Details'}
+                </Text>
               </MotionPressable>
             </View>
           </ScrollView>

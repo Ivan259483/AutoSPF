@@ -184,7 +184,7 @@ export const detectVehicleDamage = async (req, res) => {
         res,
       })
     );
-    const estimate = buildEstimateFromDamages(analysis.damages);
+    const estimate = buildEstimateFromDamages(analysis.damages, { visualScan: true });
 
     const cloudinaryConfigured = isCloudinaryConfigured();
     const imageUrls = [];
@@ -391,11 +391,8 @@ export const detectVehicleDamageBatch = async (req, res) => {
       () => detectDamageAcrossViews(views, { requestId, req, res })
     );
 
-    // Pricing logic is unchanged: one line item per detected region, totalled
-    // from the customer's own selection on the estimate screen. The provisional
-    // assumption makes cross-view repetition explicit instead of silently
-    // inflating a total.
-    const estimate = buildEstimateFromDamages(analysis.damages);
+    // Repeated regions across views remain visible to the reviewing technician.
+    const estimate = buildEstimateFromDamages(analysis.damages, { visualScan: true });
     estimate.assumptions = [...(estimate.assumptions || []), MULTI_VIEW_ESTIMATE_ASSUMPTION];
 
     const cloudinaryConfigured = isCloudinaryConfigured();

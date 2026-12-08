@@ -37,7 +37,7 @@ export interface RepairSourceOption {
 interface SourceDamage {
   id?: string;
   imageIndex?: number;
-  severity?: 'high' | 'medium' | 'low';
+  severity?: 'unassessed' | 'high' | 'medium' | 'low';
   confidence?: number;
   affectedAreaPercent?: number;
 }
@@ -56,7 +56,7 @@ export interface RepairSourceScan {
   views?: SourceView[];
 }
 
-const SEVERITY_SCORE = { high: 3, medium: 2, low: 1 } as const;
+const SEVERITY_SCORE = { unassessed: 0, high: 3, medium: 2, low: 1 } as const;
 const REPAIR_SOURCE_VIEWS = new Set(['front', 'rear', 'left', 'right', 'close_up']);
 const waitDefault = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const RESUMABLE_REPAIR_STATUSES = new Set<RepairVisualizationStatus>([
@@ -142,7 +142,7 @@ export const buildRepairSourceOptions = (
 
     const angle = String(view?.viewId || scan.angles?.[imageIndex] || '').trim();
     const normalizedAngle = angle.toLowerCase().replace(/[\s-]+/g, '_');
-    if (!REPAIR_SOURCE_VIEWS.has(normalizedAngle)) return null;
+    if (!/^unspecified_[1-5]$/.test(normalizedAngle) && !REPAIR_SOURCE_VIEWS.has(normalizedAngle)) return null;
     const label = String(view?.label || '').trim() || humanizeView(angle, imageIndex);
     const rankedDamages = damages
       .filter((damage) => Number(damage.imageIndex || 0) === imageIndex)

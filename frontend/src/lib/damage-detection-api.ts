@@ -2,7 +2,7 @@ import axios from 'axios';
 import api from '@/lib/api';
 import { compressImageForUpload } from '@/lib/compress-image-for-upload';
 
-export type DamageSeverity = 'high' | 'medium' | 'low';
+export type DamageSeverity = 'unassessed' | 'high' | 'medium' | 'low';
 
 export type SegmentationPoint = { x: number; y: number };
 
@@ -11,7 +11,7 @@ export type AutoGlossDamageIssue = {
   type: string;
   damageClass: string;
   severity: DamageSeverity;
-  severityLabel: 'Severe' | 'Moderate' | 'Minor';
+  severityLabel: 'Pending review' | 'Severe' | 'Moderate' | 'Minor';
   description: string;
   confidence: number;
   affectedArea: string;

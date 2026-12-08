@@ -192,7 +192,8 @@ export const startRepairVisualization = async (req, res) => {
       return responseFor(res, updated?.repairVisualization || claim.repairVisualization, 202);
     } catch (error) {
       const hasDefinitiveHttpResponse = Boolean(error?.response);
-      if (hasDefinitiveHttpResponse) {
+      const failedBeforeMeshyRequest = error?.preflight === true;
+      if (hasDefinitiveHttpResponse || failedBeforeMeshyRequest) {
         const rawMeshyStatus = String(error?.response?.data?.status || '').toUpperCase();
         const actualMeshyFailure = ['FAILED', 'CANCELED', 'CANCELLED'].includes(rawMeshyStatus);
         const errorMessage = String(
@@ -203,8 +204,8 @@ export const startRepairVisualization = async (req, res) => {
           {
             $set: {
               // Only Meshy's explicit FAILED/CANCELED lifecycle may expose
-              // Retry Visualization. Request validation/billing responses did
-              // not create a task and remain unavailable instead.
+              // Retry Visualization. Pre-flight checks and request validation/billing
+              // responses did not create a task and remain idle/unavailable instead.
               'repairVisualization.status': actualMeshyFailure ? 'failed' : 'idle',
               'repairVisualization.error': errorMessage,
             },
@@ -214,7 +215,11 @@ export const startRepairVisualization = async (req, res) => {
         if (actualMeshyFailure) {
           return responseFor(res, updated?.repairVisualization || claim.repairVisualization, 502);
         }
-        return res.status(502).json({
+        return res.status(
+          failedBeforeMeshyRequest && error?.code === 'MESHY_IMAGE_REPAIR_INVALID_REFERENCE'
+            ? 400
+            : 502
+        ).json({
           success: false,
           status: 'unavailable',
           message: errorMessage,

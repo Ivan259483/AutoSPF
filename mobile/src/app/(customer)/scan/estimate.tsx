@@ -48,6 +48,7 @@ export default function EstimateScreen() {
     aiScanStore.activateWorkflowStage('price');
   }, []);
 
+  const reviewRequired = estimate?.reviewRequired === true;
   const lineItems = useMemo(() => estimate?.lineItems ?? [], [estimate?.lineItems]);
   // Join line items back to the guided view their damage region came from.
   const sourceViewLabelByDamageId = useMemo(
@@ -81,7 +82,7 @@ export default function EstimateScreen() {
   }, [selectedMax]);
 
   const recompute = useCallback(async () => {
-    if (!scan || noDamageDetected) return;
+    if (!scan || noDamageDetected || reviewRequired) return;
     setBusy(true);
     try {
       const selectedDamageIds = new Set(selectedLines.map((line) => line.damageId));
@@ -95,14 +96,14 @@ export default function EstimateScreen() {
     } finally {
       setBusy(false);
     }
-  }, [noDamageDetected, scan, selectedLines]);
+  }, [noDamageDetected, reviewRequired, scan, selectedLines]);
 
   const continueToApproval = useCallback(() => {
-    if (selectedIds.length === 0) return;
+    if (!reviewRequired && selectedIds.length === 0) return;
 
     aiScanStore.activateWorkflowStage('approve');
     router.push('/(customer)/scan/confirm' as never);
-  }, [router, selectedIds.length]);
+  }, [router, selectedIds.length, reviewRequired]);
 
   if (!scan || !estimate) {
     return (
@@ -130,7 +131,7 @@ export default function EstimateScreen() {
         title="Pricing Engine"
         onBack={() => router.back()}
         right={
-          <Pressable onPress={recompute} disabled={busy || noDamageDetected} hitSlop={10}>
+          <Pressable onPress={recompute} disabled={busy || noDamageDetected || reviewRequired} hitSlop={10}>
             <Ionicons
               name={busy ? 'hourglass-outline' : 'refresh-outline'}
               size={20}
@@ -146,6 +147,12 @@ export default function EstimateScreen() {
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[styles.scroll, { paddingBottom: 24 }]}
       >
+        {reviewRequired ? (
+          <GlassPanel style={styles.heroCard}>
+            <Text style={styles.packageTitle}>Estimate pending inspection</Text>
+            <Text style={styles.heroSubtitle}>{noDamageDetected ? ZERO_DETECTION_MESSAGE : 'A technician will confirm the affected panel, severity and repair scope. You can include these findings when booking.'}</Text>
+          </GlassPanel>
+        ) : <>
         <Animated.View entering={FadeInDown.duration(420)}>
           <GlassPanel style={styles.heroCard} intense>
             <AiPill
@@ -161,7 +168,7 @@ export default function EstimateScreen() {
             <CostRangeBar min={selectedMin} max={selectedMax || recommendedTotal} recommended={recommendedTotal} />
             {!noDamageDetected ? (
               <View style={styles.confidenceWrap}>
-                <ConfidenceMeter value={confidence} label="Estimate accuracy" />
+                <ConfidenceMeter value={confidence} label="Detection confidence" />
               </View>
             ) : null}
           </GlassPanel>
@@ -274,7 +281,7 @@ export default function EstimateScreen() {
               <Text style={styles.whyText}>
                 {noDamageDetected
                   ? 'No AI-detected repair severity, component, or damage subtype is included. Any package pricing shown is separate and requires technician review.'
-                  : 'Pricing is based on AI-detected severity, affected panel area, confidence, recommended service level, and package warranty coverage. A technician can adjust the final quote after in-shop validation.'}
+                  : 'This saved estimate uses the recorded service and panel pricing. A technician can adjust the final quote after in-shop validation.'}
               </Text>
               {estimate.assumptions.map((item) => (
                 <View key={item} style={styles.assumptionRow}>
@@ -295,12 +302,13 @@ export default function EstimateScreen() {
             {scan.damages.length} AI-detected damage area(s), {selectedLines.length} approved repair item(s), estimated range {formatPhp(selectedMin)} to {formatPhp(selectedMax)}.
           </Text>
         </GlassPanel>
+        </>}
       </ScrollView>
 
       <BottomActionBar
-        primaryLabel="Confirm & Send to Shop"
+        primaryLabel={reviewRequired ? "Continue to shop review" : "Confirm & Send to Shop"}
         primaryIcon="send"
-        disabled={selectedIds.length === 0}
+        disabled={!reviewRequired && selectedIds.length === 0}
         onPrimaryPress={continueToApproval}
         secondaryLabel={noDamageDetected ? 'Review Vehicle-only 3D' : 'Review 3D Simulation'}
         onSecondaryPress={() => router.push(

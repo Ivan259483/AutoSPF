@@ -6,6 +6,7 @@ import {
   normalizeMeshyImageRepairStatus,
   REPAIR_VISUALIZATION_PROMPT,
   startMeshyImageToImage,
+  toMeshyCompatibleReferenceUrl,
 } from '../services/meshyImageRepair.service.js';
 import { resolveRepairVisualizationSource } from '../utils/repairVisualization.utils.js';
 
@@ -100,7 +101,7 @@ test('Meshy creation rejects local or inline images before any credit-spending r
         referenceImageUrl: 'data:image/png;base64,AAAA',
         httpClient,
       }),
-      (error) => error.code === 'MESHY_IMAGE_REPAIR_INVALID_REFERENCE'
+      (error) => error.code === 'MESHY_IMAGE_REPAIR_INVALID_REFERENCE' && error.preflight === true
     );
     assert.equal(requestCount, 0);
 
@@ -109,9 +110,121 @@ test('Meshy creation rejects local or inline images before any credit-spending r
         referenceImageUrl: 'https://192.168.18.164/private.jpg',
         httpClient,
       }),
-      (error) => error.code === 'MESHY_IMAGE_REPAIR_INVALID_REFERENCE'
+      (error) => error.code === 'MESHY_IMAGE_REPAIR_INVALID_REFERENCE' && error.preflight === true
     );
     assert.equal(requestCount, 0);
+  });
+});
+
+test('Cloudinary WebP and HEIC reference images normalize to JPEG delivery before HEAD and Meshy POST', async () => {
+  await withConfiguredEnvironment(async () => {
+    assert.equal(
+      toMeshyCompatibleReferenceUrl(
+        'https://res.cloudinary.com/dut3d4ncs/image/upload/v1796762149/autospf-dev/vehicle-scans/scan_1.webp'
+      ),
+      'https://res.cloudinary.com/dut3d4ncs/image/upload/f_jpg,q_auto/v1796762149/autospf-dev/vehicle-scans/scan_1.jpg'
+    );
+    assert.equal(
+      toMeshyCompatibleReferenceUrl(
+        'https://res.cloudinary.com/dut3d4ncs/image/upload/v1796762149/autospf-dev/vehicle-scans/scan_1.heic'
+      ),
+      'https://res.cloudinary.com/dut3d4ncs/image/upload/f_jpg,q_auto/v1796762149/autospf-dev/vehicle-scans/scan_1.jpg'
+    );
+    assert.equal(
+      toMeshyCompatibleReferenceUrl(
+        'https://res.cloudinary.com/dut3d4ncs/image/upload/v1796762149/autospf-dev/vehicle-scans/scan_1.jpg'
+      ),
+      'https://res.cloudinary.com/dut3d4ncs/image/upload/v1796762149/autospf-dev/vehicle-scans/scan_1.jpg'
+    );
+    assert.equal(
+      toMeshyCompatibleReferenceUrl(
+        'https://res.cloudinary.com/dut3d4ncs/image/upload/s--abc123--/v1/scan_1.webp'
+      ),
+      'https://res.cloudinary.com/dut3d4ncs/image/upload/s--abc123--/v1/scan_1.webp'
+    );
+    assert.equal(
+      toMeshyCompatibleReferenceUrl('https://example.com/vehicle/scan_1.webp'),
+      'https://example.com/vehicle/scan_1.webp'
+    );
+
+    const headUrls = [];
+    let capturedPayload = null;
+    const result = await startMeshyImageToImage({
+      referenceImageUrl:
+        'https://res.cloudinary.com/dut3d4ncs/image/upload/v1796762149/autospf-dev/vehicle-scans/scan_1.webp',
+      httpClient: {
+        head: async (url) => {
+          headUrls.push(url);
+          return { status: 200, headers: { 'content-type': 'image/jpeg' } };
+        },
+        post: async (_url, payload) => {
+          capturedPayload = payload;
+          return { status: 201, data: { result: 'repair-task-webp-1' } };
+        },
+      },
+      logger: { info() {}, warn() {} },
+    });
+
+    assert.equal(result.taskId, 'repair-task-webp-1');
+    assert.deepEqual(headUrls, [
+      'https://res.cloudinary.com/dut3d4ncs/image/upload/f_jpg,q_auto/v1796762149/autospf-dev/vehicle-scans/scan_1.jpg',
+    ]);
+    assert.deepEqual(capturedPayload.reference_image_urls, headUrls);
+  });
+});
+
+test('Cloudinary extensionless or f_auto URLs serving image/webp retry with JPEG delivery', async () => {
+  await withConfiguredEnvironment(async () => {
+    const headUrls = [];
+    let capturedPayload = null;
+    const result = await startMeshyImageToImage({
+      referenceImageUrl:
+        'https://res.cloudinary.com/dut3d4ncs/image/upload/f_auto/v1796762149/autospf-dev/vehicle-scans/scan_1',
+      httpClient: {
+        head: async (url) => {
+          headUrls.push(url);
+          if (url.includes('f_jpg') && url.endsWith('.jpg')) {
+            return { status: 200, headers: { 'content-type': 'image/jpeg' } };
+          }
+          return { status: 200, headers: { 'content-type': 'image/webp' } };
+        },
+        post: async (_url, payload) => {
+          capturedPayload = payload;
+          return { status: 201, data: { result: 'repair-task-fallback-1' } };
+        },
+      },
+      logger: { info() {}, warn() {} },
+    });
+
+    assert.equal(result.taskId, 'repair-task-fallback-1');
+    assert.deepEqual(headUrls, [
+      'https://res.cloudinary.com/dut3d4ncs/image/upload/f_auto/v1796762149/autospf-dev/vehicle-scans/scan_1',
+      'https://res.cloudinary.com/dut3d4ncs/image/upload/f_jpg/v1796762149/autospf-dev/vehicle-scans/scan_1.jpg',
+    ]);
+    assert.deepEqual(capturedPayload.reference_image_urls, [headUrls[1]]);
+  });
+});
+
+test('Pre-flight HEAD content-type failures are tagged preflight=true so controller does not wedge queued status', async () => {
+  await withConfiguredEnvironment(async () => {
+    let postCount = 0;
+    await assert.rejects(
+      startMeshyImageToImage({
+        referenceImageUrl: 'https://example.com/vehicle/scan_1.webp',
+        httpClient: {
+          head: async () => ({ status: 200, headers: { 'content-type': 'image/webp' } }),
+          post: async () => {
+            postCount += 1;
+            return { status: 201, data: { result: 'should-not-run' } };
+          },
+        },
+        logger: { info() {}, warn() {} },
+      }),
+      (error) => error.code === 'MESHY_IMAGE_REPAIR_INVALID_REFERENCE'
+        && error.preflight === true
+        && !error.response
+    );
+    assert.equal(postCount, 0);
   });
 });
 
@@ -162,6 +275,7 @@ test('Meshy create network errors map to temporary unavailable without a duplica
         logger: { info() {}, warn() {} },
       }),
       (error) => error.code === 'MESHY_IMAGE_REPAIR_NETWORK_ERROR'
+        && error.preflight === false
         && error.message === 'Repair visualization is temporarily unavailable.'
     );
     assert.equal(postCount, 1);
@@ -295,6 +409,8 @@ test('controller uses an atomic pre-credit claim and never exposes the backend A
   );
   assert.match(controllerSource, /findOneAndUpdate\([\s\S]*?repairVisualization: \{ \$exists: false \}/);
   assert.match(controllerSource, /A concurrent tap\/request won the atomic claim/);
+  assert.match(controllerSource, /failedBeforeMeshyRequest = error\?\.preflight === true/);
+  assert.match(controllerSource, /if \(hasDefinitiveHttpResponse \|\| failedBeforeMeshyRequest\)/);
   assert.match(controllerSource, /\[RepairVisualization\] request received method=POST scanId=/);
   assert.match(routeSource, /router\.post\([\s\S]*?'\/repair-visualization'/);
   assert.match(routeSource, /router\.get\('\/repair-visualization\/:scanId'/);

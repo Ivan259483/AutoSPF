@@ -1,3 +1,4 @@
+import { isUnspecifiedView } from '../constants/guidedViews.js';
 const normalizeSourceView = (value) => String(value || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
 const REPAIR_SOURCE_VIEWS = new Set(['front', 'rear', 'left', 'right', 'close_up']);
 
@@ -24,7 +25,7 @@ export const resolveRepairVisualizationSource = (scan, input = {}) => {
   const storedAngle = String(scan?.angles?.[requestedIndex] || '').trim();
   const canonicalView = String(view?.viewId || storedAngle || `view_${requestedIndex + 1}`).trim();
   const normalizedCanonicalView = normalizeSourceView(canonicalView);
-  if (!REPAIR_SOURCE_VIEWS.has(normalizedCanonicalView)) {
+  if (!isUnspecifiedView(normalizedCanonicalView) && !REPAIR_SOURCE_VIEWS.has(normalizedCanonicalView)) {
     const error = new Error('The selected image is not one of the supported inspection views.');
     error.code = 'REPAIR_SOURCE_VIEW_UNSUPPORTED';
     throw error;
@@ -42,7 +43,7 @@ export const resolveRepairVisualizationSource = (scan, input = {}) => {
   const requestedDamageId = String(input.sourceDamageId || '').trim();
   const damage = requestedDamageId
     ? (Array.isArray(scan?.damages) ? scan.damages : []).find(
-      (candidate) => String(candidate?.id || '') === requestedDamageId
+      (candidate) => String(candidate?.id || '') === requestedDamageId && Number(candidate.imageIndex || 0) === requestedIndex
     )
     : null;
   if (requestedDamageId && (!damage || Number(damage.imageIndex || 0) !== requestedIndex)) {

@@ -17,6 +17,8 @@ import {
 } from '../services/roboflowDamage.service.js';
 import { buildDamageIssue, buildDamageReport } from '../models/damageReport.model.js';
 
+process.env.GROQ_API_KEY = '';
+
 const ROBOFLOW_ENV_KEYS = [
   'ROBOFLOW_API_KEY',
   'ROBOFLOW_API_URL',
@@ -526,7 +528,7 @@ test('builds normalized AutoGloss damage issue with mask, area, and report field
   assert.equal(issue.damageClass, 'damage');
   assert.equal(issue.confidence, 0.88);
   assert.equal(issue.affectedArea, 'Front Bumper');
-  assert.equal(issue.severityLabel, 'Moderate');
+  assert.equal(issue.severityLabel, 'Pending review');
   assert.equal(issue.detectedArea.pixels, 20_000);
   assert.equal(issue.detectedArea.percentage, 4);
   assert.deepEqual(issue.coordinates, { x: 0.4, y: 0.4, width: 0.2, height: 0.2 });
@@ -731,7 +733,7 @@ test('abstains on chipped_paint end to end while preserving RF-DETR localization
     assert.ok(Math.abs(damage.coordinates.y - 1 / 3) < 1e-6);
     assert.ok(Math.abs(damage.coordinates.height - 1 / 3) < 1e-6);
     assert.equal(damage.segmentation.points.length, 4);
-    assert.deepEqual(damage.segmentation.points[0], { x: 0.3125, y: 0.33333 });
+    assert.deepEqual(damage.segmentation.points[0], { x: 0.3125, y: 1 / 3 });
     assert.equal(damage.detectedArea.imageWidth, 80);
     assert.equal(damage.detectedArea.imageHeight, 60);
     assert.ok(damage.detectedArea.pixels > 0);

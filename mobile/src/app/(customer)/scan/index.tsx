@@ -34,7 +34,9 @@ import {
   createGuidedCaptureSet,
   getGuidedSubmissionImages,
   getNextEmptyGuidedView,
-  getDefaultDamageArea,
+  getReadyGuidedViews,
+  nextUnspecifiedView,
+  isUnspecifiedView,
   GUIDED_VIEWS,
   MAX_GUIDED_VIEWS,
   setGuidedViewImage,
@@ -51,7 +53,6 @@ const assetToInputImage = (
   fileName: asset.fileName || `vehicle_${viewId}_${Date.now()}.jpg`,
   mimeType: asset.mimeType || 'image/jpeg',
   angle: viewId,
-  selectedDamageArea: getDefaultDamageArea(viewId),
   width: asset.width,
   height: asset.height,
   fileSize: asset.fileSize,
@@ -70,7 +71,7 @@ export default function AiScanEntry() {
   const canAnalyze = canAnalyzeGuidedSet(captureSet);
 
   const liveHint = useMemo(() => {
-    if (completedCount === 0) return 'Start with the Front view, or tap any angle to capture it first.';
+    if (completedCount === 0) return 'Choose a guided angle below, or add photos with the view unspecified.';
     if (completedCount < MAX_GUIDED_VIEWS) {
       const remaining = MAX_GUIDED_VIEWS - completedCount;
       return `${completedCount} of ${MAX_GUIDED_VIEWS} views ready. Tap a captured view to retake just that angle.`
@@ -81,24 +82,24 @@ export default function AiScanEntry() {
 
   const applyAssetsFromView = useCallback((
     assets: ImagePicker.ImagePickerAsset[],
-    startViewId: GuidedViewId
+    startViewId?: GuidedViewId
   ) => {
     setCaptureSet((previous) => {
       let next = previous;
-      let targetId: GuidedViewId | null = startViewId;
+      let targetId = startViewId ?? nextUnspecifiedView(next);
 
       assets.forEach((asset) => {
         if (!targetId) return;
         next = setGuidedViewImage(next, targetId, assetToInputImage(asset, targetId));
-        // Extra gallery picks fill the next empty guided views in order.
-        targetId = getNextEmptyGuidedView(next);
+        // Only the first photo came from the explicitly chosen slot.
+        targetId = nextUnspecifiedView(next);
       });
 
       return next;
     });
   }, []);
 
-  const captureView = useCallback(async (viewId: GuidedViewId) => {
+  const captureView = useCallback(async (viewId?: GuidedViewId) => {
     const { status } = await ImagePicker.requestCameraPermissionsAsync();
     if (status !== 'granted') {
       Toast.show('Camera access is required to scan a vehicle.', 'warning');
@@ -107,13 +108,13 @@ export default function AiScanEntry() {
 
     const result = await ImagePicker.launchCameraAsync({
       mediaTypes: 'images',
-      quality: 0.88,
+      quality: 1,
     });
     if (result.canceled) return;
     applyAssetsFromView(result.assets, viewId);
   }, [applyAssetsFromView]);
 
-  const pickForView = useCallback(async (viewId: GuidedViewId) => {
+  const pickForView = useCallback(async (viewId?: GuidedViewId) => {
     const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (status !== 'granted') {
       Toast.show('Photo library access is required for gallery upload.', 'warning');
@@ -123,12 +124,12 @@ export default function AiScanEntry() {
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: 'images',
       allowsMultipleSelection: true,
-      selectionLimit: MAX_GUIDED_VIEWS,
-      quality: 0.86,
+      selectionLimit: Math.max(1, MAX_GUIDED_VIEWS - completedCount + (viewId && captureSet[viewId]?.image ? 1 : 0)),
+      quality: 1,
     });
     if (result.canceled) return;
     applyAssetsFromView(result.assets, viewId);
-  }, [applyAssetsFromView]);
+  }, [applyAssetsFromView, completedCount, captureSet]);
 
   const removeView = useCallback((viewId: GuidedViewId) => {
     setCaptureSet((previous) => clearGuidedViewImage(previous, viewId));
@@ -184,7 +185,8 @@ export default function AiScanEntry() {
             <View style={styles.scanActions}>
               <Pressable
                 style={styles.cameraAction}
-                onPress={() => captureView(nextEmptyViewId ?? GUIDED_VIEWS[0].id)}
+                disabled={completedCount >= MAX_GUIDED_VIEWS}
+                onPress={() => captureView()}
               >
                 <LinearGradient
                   colors={[...scannerPrimaryGradient]}
@@ -197,7 +199,8 @@ export default function AiScanEntry() {
               </Pressable>
               <Pressable
                 style={styles.galleryAction}
-                onPress={() => pickForView(nextEmptyViewId ?? GUIDED_VIEWS[0].id)}
+                disabled={completedCount >= MAX_GUIDED_VIEWS}
+                onPress={() => pickForView()}
               >
                 <Ionicons name="images-outline" size={19} color={scannerColors.orangeSoft} />
                 <Text style={styles.galleryActionText}>Upload gallery</Text>
@@ -212,7 +215,9 @@ export default function AiScanEntry() {
         </View>
 
         <View style={styles.slotGrid}>
-          {GUIDED_VIEWS.map((view, index) => {
+          {[...GUIDED_VIEWS, ...getReadyGuidedViews(captureSet).filter(entry => isUnspecifiedView(entry.viewId)).map(entry => ({
+            id: entry.viewId, label: entry.label, hint: '', icon: 'image-outline' as const,
+          }))].map((view, index) => {
             const entry = captureSet[view.id];
             const image = entry?.image;
             const active = view.id === nextEmptyViewId;
@@ -221,6 +226,7 @@ export default function AiScanEntry() {
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={image ? `Retake ${view.label} view` : `Capture ${view.label} view`}
+                  disabled={!image && completedCount >= MAX_GUIDED_VIEWS}
                   onPress={() => captureView(view.id)}
                   onLongPress={() => pickForView(view.id)}
                   style={[
@@ -279,8 +285,8 @@ export default function AiScanEntry() {
           primaryIcon="sparkles"
           primaryVariant="solid"
           onPrimaryPress={analyzeVehicle}
-          secondaryLabel={nextEmptyViewId ? 'Add Another Angle' : undefined}
-          onSecondaryPress={nextEmptyViewId ? () => captureView(nextEmptyViewId) : undefined}
+          secondaryLabel={completedCount < MAX_GUIDED_VIEWS ? 'Add Another Photo' : undefined}
+          onSecondaryPress={completedCount < MAX_GUIDED_VIEWS ? () => captureView() : undefined}
         />
       </ScrollView>
     </ScannerBackground>

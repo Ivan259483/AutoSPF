@@ -50,6 +50,7 @@ export const severityMeta: Record<
   AiScanSeverity,
   { label: string; color: string; bg: string; icon: keyof typeof Ionicons.glyphMap }
 > = {
+  unassessed: { label: 'Pending review', color: scannerColors.orange, bg: 'rgba(255,107,53,0.14)', icon: 'eye-outline' },
   high: {
     label: 'Severe',
     color: scannerColors.red,

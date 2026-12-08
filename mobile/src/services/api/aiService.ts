@@ -641,9 +641,12 @@ export const confirmAiServiceRequest = async (params: {
  *   POST /api/ai/estimate-from-damages → recompute estimate
  * ══════════════════════════════════════════════════════════════════════════════ */
 
-export type AiScanSeverity = 'high' | 'medium' | 'low';
-export type AiScanUrgency = 'Immediate' | 'Can Wait' | 'Optional';
-export type AiScanCondition = 'Excellent' | 'Good' | 'Fair' | 'Poor';
+export const VEHICLE_PANELS = ['Front bumper', 'Rear bumper', 'Hood', 'Front door', 'Rear door',
+  'Front fender', 'Rear quarter panel', 'Side mirror', 'Roof', 'Trunk or tailgate'] as const;
+
+export type AiScanSeverity = 'unassessed' | 'high' | 'medium' | 'low';
+export type AiScanUrgency = 'Pending review' | 'Immediate' | 'Can Wait' | 'Optional';
+export type AiScanCondition = 'Unassessed' | 'Excellent' | 'Good' | 'Fair' | 'Poor';
 export type AiScanDamageSubtype = 'Scratch / Scuff' | 'Dent' | 'Paint Damage' | 'Crack' | 'Unknown Damage';
 
 export interface AiScanCoordinates {
@@ -665,6 +668,7 @@ export interface AiScanSegmentation {
 }
 
 export interface AiScanDetectedArea {
+  basis?: string;
   pixels: number;
   percentage: number;
   imageWidth: number;
@@ -720,9 +724,11 @@ export interface AiScanDamage {
   damageClass: string;
   damageSubtype: AiScanDamageSubtype;
   component: string;
+  componentSource?: string;
+  customerPanel?: string;
   subtypeAnalysis: AiScanSubtypeAnalysis;
   severity: AiScanSeverity;
-  severityLabel: 'Severe' | 'Moderate' | 'Minor';
+  severityLabel: 'Pending review' | 'Severe' | 'Moderate' | 'Minor';
   description: string;
   confidence: number;
   coordinates: AiScanCoordinates;
@@ -812,15 +818,16 @@ export interface AiScanRecommendedPackage {
 }
 
 export interface AiScanEstimate {
+  reviewRequired?: boolean;
   currency: 'PHP';
   lineItems: AiScanLineItem[];
-  subtotal: number;
-  subtotalMax: number;
-  totalEstimate: number;
+  subtotal: number | null;
+  subtotalMax: number | null;
+  totalEstimate: number | null;
   formattedSubtotal: string;
   formattedTotal: string;
-  recommendedPackage: AiScanRecommendedPackage;
-  savingsAmount: number;
+  recommendedPackage: AiScanRecommendedPackage | null;
+  savingsAmount: number | null;
   formattedSavings: string;
   condition: AiScanCondition;
   urgency: AiScanUrgency;
@@ -888,6 +895,7 @@ export interface AiScan3DProgress {
 
 const toAiSeverity = (value: unknown): AiScanSeverity => {
   const v = String(value || '').toLowerCase();
+  if (v === 'unassessed') return 'unassessed';
   if (v === 'high' || v === 'severe') return 'high';
   if (v === 'low' || v === 'minor') return 'low';
   return 'medium';
@@ -895,6 +903,7 @@ const toAiSeverity = (value: unknown): AiScanSeverity => {
 
 const toAiUrgency = (value: unknown): AiScanUrgency => {
   const v = String(value || '').toLowerCase();
+  if (v === 'pending review') return 'Pending review';
   if (v.includes('immediate') || v.includes('urgent')) return 'Immediate';
   if (v.includes('optional') || v.includes('low')) return 'Optional';
   return 'Can Wait';
@@ -902,6 +911,7 @@ const toAiUrgency = (value: unknown): AiScanUrgency => {
 
 const toAiCondition = (value: unknown): AiScanCondition => {
   const v = String(value || '').toLowerCase();
+  if (v === 'unassessed') return 'Unassessed';
   if (v.startsWith('exc')) return 'Excellent';
   if (v.startsWith('good')) return 'Good';
   if (v.startsWith('poor')) return 'Poor';
@@ -922,11 +932,19 @@ const nullableConfidence = (value: unknown) => {
   return Number.isFinite(parsed) ? Math.max(0, Math.min(1, parsed)) : null;
 };
 
+const readMaskPoints = (raw: unknown): AiScanMaskPoint[] => {
+  if (!Array.isArray(raw) || raw.length < 3) return [];
+  return raw.every(p => p && Number.isFinite(p.x) && Number.isFinite(p.y)
+    && p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1) ? raw : [];
+};
+
 const mapDamage = (raw: any, index: number): AiScanDamage => ({
   id: String(raw?.id || `dmg_${index + 1}`),
   type: String(raw?.type || raw?.damage_type || raw?.name || 'Damage'),
   damageClass: String(raw?.damageClass || raw?.damage_class || raw?.class || raw?.type || 'damage'),
   damageSubtype: toDamageSubtype(raw?.damageSubtype || raw?.damage_subtype),
+  customerPanel: raw?.customerPanel,
+  componentSource: raw?.componentSource,
   component: String(raw?.component || 'Unknown Vehicle Panel'),
   subtypeAnalysis: {
     accepted: Boolean(raw?.subtypeAnalysis?.accepted),
@@ -938,20 +956,20 @@ const mapDamage = (raw: any, index: number): AiScanDamage => ({
     reason: String(raw?.subtypeAnalysis?.reason || 'subtype_data_unavailable'),
   },
   severity: toAiSeverity(raw?.severity),
-  severityLabel: raw?.severityLabel === 'Severe' || raw?.severityLabel === 'Minor'
+  severityLabel: raw?.severity === 'unassessed' ? 'Pending review' : raw?.severityLabel === 'Severe' || raw?.severityLabel === 'Minor'
     ? raw.severityLabel
     : raw?.severity === 'high' ? 'Severe' : raw?.severity === 'low' ? 'Minor' : 'Moderate',
   description: String(raw?.description || ''),
-  confidence: Math.max(0, Math.min(1, Number(raw?.confidence) || 0.85)),
+  confidence: Math.max(0, Math.min(1, Number(raw?.confidence) || 0)),
   coordinates: {
-    x: Math.max(0, Math.min(1, Number(raw?.coordinates?.x) || 0.1)),
-    y: Math.max(0, Math.min(1, Number(raw?.coordinates?.y) || 0.2)),
-    width: Math.max(0.02, Math.min(0.95, Number(raw?.coordinates?.width) || 0.2)),
-    height: Math.max(0.02, Math.min(0.95, Number(raw?.coordinates?.height) || 0.2)),
+    x: Math.max(0, Math.min(1, Number(raw?.coordinates?.x) || 0)),
+    y: Math.max(0, Math.min(1, Number(raw?.coordinates?.y) || 0)),
+    width: Math.max(0, Math.min(1, Number(raw?.coordinates?.width) || 0)),
+    height: Math.max(0, Math.min(1, Number(raw?.coordinates?.height) || 0)),
   },
   affectedArea: String(raw?.affectedArea || raw?.affected_area || raw?.location || 'Vehicle Body'),
   imageIndex: Number.isFinite(Number(raw?.imageIndex)) ? Number(raw.imageIndex) : 0,
-  angleHint: raw?.angleHint || raw?.angle_hint || 'close_up',
+  angleHint: raw?.angleHint || raw?.angle_hint || 'unspecified',
   sourceView: raw?.sourceView && typeof raw.sourceView === 'object'
     ? {
         id: String(raw.sourceView.id || ''),
@@ -962,14 +980,11 @@ const mapDamage = (raw: any, index: number): AiScanDamage => ({
   urgency: toAiUrgency(raw?.urgency),
   segmentation: {
     format: raw?.segmentation?.format === 'rle' ? 'rle' : 'polygon',
-    points: (Array.isArray(raw?.segmentation?.points) ? raw.segmentation.points : [])
-      .map((point: any) => ({
-        x: Math.max(0, Math.min(1, Number(point?.x) || 0)),
-        y: Math.max(0, Math.min(1, Number(point?.y) || 0)),
-      })),
+    points: readMaskPoints(raw?.segmentation?.points),
     pointCount: Math.max(0, Number(raw?.segmentation?.pointCount) || raw?.segmentation?.points?.length || 0),
   },
   detectedArea: {
+    basis: raw?.detectedArea?.basis,
     pixels: Math.max(0, Number(raw?.detectedArea?.pixels) || 0),
     percentage: Math.max(0, Math.min(100, Number(raw?.detectedArea?.percentage) || 0)),
     imageWidth: Math.max(1, Number(raw?.detectedArea?.imageWidth) || 1),
@@ -985,14 +1000,14 @@ const mapDamage = (raw: any, index: number): AiScanDamage => ({
 const mapLineItem = (raw: any, index: number): AiScanLineItem => ({
   id: String(raw?.id || `line_${index + 1}`),
   damageId: String(raw?.damageId || raw?.damage_id || `dmg_${index + 1}`),
-  serviceId: String(raw?.serviceId || raw?.service_id || 'spf89'),
-  serviceName: String(raw?.serviceName || raw?.service_name || 'SPF 89 Advanced'),
+  serviceId: String(raw?.serviceId || raw?.service_id || ''),
+  serviceName: String(raw?.serviceName || raw?.service_name || 'Pending service review'),
   description: String(raw?.description || ''),
   affectedArea: String(raw?.affectedArea || raw?.affected_area || 'Vehicle Body'),
   damageType: String(raw?.damageType || raw?.damage_type || 'Damage'),
   severity: toAiSeverity(raw?.severity),
   urgency: toAiUrgency(raw?.urgency),
-  confidence: Math.max(0, Math.min(1, Number(raw?.confidence) || 0.85)),
+  confidence: Math.max(0, Math.min(1, Number(raw?.confidence) || 0)),
   subtotalMin: Math.max(0, Number(raw?.subtotalMin || raw?.subtotal_min) || 0),
   subtotalMax: Math.max(0, Number(raw?.subtotalMax || raw?.subtotal_max) || 0),
   formattedSubtotal: String(raw?.formattedSubtotal || raw?.formatted_subtotal || ''),
@@ -1000,11 +1015,11 @@ const mapLineItem = (raw: any, index: number): AiScanLineItem => ({
   icon: String(raw?.icon || 'shield-outline'),
 });
 
-const mapRecommendedPackage = (raw: any): AiScanRecommendedPackage => ({
-  id: String(raw?.id || 'spf89'),
-  name: String(raw?.name || 'SPF 89 Advanced'),
-  tier: String(raw?.tier || 'advanced'),
-  durationYears: Number(raw?.durationYears || raw?.duration_years || 5),
+const mapRecommendedPackage = (raw: any): AiScanRecommendedPackage | null => !raw?.name ? null : ({
+  id: String(raw?.id || ''),
+  name: String(raw.name),
+  tier: String(raw?.tier || ''),
+  durationYears: Number(raw?.durationYears || raw?.duration_years || 0),
   basePrice: Math.max(0, Number(raw?.basePrice || raw?.base_price) || 0),
   premiumPrice: Math.max(0, Number(raw?.premiumPrice || raw?.premium_price) || 0),
   description: String(raw?.description || ''),
@@ -1016,13 +1031,14 @@ const mapRecommendedPackage = (raw: any): AiScanRecommendedPackage => ({
 const mapEstimate = (raw: any): AiScanEstimate => ({
   currency: 'PHP',
   lineItems: (Array.isArray(raw?.lineItems) ? raw.lineItems : []).map(mapLineItem),
-  subtotal: Math.max(0, Number(raw?.subtotal) || 0),
-  subtotalMax: Math.max(0, Number(raw?.subtotalMax || raw?.subtotal_max) || 0),
-  totalEstimate: Math.max(0, Number(raw?.totalEstimate || raw?.total_estimate) || 0),
+  subtotal: raw?.reviewRequired ? null : Math.max(0, Number(raw?.subtotal) || 0),
+  subtotalMax: raw?.reviewRequired ? null : Math.max(0, Number(raw?.subtotalMax || raw?.subtotal_max) || 0),
+  totalEstimate: raw?.reviewRequired ? null : Math.max(0, Number(raw?.totalEstimate || raw?.total_estimate) || 0),
   formattedSubtotal: String(raw?.formattedSubtotal || raw?.formatted_subtotal || ''),
   formattedTotal: String(raw?.formattedTotal || raw?.formatted_total || ''),
-  recommendedPackage: mapRecommendedPackage(raw?.recommendedPackage || raw?.recommended_package || {}),
-  savingsAmount: Math.max(0, Number(raw?.savingsAmount || raw?.savings_amount) || 0),
+  reviewRequired: raw?.reviewRequired === true,
+  recommendedPackage: raw?.reviewRequired ? null : mapRecommendedPackage(raw?.recommendedPackage || raw?.recommended_package || {}),
+  savingsAmount: raw?.reviewRequired ? null : Math.max(0, Number(raw?.savingsAmount || raw?.savings_amount) || 0),
   formattedSavings: String(raw?.formattedSavings || raw?.formatted_savings || ''),
   condition: toAiCondition(raw?.condition),
   urgency: toAiUrgency(raw?.urgency),
@@ -1132,7 +1148,7 @@ const mapAiScanResult = (raw: any): AiScanResult => {
     vehicleDetected: raw?.vehicleDetected !== false,
     noDamageDetected: Boolean(raw?.noDamageDetected) || damages.length === 0,
     overallCondition: toAiCondition(raw?.overallCondition),
-    recommendedPackage: String(raw?.recommendedPackage || 'SPF 89 Advanced'),
+    recommendedPackage: String(raw?.recommendedPackage ?? ''),
     urgency: toAiUrgency(raw?.urgency),
     summary: String(raw?.summary || ''),
     damages,
@@ -1193,6 +1209,27 @@ const mapRepairVisualizationProgress = (
   };
 };
 
+// Retain the full capture locally. Only prepare a smaller upload when the
+// original would exceed Multer's byte limit or Sharp's input pixel limit.
+const appendInspectionPhotos = async (form: FormData, images: AiScanInputImage[]) => {
+  for (const [index, image] of images.entries()) {
+    let uri = image.uri;
+    let name = image.fileName || `vehicle_${index + 1}.jpg`;
+    let type = image.mimeType || 'image/jpeg';
+    const width = image.width || 0;
+    const height = image.height || 0;
+    if ((image.fileSize || 0) > 10 * 1024 * 1024 || width * height > 40_000_000) {
+      const { manipulateAsync, SaveFormat } = await import('expo-image-manipulator');
+      const resize = width >= height ? { width: Math.min(width || 2048, 2048) } : { height: Math.min(height, 2048) };
+      const copy = await manipulateAsync(uri, [{ resize }], { compress: 0.9, format: SaveFormat.JPEG });
+      uri = copy.uri;
+      name = `vehicle_${index + 1}.jpg`;
+      type = 'image/jpeg';
+    }
+    form.append('images', { uri, name, type } as never);
+  }
+};
+
 /**
  * POST /api/ai/scan — Send mobile images to the existing Express proxy.
  * Roboflow credentials remain server-side; this client only receives the
@@ -1210,15 +1247,9 @@ export const runAiScan = async (
   }
 
   const formData = new FormData();
-  images.forEach((image, index) => {
-    formData.append('images', {
-      uri: image.uri,
-      name: image.fileName || `vehicle_${index + 1}.jpg`,
-      type: image.mimeType || 'image/jpeg',
-    } as never);
-  });
+  await appendInspectionPhotos(formData, images);
 
-  const angles = images.map((img) => img.angle || 'close_up');
+  const angles = images.map((img, i) => img.angle || `unspecified_${i + 1}`);
   formData.append('angles', JSON.stringify(angles));
   formData.append('damageAreas', JSON.stringify(images.map((img) => img.selectedDamageArea || '')));
   if (options.vehicleId) {
@@ -1293,15 +1324,9 @@ export const runAiScanBatch = async (
   }
 
   const formData = new FormData();
-  images.forEach((image, index) => {
-    formData.append('images', {
-      uri: image.uri,
-      name: image.fileName || `vehicle_${index + 1}.jpg`,
-      type: image.mimeType || 'image/jpeg',
-    } as never);
-  });
+  await appendInspectionPhotos(formData, images);
 
-  const viewIds = images.map((image) => image.angle || 'close_up');
+  const viewIds = images.map((image, i) => image.angle || `unspecified_${i + 1}`);
   formData.append('viewIds', JSON.stringify(viewIds));
   // `angles` is kept for parity with the single-scan contract; viewId === angle.
   formData.append('angles', JSON.stringify(viewIds));
@@ -1361,34 +1386,23 @@ const withSyntheticSingleViewInspection = (
   scan: AiScanResult,
   images: AiScanInputImage[]
 ): AiScanResult => {
-  const viewId = images[0]?.angle || 'close_up';
-  const damages = scan.damages.map((damage) => ({
-    ...damage,
-    sourceView: damage.sourceView ?? { id: viewId, label: viewId, index: 0 },
-  }));
-
+  const views = images.map((image, index) => {
+    const viewId = image.angle || `unspecified_${index + 1}`;
+    const label = viewId.startsWith('unspecified') ? 'Unspecified' : viewId;
+    const damages = scan.damages.filter(d => d.imageIndex === index).map(d => ({
+      ...d, sourceView: d.sourceView ?? { id: viewId, label, index },
+    }));
+    return { viewId, label, index, success: true, errorCode: '', message: '', damages,
+      noDamageDetected: damages.length === 0 };
+  });
   return {
-    ...scan,
-    damages,
+    ...scan, damages: views.flatMap(v => v.damages), views,
     inspectionMode: 'multi_view',
     inspectionSummary: {
-      requestedViews: 1,
-      analyzedViews: 1,
-      successfulViews: 1,
-      failedViews: 0,
-      viewsWithDamage: damages.length > 0 ? 1 : 0,
-      totalDetectedRegions: damages.length,
+      requestedViews: views.length, analyzedViews: views.length, successfulViews: views.length,
+      failedViews: 0, viewsWithDamage: views.filter(v => v.damages.length).length,
+      totalDetectedRegions: scan.damages.length,
     },
-    views: [{
-      viewId,
-      label: viewId,
-      index: 0,
-      success: true,
-      errorCode: '',
-      message: '',
-      noDamageDetected: damages.length === 0,
-      damages,
-    }],
     crossViewDeduplication: {
       applied: false,
       policy: 'not_supported',
@@ -1738,6 +1752,8 @@ export const recomputeAiScanEstimate = async (
       id: d.id,
       type: d.type,
       severity: d.severity,
+      component: d.component,
+      damageSubtype: d.damageSubtype,
       description: d.description,
       confidence: d.confidence,
       coordinates: d.coordinates,

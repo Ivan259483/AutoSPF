@@ -36,6 +36,7 @@ const segmentationSchema = new mongoose.Schema(
 
 const detectedAreaSchema = new mongoose.Schema(
   {
+    basis: String,
     pixels: { type: Number, min: 0, default: 0 },
     percentage: { type: Number, min: 0, max: 100, default: 0 },
     imageWidth: { type: Number, min: 1, default: 1 },
@@ -65,7 +66,7 @@ const subtypeAnalysisSchema = new mongoose.Schema(
 
 /**
  * Which guided camera view a damage region came from. A camera position, not a
- * vehicle component — `component` stays `Unknown Vehicle Panel`.
+ * vehicle component.
  */
 const sourceViewSchema = new mongoose.Schema(
   {
@@ -83,15 +84,17 @@ const damageSchema = new mongoose.Schema(
     damageClass: { type: String, trim: true, default: '' },
     damageSubtype: { type: String, trim: true, default: 'Unknown Damage' },
     component: { type: String, trim: true, default: 'Unknown Vehicle Panel' },
+    componentSource: String,
+    panelStatus: String,
     subtypeAnalysis: { type: subtypeAnalysisSchema, default: () => ({}) },
     severity: {
       type: String,
-      enum: ['high', 'medium', 'low'],
+      enum: ['high', 'medium', 'low', 'unassessed'],
       required: true,
       default: 'medium',
     },
     description: { type: String, trim: true, default: '' },
-    severityLabel: { type: String, enum: ['Severe', 'Moderate', 'Minor'], default: 'Moderate' },
+    severityLabel: { type: String, enum: ['Severe', 'Moderate', 'Minor', 'Pending review'], default: 'Moderate' },
     confidence: { type: Number, min: 0, max: 1, default: 0.5 },
     coordinates: { type: coordinateSchema, default: () => ({}) },
     affectedArea: { type: String, trim: true, default: 'Vehicle Body' },
@@ -104,7 +107,7 @@ const damageSchema = new mongoose.Schema(
     recommendation: { type: String, trim: true, default: '' },
     urgency: {
       type: String,
-      enum: ['Immediate', 'Can Wait', 'Optional'],
+      enum: ['Immediate', 'Can Wait', 'Optional', 'Pending review'],
       default: 'Can Wait',
     },
   },
@@ -120,10 +123,10 @@ const lineItemSchema = new mongoose.Schema(
     description: { type: String, trim: true, default: '' },
     affectedArea: { type: String, trim: true, default: 'Vehicle Body' },
     damageType: { type: String, trim: true, default: 'Damage' },
-    severity: { type: String, enum: ['high', 'medium', 'low'], default: 'medium' },
+    severity: { type: String, enum: ['high', 'medium', 'low', 'unassessed'], default: 'medium' },
     urgency: {
       type: String,
-      enum: ['Immediate', 'Can Wait', 'Optional'],
+      enum: ['Immediate', 'Can Wait', 'Optional', 'Pending review'],
       default: 'Can Wait',
     },
     confidence: { type: Number, min: 0, max: 1, default: 0.85 },
@@ -154,6 +157,7 @@ const recommendedPackageSchema = new mongoose.Schema(
 
 const estimateSchema = new mongoose.Schema(
   {
+    reviewRequired: Boolean,
     currency: { type: String, default: 'PHP' },
     lineItems: [lineItemSchema],
     subtotal: { type: Number, default: 0 },
@@ -167,7 +171,7 @@ const estimateSchema = new mongoose.Schema(
     condition: { type: String, default: 'Fair' },
     urgency: {
       type: String,
-      enum: ['Immediate', 'Can Wait', 'Optional'],
+      enum: ['Immediate', 'Can Wait', 'Optional', 'Pending review'],
       default: 'Can Wait',
     },
     assumptions: [{ type: String, trim: true }],
@@ -267,7 +271,7 @@ const aiScanSchema = new mongoose.Schema(
     recommendedPackage: { type: String, default: 'SPF 89 Advanced' },
     urgency: {
       type: String,
-      enum: ['Immediate', 'Can Wait', 'Optional'],
+      enum: ['Immediate', 'Can Wait', 'Optional', 'Pending review'],
       default: 'Can Wait',
     },
     summary: { type: String, default: '' },
@@ -292,6 +296,9 @@ const aiScanSchema = new mongoose.Schema(
     // Optional 2D Before/After repair visualization. This is independent of
     // Meshy Image-to-3D and the existing GLB/USDZ/AR lifecycle above.
     repairVisualization: { type: repairVisualizationSchema, default: undefined },
+
+    qcRejectedAt: { type: Date },
+    qcRejectedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
 
     notes: { type: String, default: '' },
   },

@@ -2,17 +2,10 @@ import dotenv from 'dotenv';
 dotenv.config();
 
 import axios from 'axios';
+import { isObjectIdOrHexString } from 'mongoose';
 import { createHash } from 'crypto';
 
-// canvas is a native C++ addon (requires cairo). Graceful import to prevent
-// crashing the entire controller if system libs are missing on Railway.
-let createCanvas = null;
-try {
-  const canvasModule = await import('canvas');
-  createCanvas = canvasModule.createCanvas;
-} catch (_) {
-  console.warn('[AI Controller] ⚠️  canvas module unavailable — mask generation disabled');
-}
+import sharp from 'sharp';
 import Replicate from 'replicate';
 import AIServiceRequest from '../models/aIServiceRequest.model.js';
 import {
@@ -43,7 +36,7 @@ import {
   meshyDependencyStatus,
 } from '../services/meshy.service.js';
 import { createArSession } from '../services/arSession.service.js';
-import { buildEstimateFromDamages } from '../services/estimator.service.js';
+import { buildEstimateFromDamages, presentStoredVisualScan } from '../services/estimator.service.js';
 import { isServiceOperationRole } from '../constants/roles.js';
 import {
   getOrSetResponseCache,
@@ -1299,34 +1292,18 @@ const downloadImage = async (url) => {
  * Each damage zone is expanded by 20% for natural edge blending.
  */
 const generateDamageMask = (imageWidth, imageHeight, damages) => {
-  if (!createCanvas) {
-    throw new Error('canvas module unavailable — cannot generate damage mask');
-  }
-  const canvas = createCanvas(imageWidth, imageHeight);
-  const ctx = canvas.getContext('2d');
-
-  // Fill entire canvas with black (keep original)
-  ctx.fillStyle = '#000000';
-  ctx.fillRect(0, 0, imageWidth, imageHeight);
-
-  // Draw white ellipses for each damage zone (expanded by 20%)
-  ctx.fillStyle = '#FFFFFF';
-  for (const damage of damages) {
+  if (![imageWidth, imageHeight].every(n => Number.isInteger(n) && n > 0)
+      || imageWidth * imageHeight > 40_000_000) throw new Error('Invalid mask dimensions');
+  const ellipses = damages.flatMap(damage => {
     const bb = damage.bounding_box || damage.boundingBox;
-    if (!bb) continue;
-
-    const expand = 0.20;
-    const centerX = (bb.x + bb.width / 2) * imageWidth;
-    const centerY = (bb.y + bb.height / 2) * imageHeight;
-    const radiusX = (bb.width / 2) * imageWidth * (1 + expand);
-    const radiusY = (bb.height / 2) * imageHeight * (1 + expand);
-
-    ctx.beginPath();
-    ctx.ellipse(centerX, centerY, radiusX, radiusY, 0, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  return canvas.toBuffer('image/png');
+    if (!bb || ![bb.x, bb.y, bb.width, bb.height].every(Number.isFinite)
+      || bb.width <= 0 || bb.height <= 0) return [];
+    const cx = (bb.x + bb.width / 2) * imageWidth;
+    const cy = (bb.y + bb.height / 2) * imageHeight;
+    return [`<ellipse cx="${cx}" cy="${cy}" rx="${bb.width * imageWidth * 0.6}" ry="${bb.height * imageHeight * 0.6}" fill="white"/>`];
+  });
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${imageWidth}" height="${imageHeight}"><rect width="100%" height="100%"/>${ellipses.join('')}</svg>`;
+  return sharp(Buffer.from(svg)).png().toBuffer();
 };
 
 /**
@@ -1419,7 +1396,7 @@ export const generateRepairPreview = async (req, res) => {
 
     // ── 3. Generate damage mask ──
     console.log(`  ↳ Generating mask for ${damages.length} damage zone(s)...`);
-    const maskBuffer = generateDamageMask(width, height, damages);
+    const maskBuffer = await generateDamageMask(width, height, damages);
 
     // ── 4. Upload mask to Cloudinary ──
     console.log('  ↳ Uploading mask to Cloudinary...');
@@ -1797,7 +1774,7 @@ export const getScanById = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Scan id is required.' });
     }
 
-    const scan = await AIScan.findById(scanId).lean();
+    const scan = presentStoredVisualScan(await AIScan.findById(scanId).lean());
     if (!scan) {
       return res.status(404).json({ success: false, message: 'Scan not found.' });
     }
@@ -1865,7 +1842,7 @@ const toPublicUrl = (req, pathname) => new URL(pathname, getPublicOrigin(req)).t
 const toSafeWebARDamage = (damage = {}) => ({
   id: String(damage.id || ''),
   type: String(damage.type || 'Damage'),
-  severity: ['high', 'medium', 'low'].includes(damage.severity) ? damage.severity : 'medium',
+  severity: ['high', 'medium', 'low', 'unassessed'].includes(damage.severity) ? damage.severity : 'medium',
   description: String(damage.description || ''),
   confidence: Math.max(0, Math.min(1, Number(damage.confidence) || 0)),
   affectedArea: String(damage.affectedArea || 'Vehicle Body'),
@@ -1875,7 +1852,7 @@ const toSafeWebARDamage = (damage = {}) => ({
   segmentation: {
     format: damage.segmentation?.format === 'rle' ? 'rle' : 'polygon',
     points: Array.isArray(damage.segmentation?.points)
-      ? damage.segmentation.points.slice(0, 500).map((point) => ({
+      ? damage.segmentation.points.map((point) => ({
           x: Math.max(0, Math.min(1, Number(point?.x) || 0)),
           y: Math.max(0, Math.min(1, Number(point?.y) || 0)),
         }))
@@ -1915,7 +1892,7 @@ export const getWebARSession = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Scan id is required.' });
     }
 
-    const scan = await AIScan.findById(scanId).lean();
+    const scan = presentStoredVisualScan(await AIScan.findById(scanId).lean());
     if (!scan) {
       return res.status(404).json({ success: false, message: 'Scan not found.' });
     }
@@ -2469,7 +2446,7 @@ export const listAiScans = async (req, res) => {
     const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 25, 1), 100);
     const skip = Math.max(Number.parseInt(req.query.skip, 10) || 0, 0);
     const includeTotal = String(req.query.includeTotal || 'true').toLowerCase() !== 'false';
-    const filter = {};
+    const filter = { qcRejectedAt: null };
     if (req.query.modelStatus) filter.modelStatus = req.query.modelStatus;
     const cacheKey = `ai:scans:status:${filter.modelStatus || 'all'}:skip:${skip}:limit:${limit}:total:${includeTotal}`;
     const cached = await getOrSetResponseCache(cacheKey, 20_000, async () => {
@@ -2481,6 +2458,13 @@ export const listAiScans = async (req, res) => {
         {
           $project: {
             customer: 1,
+            source: 1,
+            imageUrls: 1,
+            'imageArchive.status': 1,
+            'views.viewId': 1,
+            'views.index': 1,
+            'views.label': 1,
+            'estimate.reviewRequired': 1,
             overallCondition: 1,
             summary: 1,
             damages: 1,
@@ -2517,7 +2501,10 @@ export const listAiScans = async (req, res) => {
         scansQuery,
         includeTotal ? AIScan.countDocuments(filter).maxTimeMS(5_000) : Promise.resolve(undefined),
       ]);
-      return { scans, total };
+      return { scans: scans.map(scan => {
+        const { estimate, damages, overallCondition } = presentStoredVisualScan(scan);
+        return { ...scan, estimate, damages, overallCondition };
+      }), total };
     });
 
     res.setHeader?.('X-Response-Cache', cached.status);
@@ -2525,6 +2512,29 @@ export const listAiScans = async (req, res) => {
   } catch (error) {
     console.error('[AI] listAiScans error:', error);
     return res.status(500).json({ success: false, message: error?.message || 'Failed to fetch scans.' });
+  }
+};
+
+export const rejectQcAiScan = async (req, res) => {
+  const { scanId } = req.params;
+  if (!isObjectIdOrHexString(scanId)) {
+    return res.status(400).json({ success: false, message: 'Invalid scan ID.' });
+  }
+
+  try {
+    const result = await AIScan.updateOne(
+      { _id: scanId, qcRejectedAt: null },
+      { $set: { qcRejectedAt: new Date(), qcRejectedBy: req.user.id } }
+    );
+    if (!result.matchedCount && !(await AIScan.exists({ _id: scanId }))) {
+      return res.status(404).json({ success: false, message: 'Scan not found.' });
+    }
+
+    invalidateResponseCache('ai:scans:');
+    return res.status(204).send();
+  } catch (error) {
+    console.error('[AI] rejectQcAiScan error:', error);
+    return res.status(500).json({ success: false, message: 'Failed to reject scan.' });
   }
 };
 

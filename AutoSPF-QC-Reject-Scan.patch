@@ -1,0 +1,299 @@
+diff --git a/backend/controllers/ai.controller.js b/backend/controllers/ai.controller.js
+index bda03e2..d53a642 100644
+--- a/backend/controllers/ai.controller.js
++++ b/backend/controllers/ai.controller.js
+@@ -2,6 +2,7 @@ import dotenv from 'dotenv';
+ dotenv.config();
+ 
+ import axios from 'axios';
++import { isObjectIdOrHexString } from 'mongoose';
+ import { createHash } from 'crypto';
+ 
+ // canvas is a native C++ addon (requires cairo). Graceful import to prevent
+@@ -2469,7 +2470,7 @@ export const listAiScans = async (req, res) => {
+     const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 25, 1), 100);
+     const skip = Math.max(Number.parseInt(req.query.skip, 10) || 0, 0);
+     const includeTotal = String(req.query.includeTotal || 'true').toLowerCase() !== 'false';
+-    const filter = {};
++    const filter = { qcRejectedAt: null };
+     if (req.query.modelStatus) filter.modelStatus = req.query.modelStatus;
+     const cacheKey = `ai:scans:status:${filter.modelStatus || 'all'}:skip:${skip}:limit:${limit}:total:${includeTotal}`;
+     const cached = await getOrSetResponseCache(cacheKey, 20_000, async () => {
+@@ -2533,6 +2534,29 @@ export const listAiScans = async (req, res) => {
+   }
+ };
+ 
++export const rejectQcAiScan = async (req, res) => {
++  const { scanId } = req.params;
++  if (!isObjectIdOrHexString(scanId)) {
++    return res.status(400).json({ success: false, message: 'Invalid scan ID.' });
++  }
++
++  try {
++    const result = await AIScan.updateOne(
++      { _id: scanId, qcRejectedAt: null },
++      { $set: { qcRejectedAt: new Date(), qcRejectedBy: req.user.id } }
++    );
++    if (!result.matchedCount && !(await AIScan.exists({ _id: scanId }))) {
++      return res.status(404).json({ success: false, message: 'Scan not found.' });
++    }
++
++    invalidateResponseCache('ai:scans:');
++    return res.status(204).send();
++  } catch (error) {
++    console.error('[AI] rejectQcAiScan error:', error);
++    return res.status(500).json({ success: false, message: 'Failed to reject scan.' });
++  }
++};
++
+ export const estimateFromDamages = async (req, res) => {
+   try {
+     const damages = Array.isArray(req.body?.damages) ? req.body.damages : [];
+diff --git a/backend/models/aiScan.model.js b/backend/models/aiScan.model.js
+index 6df1a1a..80f186c 100644
+--- a/backend/models/aiScan.model.js
++++ b/backend/models/aiScan.model.js
+@@ -293,6 +293,9 @@ const aiScanSchema = new mongoose.Schema(
+     // Meshy Image-to-3D and the existing GLB/USDZ/AR lifecycle above.
+     repairVisualization: { type: repairVisualizationSchema, default: undefined },
+ 
++    qcRejectedAt: { type: Date },
++    qcRejectedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
++
+     notes: { type: String, default: '' },
+   },
+   { timestamps: true }
+diff --git a/backend/routes/ai.routes.js b/backend/routes/ai.routes.js
+index e6ba89e..1f97b79 100644
+--- a/backend/routes/ai.routes.js
++++ b/backend/routes/ai.routes.js
+@@ -25,6 +25,7 @@ import {
+   proxyGlbHead,
+   proxyGlbOptions,
+   listAiScans,
++  rejectQcAiScan,
+ } from '../controllers/ai.controller.js';
+ import { authenticate, authorize, optionalAuthenticate } from '../middleware/auth.middleware.js';
+ import { SERVICE_OPERATION_ROLES } from '../constants/roles.js';
+@@ -387,6 +388,7 @@ router.get('/ar-launch', (req, res) => {
+ 
+ /* ── QC Staff Portal — list all AI scans ── */
+ router.get('/scans', authenticate, authorize(...SERVICE_OPERATION_ROLES), listAiScans);
++router.put('/scans/:scanId/rejection', authenticate, authorize(...SERVICE_OPERATION_ROLES), rejectQcAiScan);
+ 
+ /* ── AR Viewer Page (for iOS Quick Look support) ── */
+ router.get('/ar-viewer', (req, res) => {
+diff --git a/backend/tests/qcAiScanRejection.test.js b/backend/tests/qcAiScanRejection.test.js
+new file mode 100644
+index 0000000..2172b73
+--- /dev/null
++++ b/backend/tests/qcAiScanRejection.test.js
+@@ -0,0 +1,83 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import AIScan from '../models/aiScan.model.js';
++import { clearResponseCache } from '../utils/responseCache.utils.js';
++
++process.env.JWT_SECRET ||= "qc-scan-rejection-test-secret";
++process.env.ENCRYPTION_KEY ||= '0123456789abcdef0123456789abcdef';
++
++const { listAiScans, rejectQcAiScan } = await import('../controllers/ai.controller.js');
++
++const scanId = '507f1f77bcf86cd799439011';
++const staffId = '507f1f77bcf86cd799439012';
++const secondStaffId = '507f1f77bcf86cd799439013';
++
++async function call(handler, request) {
++  const response = {
++    statusCode: 200,
++    headers: {},
++    setHeader(name, value) { this.headers[name] = value; },
++    status(value) { this.statusCode = value; return this; },
++    json(value) { this.body = value; return this; },
++    send() { return this; },
++  };
++  await handler(request, response);
++  return response;
++}
++
++test('rejecting a scan invalidates the active list and preserves the first QC decision on retry', async t => {
++  clearResponseCache();
++  t.after(clearResponseCache);
++  const scan = { _id: scanId, modelStatus: 'ready', imageUrls: ['https://example.test/original.jpg'] };
++  const remainingScan = { _id: '507f1f77bcf86cd799439014', modelStatus: 'ready' };
++  const active = () => scan.qcRejectedAt ? [remainingScan] : [scan, remainingScan];
++
++  const aggregate = t.mock.method(AIScan, 'aggregate', pipeline => {
++    assert.deepEqual(pipeline.slice(0, 4), [
++      { $match: { qcRejectedAt: null, modelStatus: 'ready' } },
++      { $sort: { createdAt: -1 } },
++      { $skip: 0 },
++      { $limit: 1 },
++    ]);
++    return { option: async () => active().slice(0, 1).map(doc => ({ ...doc })) };
++  });
++  t.mock.method(AIScan, 'countDocuments', filter => {
++    assert.deepEqual(filter, { qcRejectedAt: null, modelStatus: 'ready' });
++    return { maxTimeMS: async () => active().length };
++  });
++  t.mock.method(AIScan, 'updateOne', async (filter, update) => {
++    assert.deepEqual(filter, { _id: scanId, qcRejectedAt: null });
++    if (scan.qcRejectedAt) return { matchedCount: 0 };
++    Object.assign(scan, update.$set);
++    return { matchedCount: 1 };
++  });
++  t.mock.method(AIScan, 'exists', async () => ({ _id: scanId }));
++
++  const list = () => call(listAiScans, { query: { limit: '1', modelStatus: 'ready' } });
++  const reject = id => call(rejectQcAiScan, { params: { scanId }, user: { id } });
++
++  assert.equal((await list()).body.data[0]._id, scanId);
++  assert.equal((await list()).headers['X-Response-Cache'], 'HIT');
++  assert.equal((await reject(staffId)).statusCode, 204);
++  const refreshed = await list();
++  assert.equal(refreshed.body.data[0]._id, remainingScan._id);
++  assert.equal(refreshed.body.total, 1);
++  assert.equal(aggregate.mock.callCount(), 2);
++
++  const firstRejectedAt = scan.qcRejectedAt;
++  assert.ok(firstRejectedAt instanceof Date);
++  assert.equal((await reject(secondStaffId)).statusCode, 204);
++  assert.equal(scan.qcRejectedAt, firstRejectedAt);
++  assert.equal(scan.qcRejectedBy, staffId);
++  assert.deepEqual(scan.imageUrls, ['https://example.test/original.jpg']);
++});
++
++test('rejecting an invalid ID or an unknown scan returns an error', async t => {
++  const update = t.mock.method(AIScan, 'updateOne', async () => ({ matchedCount: 0 }));
++  t.mock.method(AIScan, 'exists', async () => null);
++  const reject = id => call(rejectQcAiScan, { params: { scanId: id }, user: { id: staffId } });
++
++  assert.equal((await reject('invalid')).statusCode, 400);
++  assert.equal(update.mock.callCount(), 0);
++  assert.equal((await reject(scanId)).statusCode, 404);
++});
+diff --git a/backend/tests/security-http.integration.test.js b/backend/tests/security-http.integration.test.js
+index 3fe24d9..e056cf9 100644
+--- a/backend/tests/security-http.integration.test.js
++++ b/backend/tests/security-http.integration.test.js
+@@ -47,6 +47,11 @@ test('Helmet and no-store cover normal errors without server disclosure', async
+   assert.equal(response.headers.get('content-security-policy'), null);
+ });
+ 
++test('AI scan rejection requires authentication', async () => {
++  const response = await request('/api/ai/scans/507f1f77bcf86cd799439011/rejection', { method: 'PUT' });
++  assert.equal(response.status, 401);
++});
++
+ test('authenticated API CORS reflects only exact web and Capacitor origins', async () => {
+   for (const allowedOrigin of [
+     'https://www.autospf.shop',
+diff --git a/frontend/src/components/technician/qc/QCDashboardPanel.tsx b/frontend/src/components/technician/qc/QCDashboardPanel.tsx
+index 81d7cae..84ceeea 100644
+--- a/frontend/src/components/technician/qc/QCDashboardPanel.tsx
++++ b/frontend/src/components/technician/qc/QCDashboardPanel.tsx
+@@ -76,10 +76,14 @@ const fetchQcAiScans = async (force = false): Promise<AiScanDoc[]> => {
+   aiScansCache = { ...aiScansCache, inFlight };
+   try {
+     const data = await inFlight;
+-    aiScansCache = { data, updatedAt: Date.now() };
++    if (aiScansCache.inFlight === inFlight) {
++      aiScansCache = { data, updatedAt: Date.now() };
++    }
+     return data;
+   } catch (error) {
+-    aiScansCache = { ...aiScansCache, inFlight: undefined };
++    if (aiScansCache.inFlight === inFlight) {
++      aiScansCache = { ...aiScansCache, inFlight: undefined };
++    }
+     throw error;
+   }
+ };
+@@ -104,7 +108,7 @@ function ScanCard({
+ }: {
+   scan: AiScanDoc;
+   catalog: { services: QCReviewService[]; loading: boolean; failed: boolean };
+-  decision?: 'confirmed' | 'rejected';
++  decision?: 'confirmed';
+   onDecide: (id: string, d: 'confirmed' | 'rejected') => void;
+ }) {
+   const [submitting, setSubmitting] = useState(false);
+@@ -119,8 +123,8 @@ function ScanCard({
+   const totalEst  = scan.estimate?.totalEstimate || 0;
+   const hasAr     = scan.modelStatus === 'ready' && !!scan.modelUrl;
+ 
+-  const borderCls = decision === 'confirmed' ? 'border-rose-200/80'    : decision === 'rejected' ? 'border-emerald-200/80' : 'border-slate-200/80';
+-  const headerBg  = decision === 'confirmed' ? 'bg-rose-50/50'         : decision === 'rejected' ? 'bg-emerald-50/50'       : 'bg-orange-50/40';
++  const borderCls = decision === 'confirmed' ? 'border-rose-200/80'    : 'border-slate-200/80';
++  const headerBg  = decision === 'confirmed' ? 'bg-rose-50/50'               : 'bg-orange-50/40';
+ 
+   const sevBadge = (s: string) =>
+     s === 'high'   ? 'bg-rose-50 text-rose-700 border-rose-200/70' :
+@@ -129,11 +133,23 @@ function ScanCard({
+ 
+   const handleDecide = async (d: 'confirmed' | 'rejected') => {
+     setSubmitting(true);
+-    await new Promise(r => setTimeout(r, 600));
+-    setSubmitting(false);
+-    onDecide(scan._id, d);
+-    if (d === 'confirmed') toast.warning('Damage confirmed — flagged for service', { duration: 4000 });
+-    else toast.success('Marked as false positive', { duration: 3000 });
++    try {
++      if (d === 'rejected') {
++        await api.put(`/ai/scans/${encodeURIComponent(scan._id)}/rejection`);
++        aiScansCache = { updatedAt: 0 };
++        onDecide(scan._id, d);
++        toast.success('Scan rejected and removed from review.');
++        return;
++      }
++
++      await new Promise(resolve => setTimeout(resolve, 600));
++      onDecide(scan._id, d);
++      toast.warning('Damage confirmed — flagged for service', { duration: 4000 });
++    } catch {
++      toast.error('Could not reject the scan. Please try again.');
++    } finally {
++      setSubmitting(false);
++    }
+   };
+ 
+   return (
+@@ -154,9 +170,6 @@ function ScanCard({
+           {decision === 'confirmed' && (
+             <span className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200/70">Damage Confirmed</span>
+           )}
+-          {decision === 'rejected' && (
+-            <span className="text-[11px] font-medium px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/70">False Positive</span>
+-          )}
+         </div>
+       </div>
+ 
+@@ -315,14 +328,15 @@ function AIDetectionView({ jobs: _jobs }: { jobs: unknown[] }) {
+     setDecisions(prev => ({ ...prev, [id]: d }));
+   }, []);
+ 
+-  const pendingCount   = scans.filter(s => !decisions[s._id]).length;
++  const activeScans = scans.filter(scan => decisions[scan._id] !== 'rejected');
++  const pendingCount   = activeScans.filter(s => !decisions[s._id]).length;
+   const confirmedCount = Object.values(decisions).filter(d => d === 'confirmed').length;
+-  const allDmg         = scans.flatMap(s => s.damages);
++  const allDmg         = activeScans.flatMap(s => s.damages);
+   const avgConf        = allDmg.length
+     ? Math.round(allDmg.reduce((a, d) => a + (d.confidence || 0), 0) / allDmg.length * 100) : 0;
+-  const totalRepair    = scans.reduce((a, s) => a + (s.estimate?.totalEstimate || 0), 0);
++  const totalRepair    = activeScans.reduce((a, s) => a + (s.estimate?.totalEstimate || 0), 0);
+ 
+-  const visible = scans.filter(s => {
++  const visible = activeScans.filter(s => {
+     if (filter === 'pending') return !decisions[s._id];
+     if (filter === 'high')    return s.damages.some(d => (d.confidence || 0) >= 0.8);
+     if (filter === 'low')     return s.damages.some(d => (d.confidence || 0) < 0.65);
+@@ -413,7 +427,7 @@ function AIDetectionView({ jobs: _jobs }: { jobs: unknown[] }) {
+       ) : visible.length > 0 ? (
+         <div className="space-y-4">
+           {visible.map(scan => (
+-            <ScanCard key={scan._id} scan={scan} catalog={catalog} decision={decisions[scan._id]} onDecide={handleDecide} />
++            <ScanCard key={scan._id} scan={scan} catalog={catalog} decision={decisions[scan._id] === 'confirmed' ? 'confirmed' : undefined} onDecide={handleDecide} />
+           ))}
+         </div>
+       ) : (

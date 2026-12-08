@@ -47,6 +47,11 @@ test('Helmet and no-store cover normal errors without server disclosure', async 
   assert.equal(response.headers.get('content-security-policy'), null);
 });
 
+test('AI scan rejection requires authentication', async () => {
+  const response = await request('/api/ai/scans/507f1f77bcf86cd799439011/rejection', { method: 'PUT' });
+  assert.equal(response.status, 401);
+});
+
 test('authenticated API CORS reflects only exact web and Capacitor origins', async () => {
   for (const allowedOrigin of [
     'https://www.autospf.shop',

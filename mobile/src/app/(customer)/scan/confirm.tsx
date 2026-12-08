@@ -105,9 +105,8 @@ export default function ConfirmScreen() {
   const selectedVehicle = vehicles.find((vehicle) => vehicle.id === selectedVehicleId);
   const selectedLines = estimate?.lineItems.filter((line) => selectedIds.includes(line.id)) ?? [];
   const selectedMax = selectedLines.reduce((sum, line) => sum + line.subtotalMax, 0);
-  const packageKey = scan?.recommendedPackage
-    ? PACKAGE_KEY_BY_NAME[scan.recommendedPackage] || 'spf89'
-    : 'spf89';
+  const reviewRequired = estimate?.reviewRequired === true;
+  const packageKey = !reviewRequired && scan?.recommendedPackage ? PACKAGE_KEY_BY_NAME[scan.recommendedPackage] : undefined;
 
   const confirmAndBook = useCallback(() => {
     if (!scan || !estimate) return;
@@ -124,8 +123,8 @@ export default function ConfirmScreen() {
     const notes = buildAiNotes(
       scan.summary,
       selectedDamages.map((damage) => ({
-        affectedArea: damage.affectedArea,
-        type: damage.type,
+        affectedArea: damage.customerPanel ? `${damage.customerPanel} (customer reported)` : damage.affectedArea,
+        type: damage.damageSubtype || damage.type,
         severity: damage.severity,
       })),
       estimateText
@@ -139,9 +138,9 @@ export default function ConfirmScreen() {
         pathname: '/(customer)/book',
         params: {
           vehicleId: selectedVehicleId,
-          pkg: packageKey,
+          ...(packageKey ? { pkg: packageKey } : {}),
           notes,
-          step: '1',
+          step: packageKey ? '1' : '0',
         },
       } as never);
     }, 240);
@@ -180,7 +179,7 @@ export default function ConfirmScreen() {
       <StatusBar barStyle="light-content" />
       <ScannerHeader
         eyebrow="Customer Approval"
-        title="Confirm Repair Plan"
+        title={reviewRequired ? "Review inspection notes" : "Confirm Repair Plan"}
         onBack={() => router.back()}
         right={<Ionicons name="checkmark-done-outline" size={20} color={scannerColors.orange} />}
       />
@@ -193,8 +192,8 @@ export default function ConfirmScreen() {
       >
         <Animated.View entering={FadeInDown.duration(420)}>
           <GlassPanel style={styles.heroCard} intense>
-            <AiPill label="Approval ready" icon="shield-checkmark-outline" />
-            <Text style={styles.heroTitle}>{scan.recommendedPackage}</Text>
+            <AiPill label={reviewRequired ? "Pending technician review" : "Approval ready"} icon="shield-checkmark-outline" />
+            <Text style={styles.heroTitle}>{scan.recommendedPackage || 'Technician inspection'}</Text>
             <Text style={styles.heroText}>{scan.summary}</Text>
             <View style={styles.heroStats}>
               <View>
@@ -206,7 +205,7 @@ export default function ConfirmScreen() {
                 <Text style={styles.statLabel}>Approved repairs</Text>
               </View>
               <View>
-                <Text style={styles.statValue}>{formatPhp(selectedMax || estimate.totalEstimate)}</Text>
+                <Text style={styles.statValue}>{reviewRequired ? "Pending" : formatPhp(selectedMax || estimate.totalEstimate || 0)}</Text>
                 <Text style={styles.statLabel}>Estimate</Text>
               </View>
             </View>
@@ -277,8 +276,8 @@ export default function ConfirmScreen() {
             {selectedDamages.map((damage) => (
               <View key={damage.id} style={styles.damageRow}>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.damageArea}>{damage.affectedArea}</Text>
-                  <Text style={styles.damageType}>{damage.type}</Text>
+                  <Text style={styles.damageArea}>{damage.customerPanel ? `${damage.customerPanel} (customer reported)` : damage.affectedArea}</Text>
+                  <Text style={styles.damageType}>{damage.damageSubtype || damage.type}</Text>
                 </View>
                 <SeverityBadge severity={damage.severity} />
               </View>
@@ -292,7 +291,7 @@ export default function ConfirmScreen() {
             <Text style={styles.handoffTitle}>Shop handoff</Text>
           </View>
           <Text style={styles.handoffText}>
-            Confirmation sends the AI summary into the booking wizard with the vehicle, recommended package, damage notes, and repair estimate context already attached.
+            {reviewRequired ? 'Continue to booking to choose a published service. The shop receives your inspection notes for technician review.' : 'Your vehicle, recommended package and repair estimate accompany the booking.'}
           </Text>
           {selectedVehicle ? (
             <Text style={styles.handoffMeta}>
@@ -303,7 +302,7 @@ export default function ConfirmScreen() {
       </ScrollView>
 
       <BottomActionBar
-        primaryLabel={busy ? 'Preparing Booking' : 'Approve & Send to Shop'}
+        primaryLabel={busy ? 'Preparing Booking' : reviewRequired ? 'Continue to booking' : 'Approve & Send to Shop'}
         primaryIcon="send"
         disabled={busy || vehicles.length === 0 || !selectedVehicleId}
         onPrimaryPress={confirmAndBook}

@@ -1,0 +1,346 @@
+diff --git a/backend/controllers/ai.controller.js b/backend/controllers/ai.controller.js
+index 1689791..bda03e2 100644
+--- a/backend/controllers/ai.controller.js
++++ b/backend/controllers/ai.controller.js
+@@ -2484,6 +2484,11 @@ export const listAiScans = async (req, res) => {
+             overallCondition: 1,
+             summary: 1,
+             damages: 1,
++            source: 1,
++            imageUrls: 1,
++            'imageArchive.status': 1,
++            'views.index': 1,
++            'views.label': 1,
+             'estimate.totalEstimate': 1,
+             'estimate.formattedTotal': 1,
+             'estimate.lineItems.serviceName': 1,
+diff --git a/frontend/src/components/technician/qc/QCDashboardPanel.tsx b/frontend/src/components/technician/qc/QCDashboardPanel.tsx
+index cffc8f5..81d7cae 100644
+--- a/frontend/src/components/technician/qc/QCDashboardPanel.tsx
++++ b/frontend/src/components/technician/qc/QCDashboardPanel.tsx
+@@ -5,6 +5,8 @@ import api from '@/lib/api';
+ import { DetailService } from '@/lib/detail-service-api';
+ import { invalidate } from '@/lib/queryCache';
+ import type { QCReviewService } from '@/lib/qc-scan-review';
++import QCScanDamageMap from './QCScanDamageMap';
++import type { QCScanDamageMapData, QCScanMapDamage } from '@/lib/qc-scan-review';
+ import { QCScanPhotoDialog, QCScanServicePrices } from './QCScanReviewDetails';
+ import QCSidebar from './QCSidebar';
+ import QCTopbar from './QCTopbar';
+@@ -28,15 +30,13 @@ import type { SystemNotification } from '@/lib/notification-service';
+ type QCView = 'dashboard' | 'jobs' | 'job-detail' | 'ai-detection' | 'live-tracker';
+ 
+ // ─── AI Detection View — types ────────────────────────────────────────────────
+-interface ScanDmg {
+-  id: string;
++interface ScanDmg extends QCScanMapDamage {
+   type: string;
+   damageSubtype?: string;
+   component?: string;
+   severity: 'high' | 'medium' | 'low';
+   confidence: number;   // 0–1
+   affectedArea: string;
+-  coordinates: { x: number; y: number; width: number; height: number };
+   description: string;
+   urgency: string;
+ }
+@@ -46,7 +46,7 @@ interface ScanLineItem {
+   subtotalMin: number;
+   subtotalMax: number;
+ }
+-interface AiScanDoc {
++interface AiScanDoc extends QCScanDamageMapData {
+   _id: string;
+   customer?: { _id?: string; name?: string; firstName?: string; lastName?: string; email?: string };
+   overallCondition: string;
+@@ -84,37 +84,6 @@ const fetchQcAiScans = async (force = false): Promise<AiScanDoc[]> => {
+   }
+ };
+ 
+-// ─── Car top-view SVG ─────────────────────────────────────────────────────────
+-function CarTopViewSvg({ damages }: { damages: ScanDmg[] }) {
+-  return (
+-    <svg viewBox="0 0 80 182" width={80} height={182} className="block">
+-      <rect x={16} y={10} width={48} height={162} rx={12} fill="#F8FAFC" stroke="#CBD5E1" strokeWidth={1.2} />
+-      <ellipse cx={40} cy={25} rx={18} ry={16} fill="#F1F5F9" stroke="#CBD5E1" strokeWidth={0.9} />
+-      <rect x={22} y={45} width={36} height={16} rx={4} fill="#DBEAFE" stroke="#BFDBFE" strokeWidth={0.6} />
+-      <rect x={18} y={64} width={44} height={52} rx={3} fill="#F1F5F9" stroke="#CBD5E1" strokeWidth={0.8} />
+-      <rect x={22} y={119} width={36} height={16} rx={4} fill="#DBEAFE" stroke="#BFDBFE" strokeWidth={0.6} />
+-      <ellipse cx={40} cy={157} rx={18} ry={16} fill="#F1F5F9" stroke="#CBD5E1" strokeWidth={0.9} />
+-      {([[9,46],[61,46],[9,120],[61,120]] as [number,number][]).map(([wx,wy],i) => (
+-        <rect key={i} x={wx} y={wy} width={10} height={17} rx={3} fill="#94A3B8" stroke="#64748B" strokeWidth={0.6} />
+-      ))}
+-      {damages.map((d, i) => {
+-        const cx = Math.max(4, Math.min(76, ((d.coordinates?.x ?? 0.5) + (d.coordinates?.width ?? 0.2) / 2) * 80));
+-        const cy = Math.max(4, Math.min(178, ((d.coordinates?.y ?? 0.5) + (d.coordinates?.height ?? 0.2) / 2) * 182));
+-        const [dot, ring] =
+-          d.severity === 'high'   ? ['#EF4444','#FEE2E2'] :
+-          d.severity === 'medium' ? ['#F59E0B','#FEF3C7'] :
+-                                    ['#10B981','#D1FAE5'];
+-        return (
+-          <g key={i}>
+-            <circle cx={cx} cy={cy} r={8.5} fill={ring} stroke={dot} strokeWidth={1.5} opacity={0.92} />
+-            <circle cx={cx} cy={cy} r={3.5} fill={dot} />
+-          </g>
+-        );
+-      })}
+-    </svg>
+-  );
+-}
+-
+ // ─── Confidence bar ────────────────────────────────────────────────────────────
+ function ConfBar({ value }: { value: number }) {
+   const pct = Math.round(value * 100);
+@@ -192,23 +161,8 @@ function ScanCard({
+       </div>
+ 
+       <div className="p-5 space-y-5">
+-        {/* Diagram + damage list */}
+-        <div className="grid grid-cols-[108px_1fr] gap-5 items-start">
+-          {/* Left: SVG map */}
+-          <div className="space-y-2.5">
+-            <p className="text-[10px] font-medium text-slate-400 uppercase tracking-widest">AI Damage Map</p>
+-            <div className="bg-slate-50 rounded-xl p-2 flex justify-center">
+-              <CarTopViewSvg damages={scan.damages} />
+-            </div>
+-            <div className="space-y-1 pt-0.5">
+-              {(['high','medium','low'] as const).filter(s => scan.damages.some(d => d.severity === s)).map(s => (
+-                <div key={s} className="flex items-center gap-1.5">
+-                  <span className={`w-2 h-2 rounded-full flex-shrink-0 ${s==='high'?'bg-rose-400':s==='medium'?'bg-amber-400':'bg-emerald-400'}`} />
+-                  <span className="text-[10px] text-slate-400 capitalize">{s} severity</span>
+-                </div>
+-              ))}
+-            </div>
+-          </div>
++        <div className="grid grid-cols-1 gap-5 items-start md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
++          <QCScanDamageMap scan={scan} />
+ 
+           {/* Right: damage entries + recommendation */}
+           <div className="space-y-4 min-w-0">
+diff --git a/frontend/src/components/technician/qc/QCScanDamageMap.tsx b/frontend/src/components/technician/qc/QCScanDamageMap.tsx
+new file mode 100644
+index 0000000..6da7951
+--- /dev/null
++++ b/frontend/src/components/technician/qc/QCScanDamageMap.tsx
+@@ -0,0 +1,83 @@
++import { useState } from 'react';
++import { getQCScanMapPhotos, matchesQCScanImageSize, type QCScanDamageMapData } from '@/lib/qc-scan-review';
++
++type MapPhoto = ReturnType<typeof getQCScanMapPhotos>[number];
++
++function HighlightedPhoto({ photo }: { photo: MapPhoto }) {
++  const [size, setSize] = useState<{ width: number; height: number }>();
++  const [failed, setFailed] = useState(false);
++  const masks = size
++    ? photo.masks.filter(mask => matchesQCScanImageSize(mask.detectedArea, size.width, size.height))
++    : [];
++
++  if (failed) {
++    return <p role="status" className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">Could not load the scan photo.</p>;
++  }
++
++  return (
++    <div className="space-y-2">
++      <div className="flex justify-center rounded-xl bg-slate-50">
++        <div className="relative max-w-full overflow-hidden rounded-xl">
++          <img
++            src={photo.url}
++            alt={`Original vehicle scan, ${photo.label}`}
++            loading="lazy"
++            referrerPolicy="no-referrer"
++            className="block h-auto max-h-[360px] w-auto max-w-full"
++            onLoad={({ currentTarget }) => {
++              setSize({ width: currentTarget.naturalWidth, height: currentTarget.naturalHeight });
++            }}
++            onError={() => setFailed(true)}
++          />
++          {masks.length > 0 && (
++            <svg
++              role="img"
++              aria-label="Roboflow damage outlines"
++              viewBox="0 0 1 1"
++              preserveAspectRatio="none"
++              className="pointer-events-none absolute inset-0 h-full w-full"
++            >
++              {masks.map(({ id, points }) => (
++                <polygon key={id} points={points} fill="#ff6b35" fillOpacity={0.23}
++                  stroke="#ff6b35" strokeWidth={2} strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
++              ))}
++            </svg>
++          )}
++        </div>
++      </div>
++      {size && masks.length === 0 && (
++        <p className="text-xs text-slate-600">No damage outline available for this photo.</p>
++      )}
++    </div>
++  );
++}
++
++export default function QCScanDamageMap({ scan }: { scan: QCScanDamageMapData }) {
++  const [selectedIndex, setSelectedIndex] = useState<number>();
++  const photos = getQCScanMapPhotos(scan);
++  const photo = photos.find(item => item.index === selectedIndex)
++    ?? photos.find(item => item.masks.length)
++    ?? photos[0];
++
++  return (
++    <div className="min-w-0 space-y-2.5">
++      <p className="text-[10px] font-medium text-slate-500 uppercase tracking-widest">AI Damage Map</p>
++      {photos.length > 1 && (
++        <label className="flex items-center gap-2 text-xs text-slate-600">
++          Scan photo
++          <select className="min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-1.5"
++            value={photo.index} onChange={event => setSelectedIndex(Number(event.target.value))}>
++            {photos.map(item => <option key={item.index} value={item.index}>{item.label}</option>)}
++          </select>
++        </label>
++      )}
++      {photo ? <HighlightedPhoto key={`${photo.index}:${photo.url}`} photo={photo} /> : (
++        <p role="status" className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
++          {scan.imageArchive?.status === 'pending'
++            ? 'The scan photo is still being saved. Refresh to check again.'
++            : 'No original photo is available for this scan.'}
++        </p>
++      )}
++    </div>
++  );
++}
+diff --git a/frontend/src/lib/qc-scan-review.ts b/frontend/src/lib/qc-scan-review.ts
+index c021ed4..421bb74 100644
+--- a/frontend/src/lib/qc-scan-review.ts
++++ b/frontend/src/lib/qc-scan-review.ts
+@@ -74,3 +74,62 @@ export function getQCScanPhotos(scan: QCScanMedia) {
+     status: preview?.status,
+   };
+ }
++
++type ScanImageSize = { imageWidth: number; imageHeight: number };
++
++export interface QCScanMapDamage {
++  id: string;
++  imageIndex?: number;
++  sourceView?: { index?: number; label?: string };
++  segmentation?: { format?: string; points?: { x: number; y: number }[] };
++  detectedArea?: ScanImageSize;
++}
++
++export interface QCScanDamageMapData {
++  source?: string;
++  imageUrls?: string[];
++  imageArchive?: { status?: string };
++  views?: { index: number; label?: string }[];
++  damages: QCScanMapDamage[];
++}
++
++export function getQCScanMapPhotos(scan: QCScanDamageMapData) {
++  // The archive uploads in capture order and stops at the first failed upload.
++  const { originals } = getQCScanPhotos({ imageUrls: scan.imageUrls });
++
++  return originals.map(photo => {
++    const damages = scan.damages.filter(damage => (
++      (damage.imageIndex ?? damage.sourceView?.index) === photo.index
++      && (damage.sourceView?.index ?? photo.index) === photo.index
++    ));
++
++    return {
++      ...photo,
++      label: scan.views?.find(view => view.index === photo.index)?.label
++        || damages.find(damage => damage.sourceView?.label)?.sourceView?.label
++        || `Photo ${photo.index + 1}`,
++      masks: scan.source === 'roboflow' ? damages.flatMap(damage => {
++        const points = damage.segmentation?.points;
++        if (damage.segmentation?.format !== 'polygon' || !points || points.length < 3) return [];
++        if (!points.every(point => (
++          point && [point.x, point.y].every(value => Number.isFinite(value) && value >= 0 && value <= 1)
++        ))) return [];
++        return [{
++          id: damage.id,
++          points: points.map(({ x, y }) => `${x},${y}`).join(' '),
++          detectedArea: damage.detectedArea,
++        }];
++      }) : [],
++    };
++  });
++}
++
++export function matchesQCScanImageSize(area: ScanImageSize | undefined, naturalWidth: number, naturalHeight: number) {
++  if (!area || ![area.imageWidth, area.imageHeight, naturalWidth, naturalHeight]
++    .every(value => Number.isFinite(value) && value > 0)) return false;
++
++  // Inference images are resized proportionally. Allow a pixel for rounding.
++  const scale = Math.max(area.imageWidth, area.imageHeight) / Math.max(naturalWidth, naturalHeight);
++  return Math.abs(area.imageWidth - naturalWidth * scale) <= 1
++    && Math.abs(area.imageHeight - naturalHeight * scale) <= 1;
++}
+diff --git a/frontend/tests/qcScanReview.test.ts b/frontend/tests/qcScanReview.test.ts
+index 4694d23..3a3af4f 100644
+--- a/frontend/tests/qcScanReview.test.ts
++++ b/frontend/tests/qcScanReview.test.ts
+@@ -1,6 +1,6 @@
+ import assert from 'node:assert/strict';
+ import test from 'node:test';
+-import { getQCCatalogPrice, getQCScanPhotos, getQCServiceMatch } from '../src/lib/qc-scan-review.ts';
++import { getQCCatalogPrice, getQCScanMapPhotos, getQCScanPhotos, getQCServiceMatch, matchesQCScanImageSize } from '../src/lib/qc-scan-review.ts';
+ 
+ const original = 'https://res.cloudinary.com/demo/image/upload/original.webp';
+ const repaired = 'https://res.cloudinary.com/demo/image/upload/generated.webp';
+@@ -44,3 +44,58 @@ test('shows published vehicle prices or ranges without borrowing another class p
+   assert.deepEqual(getQCCatalogPrice({ basePrice: 900 }, 'sedan'), { min: 900, max: 900 });
+   assert.equal(getQCCatalogPrice({}, ''), null);
+ });
++
++const secondPhoto = 'https://res.cloudinary.com/demo/image/upload/rear.webp';
++const detectedArea = { imageWidth: 960, imageHeight: 384 };
++const polygon = {
++  format: 'polygon',
++  points: [{ x: 0.2, y: 0.3 }, { x: 0.6, y: 0.3 }, { x: 0.6, y: 0.8 }],
++};
++
++test('only attaches a Roboflow polygon to its saved original source view', () => {
++  const photos = getQCScanMapPhotos({
++    source: 'roboflow',
++    imageUrls: [original, secondPhoto],
++    views: [{ index: 1, label: 'Rear' }],
++    damages: [
++      { id: 'rear-scratch', imageIndex: 1, sourceView: { index: 1 }, segmentation: polygon, detectedArea },
++      { id: 'conflicting-index', imageIndex: 0, sourceView: { index: 1 }, segmentation: polygon, detectedArea },
++      { id: 'missing-source', imageIndex: 2, segmentation: polygon, detectedArea },
++      { id: 'unmapped-source', segmentation: polygon, detectedArea },
++      { id: 'invalid-polygon', imageIndex: 0, segmentation: { ...polygon, points: [{ x: -1, y: 0 }, ...polygon.points] }, detectedArea },
++    ],
++  });
++  assert.deepEqual(photos[0], { index: 0, url: original, label: 'Photo 1', masks: [] });
++  assert.deepEqual(photos[1], {
++    index: 1,
++    url: secondPhoto,
++    label: 'Rear',
++    masks: [{ id: 'rear-scratch', detectedArea, points: '0.2,0.3 0.6,0.3 0.6,0.8' }],
++  });
++});
++
++test('preserves later source indexes when an original URL is invalid', () => {
++  const [photo] = getQCScanMapPhotos({
++    source: 'roboflow',
++    imageUrls: ['file:///first.jpg', secondPhoto],
++    damages: [{ id: 'first-view', imageIndex: 0, segmentation: polygon, detectedArea }],
++  });
++  assert.deepEqual(photo, { index: 1, url: secondPhoto, label: 'Photo 2', masks: [] });
++});
++
++test('keeps a legacy original visible when its scan has no Roboflow outline', () => {
++  const [photo] = getQCScanMapPhotos({
++    source: 'gpt4_vision',
++    imageUrls: [original],
++    damages: [{ id: 'legacy', imageIndex: 0, segmentation: polygon }],
++  });
++  assert.deepEqual(photo, { index: 0, url: original, label: 'Photo 1', masks: [] });
++});
++
++test('checks loaded photo geometry before drawing a saved outline', () => {
++  assert.ok(matchesQCScanImageSize(detectedArea, 2500, 1000));
++  assert.ok(matchesQCScanImageSize({ imageWidth: 960, imageHeight: 385 }, 2500, 1000));
++  assert.equal(matchesQCScanImageSize(detectedArea, 1000, 2500), false);
++  assert.equal(matchesQCScanImageSize(detectedArea, 2500, 1100), false);
++  assert.equal(matchesQCScanImageSize(undefined, 2500, 1000), false);
++});

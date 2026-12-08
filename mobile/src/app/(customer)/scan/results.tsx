@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from 'react';
 import {
-  Image,
   Pressable,
   ScrollView,
   StatusBar,
@@ -12,7 +11,7 @@ import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import { LinearGradient } from 'expo-linear-gradient';
-import Svg, { Polygon } from 'react-native-svg';
+import { DiagnosisPhoto } from '@/features/ai-scan/components/DiagnosisPhoto';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   AiPill,
@@ -32,7 +31,7 @@ import {
   getAiScanResultPresentation,
   ZERO_DETECTION_MESSAGE,
 } from '@/features/ai-scan/scanResultState';
-import type { AiScanDamage } from '@/services/api/aiService';
+import { VEHICLE_PANELS, type AiScanDamage } from '@/services/api/aiService';
 import {
   getDamagesForView,
   getMultiViewSummaryCopy,
@@ -45,43 +44,12 @@ import {
   AI_SCAN_ROUTES,
   THREE_D_OPTIONAL_HELPER,
 } from '@/features/ai-scan/threeDPreparation';
+import { getGuidedViewLabel } from '@/features/ai-scan/guidedViews';
 import { buildRepairSourceOptions } from '@/features/ai-scan/repairVisualization';
 
-const causeForDamage = (damage: AiScanDamage) => {
-  const text = `${damage.damageSubtype} ${damage.description}`.toLowerCase();
-  if (text.includes('scratch')) return 'Likely caused by surface contact, wash marring, or road debris.';
-  if (text.includes('dent')) return 'Likely caused by low-speed impact or pressure on the affected panel.';
-  if (text.includes('paint')) return 'Likely clear-coat or paint-layer degradation under direct lighting.';
-  return 'AI recommends technician validation under controlled shop lighting.';
-};
+const severityRank = { high: 3, medium: 2, low: 1, unassessed: 0 } as const;
 
-const severityRank = { high: 3, medium: 2, low: 1 } as const;
-
-function DamageMaskLayer({ damage }: { damage: AiScanDamage }) {
-  if (damage.segmentation.points.length < 3) return null;
-
-  const meta = severityMeta[damage.severity];
-  const points = damage.segmentation.points
-    .map((point) => `${Math.round(point.x * 1000)},${Math.round(point.y * 1000)}`)
-    .join(' ');
-
-  return (
-    <Svg
-      pointerEvents="none"
-      viewBox="0 0 1000 1000"
-      preserveAspectRatio="none"
-      style={styles.maskLayer}
-      accessibilityLabel="Roboflow damage segmentation masks"
-    >
-      <Polygon
-        points={points}
-        fill={`${meta.color}2B`}
-        stroke={meta.color}
-        strokeWidth={4}
-      />
-    </Svg>
-  );
-}
+const regionKey = (region: AiScanDamage) => `${region.imageIndex}:${region.id}`;
 
 function AssessmentField({
   label,
@@ -108,9 +76,10 @@ export default function ResultsScreen() {
   const capturedImages = useAiScanStore((state) => state.capturedImages);
   const workflow = useAiScanStore((state) => state.workflow);
   const inspection = useAiScanStore((state) => state.inspection);
+  const [choosingPanel, setChoosingPanel] = useState(false);
   const [showOverlay, setShowOverlay] = useState(true);
   const [activeDamageId, setActiveDamageId] = useState<string | null>(
-    scan?.damages[0]?.id ?? null
+    scan?.damages[0] ? regionKey(scan.damages[0]) : null
   );
   // null means "All views". Selecting a view filters the report to that source
   // image only; overlays are never drawn across images.
@@ -147,21 +116,18 @@ export default function ResultsScreen() {
       ),
     [damages]
   );
-  const activeDamage = rankedDamages.find((damage) => damage.id === activeDamageId)
+  const activeDamage = rankedDamages.find((damage) => regionKey(damage) === activeDamageId)
     ?? rankedDamages[0];
   const overallSeverity = rankedDamages[0]?.severity ?? null;
   // When a view with no damage is selected, still show that view's own photo.
   const activeImageIndex = activeDamage?.imageIndex ?? activeView?.index ?? 0;
-  const heroImage =
-    scan?.imageUrls[activeImageIndex] ||
-    capturedImages[activeImageIndex]?.uri ||
-    scan?.imageUrls[0] ||
-    capturedImages[0]?.uri ||
-    null;
+  const captured = capturedImages[activeImageIndex];
+  const heroImage = captured?.uri || scan?.imageUrls[activeImageIndex];
   const displayImageCount = Math.max(scan?.imageUrls.length ?? 0, capturedImages.length);
   const avgConfidence = rankedDamages.length
     ? rankedDamages.reduce((sum, damage) => sum + damage.confidence, 0) / rankedDamages.length
     : 0;
+  const reviewRequired = scan?.estimate.reviewRequired;
   const severeCount = rankedDamages.filter((damage) => damage.severity === 'high').length;
   const detectedRegionCount = rankedDamages.length;
   const repairPreviewAvailable = useMemo(
@@ -228,8 +194,6 @@ export default function ResultsScreen() {
       >
         <Animated.View entering={FadeInDown.duration(420)}>
           <GlassPanel style={styles.heroCard} contentStyle={styles.heroInner} intense>
-            {heroImage ? <Image source={{ uri: heroImage }} style={styles.heroImage} /> : null}
-            <View style={styles.heroGradient} />
             <View style={styles.heroTop}>
               <AiPill
                 label={noDamageDetected ? 'No confident detection' : showOverlay ? 'AI segmentation' : 'Original scan'}
@@ -237,18 +201,16 @@ export default function ResultsScreen() {
               />
               {overallSeverity ? <SeverityBadge severity={overallSeverity} /> : null}
             </View>
-            {showOverlay && activeDamage ? (
-              <View style={styles.overlayLayer}>
-                <DamageMaskLayer damage={activeDamage} />
-              </View>
-            ) : null}
-            {noDamageDetected ? (
+            {heroImage ? <DiagnosisPhoto key={heroImage} uri={heroImage} damage={showOverlay ? activeDamage : undefined}
+              initialSize={captured?.width && captured.height ? { width: captured.width, height: captured.height } : undefined} />
+              : <Text style={styles.inspectionNote}>Source photo unavailable for this view.</Text>}
+            {!activeDamage ? (
               <View style={styles.overlayControlWrap}>
                 <Ionicons name="layers-outline" size={18} color={scannerColors.textMuted} />
                 <View style={{ flex: 1 }}>
                   <Text style={styles.overlayControlTitle}>No AI damage overlay</Text>
                   <Text style={styles.overlayControlSub} numberOfLines={1}>
-                    No confidence-qualified region is available for this scan.
+                    No region is available for this photo.
                   </Text>
                 </View>
               </View>
@@ -258,7 +220,7 @@ export default function ResultsScreen() {
                   <Text style={styles.overlayControlTitle}>AI damage overlay</Text>
                   <Text style={styles.overlayControlSub} numberOfLines={1}>
                     {showOverlay && activeDamage
-                      ? `Showing #${rankedDamages.findIndex((item) => item.id === activeDamage.id) + 1} · ${activeDamage.damageSubtype}`
+                      ? `Selected #${rankedDamages.findIndex((item) => item === activeDamage) + 1} · ${activeDamage.damageSubtype}`
                       : 'Off · viewing the clean source image'}
                   </Text>
                 </View>
@@ -403,8 +365,8 @@ export default function ResultsScreen() {
             <Text style={styles.metricLabel}>{inspection ? 'Detected regions' : 'Detected issues'}</Text>
           </GlassPanel>
           <GlassPanel style={styles.metricCard}>
-            <Text style={styles.metricValue}>{severeCount}</Text>
-            <Text style={styles.metricLabel}>Severe findings</Text>
+            <Text style={styles.metricValue}>{reviewRequired ? rankedDamages.length : severeCount}</Text>
+            <Text style={styles.metricLabel}>{reviewRequired ? 'Awaiting review' : 'Severe findings'}</Text>
           </GlassPanel>
           <GlassPanel style={styles.metricCard}>
             <Text style={styles.metricValue}>{Math.round(avgConfidence * 100)}%</Text>
@@ -432,21 +394,22 @@ export default function ResultsScreen() {
             <View style={styles.sectionHead}>
               <View>
                 <Text style={styles.sectionTitle}>Detected damage ranking</Text>
-                <Text style={styles.sectionText}>Ranked by severity, detection confidence, and affected image area.</Text>
+                <Text style={styles.sectionText}>{reviewRequired ? 'Select a region to inspect its outline.' : 'Ranked by severity, detection confidence, and affected image area.'}</Text>
               </View>
             </View>
             <View style={styles.damageRankingList}>
               {rankedDamages.map((damage, index) => {
-                const selected = damage.id === activeDamage?.id;
+                const selected = damage === activeDamage;
                 const meta = severityMeta[damage.severity];
                 return (
                   <Pressable
-                    key={damage.id}
+                    key={regionKey(damage)}
                     accessibilityRole="button"
                     accessibilityState={{ selected }}
                     onPress={() => {
 
-                      setActiveDamageId(damage.id);
+                      setActiveDamageId(regionKey(damage));
+                      setChoosingPanel(false);
                     }}
                     style={({ pressed }) => [
                       styles.damageRankRow,
@@ -463,11 +426,11 @@ export default function ResultsScreen() {
                         <SeverityBadge severity={damage.severity} />
                       </View>
                       <Text style={styles.damageRankComponent} numberOfLines={1}>
-                        {damage.component}
+                        {damage.customerPanel || damage.component}
                         {damage.sourceView?.label ? ` · ${damage.sourceView.label} view` : ''}
                       </Text>
                       <Text style={styles.damageRankMeta}>
-                        {Math.round(damage.confidence * 100)}% detection confidence · {damage.affectedAreaPercent.toFixed(2)}% image area
+                        {Math.round(damage.confidence * 100)}% detection confidence {damage.detectedArea.basis !== 'unavailable' ? `· ${damage.affectedAreaPercent.toFixed(2)}% of photo${damage.detectedArea.basis === 'box' ? ' (box)' : ''}` : ''}
                       </Text>
                     </View>
                     <Ionicons
@@ -495,31 +458,38 @@ export default function ResultsScreen() {
 
               <View style={styles.assessmentGrid}>
                 <AssessmentField label="Damage type" value={activeDamage.damageSubtype} />
-                <AssessmentField label="Component" value={activeDamage.component} />
-                {activeDamage.sourceView?.label ? (
-                  <AssessmentField label="Source view" value={activeDamage.sourceView.label} />
-                ) : null}
+                <AssessmentField label={activeDamage.customerPanel ? 'Customer-reported panel' : activeDamage.componentSource === 'vision' ? 'AI-suggested panel' : 'Component'} value={activeDamage.customerPanel || activeDamage.component} />
+                <AssessmentField label="Capture view" value={activeDamage.sourceView?.label
+                  || getGuidedViewLabel(scan.angles[activeImageIndex] || '')} />
                 <AssessmentField
                   label="Detection confidence"
                   value={`${Math.round(activeDamage.confidence * 100)}%`}
                   accent={scannerColors.orange}
                 />
                 <AssessmentField
-                  label="Severity"
+                  label="Visual severity"
                   value={activeDamage.severityLabel}
                   accent={severityMeta[activeDamage.severity].color}
                 />
                 <AssessmentField
-                  label="Affected image area"
-                  value={`${activeDamage.affectedAreaPercent.toFixed(2)}%`}
+                  label={activeDamage.detectedArea.basis === 'box' ? 'Box area in photo' : 'Affected image area'}
+                  value={activeDamage.detectedArea.basis === 'unavailable' ? 'Unavailable' : `${activeDamage.affectedAreaPercent.toFixed(2)}%`}
                   accent={scannerColors.orangeSoft}
                 />
               </View>
+              <Text style={styles.insightBlockText}>Image coverage changes with framing. A technician checks depth and physical extent in person.</Text>
               <ConfidenceMeter value={activeDamage.confidence} label="Detection confidence" />
               <View style={styles.insightDivider} />
               <View style={styles.insightBlock}>
-                <Text style={styles.insightBlockTitle}>Possible cause analysis</Text>
-                <Text style={styles.insightBlockText}>{causeForDamage(activeDamage)}</Text>
+                <Pressable accessibilityRole="button" accessibilityState={{ expanded: choosingPanel }} onPress={() => setChoosingPanel(open => !open)}>
+                  <Text style={styles.optimizeText}>{choosingPanel ? 'Close panel selection' : 'Identify panel for shop review'}</Text>
+                </Pressable>
+                {choosingPanel && <View style={styles.handoffGrid}>{[...VEHICLE_PANELS, 'Unsure'].map(panel =>
+                  <Pressable key={panel} accessibilityRole="button" style={styles.handoffItem} onPress={() => {
+                    aiScanStore.reportPanel(activeDamage, panel);
+                    setChoosingPanel(false);
+                  }}><Text style={styles.overlayControlTitle}>{panel}</Text></Pressable>)}</View>}
+                <Text style={styles.insightBlockText}>Your panel selection accompanies the booking notes. The technician confirms it at inspection.</Text>
               </View>
               <View style={styles.insightBlock}>
                 <Text style={styles.insightBlockTitle}>Recommended action</Text>
@@ -536,15 +506,9 @@ export default function ResultsScreen() {
             <View style={styles.sectionHead}>
               <View>
                 <Text style={styles.sectionTitle}>Smart repair intelligence</Text>
-                <Text style={styles.sectionText}>AI-ranked repair plan for technician review.</Text>
+                <Text style={styles.sectionText}>{reviewRequired ? 'The technician confirms damage depth, repair priority, service and price at inspection.' : 'AI-ranked repair plan for technician review.'}</Text>
               </View>
-              <Pressable
-                style={styles.optimizeBtn}
-                onPress={() => undefined}
-              >
-                <Ionicons name="sparkles" size={14} color={scannerColors.orange} />
-                <Text style={styles.optimizeText}>Optimize</Text>
-              </Pressable>
+
             </View>
 
             <View style={styles.repairList}>
@@ -685,42 +649,16 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255,107,53,0.22)',
   },
   heroInner: {
-    minHeight: 440,
     padding: 0,
   },
-  heroImage: {
-    ...StyleSheet.absoluteFill,
-    width: '100%',
-    height: '100%',
-    resizeMode: 'cover',
-  },
-  heroGradient: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(0,0,0,0.12)',
-  },
   heroTop: {
-    position: 'absolute',
-    top: 14,
-    left: 14,
-    right: 14,
-    zIndex: 3,
+    padding: 12,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  overlayLayer: {
-    ...StyleSheet.absoluteFill,
-    zIndex: 2,
-  },
-  maskLayer: {
-    ...StyleSheet.absoluteFill,
-  },
   overlayControlWrap: {
-    position: 'absolute',
-    left: 14,
-    right: 14,
-    bottom: 14,
-    zIndex: 3,
+    margin: 10,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,

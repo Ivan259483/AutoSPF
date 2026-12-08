@@ -22,7 +22,7 @@ import {
   useWindowDimensions,
   Clipboard,
 } from 'react-native';
-import { useFocusEffect, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { PageSkeleton, PremiumLoader } from '@/components/ui/loading';
 import { MotionModal } from '@/components/ui/MotionOverlay';
@@ -276,6 +276,7 @@ function TransactionCard({
 export default function PaymentsScreen() {
   const { colors, isDark } = useTheme();
   const router = useRouter();
+  const { orderId, open, invoiceId } = useLocalSearchParams<{ orderId?: string; open?: string; invoiceId?: string }>();
   const insets = useSafeAreaInsets();
   const { width: windowW } = useWindowDimensions();
   const cardWidth = Math.min(windowW - 32, 560);
@@ -304,7 +305,10 @@ export default function PaymentsScreen() {
     queryFn: () => paymentService.getMyPayments(500),
     refetchInterval: 60_000,
   });
-  const payments = useMemo(() => paymentHistory?.payments || [], [paymentHistory?.payments]);
+  const payments = useMemo(() => {
+    const rows = paymentHistory?.payments || [];
+    return orderId ? rows.filter(payment => payment.orderId === orderId) : rows;
+  }, [orderId, paymentHistory?.payments]);
   const error = isError
     ? getApiErrorMessage(paymentError, 'Could not load payment history')
     : null;
@@ -365,6 +369,17 @@ export default function PaymentsScreen() {
       if (receiptRequestRef.current === request) setReceiptLoadingId(null);
     }
   }, []);
+
+  const openedOrder = useRef<string | null>(null);
+  useEffect(() => {
+    if (open !== 'service-receipt' || !orderId || openedOrder.current === orderId) return;
+    const serviceReceipts = sorted.filter(payment => payment.receiptAvailable && paymentFilterGroup(payment) === 'service');
+    const issued = (invoiceId && serviceReceipts.find(payment => payment.invoiceId === invoiceId || payment.receiptNumber === invoiceId))
+      || serviceReceipts.find(payment => ['service_balance', 'full_service_payment'].includes(payment.transactionType));
+    if (!issued) return;
+    openedOrder.current = orderId;
+    void openReceipt(issued.paymentId);
+  }, [invoiceId, open, openReceipt, orderId, sorted]);
 
   const closeReceiptModal = useCallback(() => {
     receiptRequestRef.current += 1;
@@ -471,7 +486,7 @@ export default function PaymentsScreen() {
         >
           <Ionicons name="arrow-back" size={18} color={colors.text} />
         </TouchableOpacity>
-        <Text style={[styles.backTitle, { color: colors.text }]}>Payment History</Text>
+        <Text style={[styles.backTitle, { color: colors.text }]}>{orderId ? 'Booking Payments' : 'Payment History'}</Text>
         <View style={{ width: 36 }} />
       </View>
 
@@ -504,7 +519,7 @@ export default function PaymentsScreen() {
                 Review your payments and official receipts.
               </Text>
 
-              <View style={[styles.summaryCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+              {!orderId && <View style={[styles.summaryCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
                 <Text style={[styles.summaryTotalLabel, { color: colors.textSecondary }]}>Total Paid</Text>
                 <Text style={[styles.summaryTotalValue, { color: colors.text }]}>
                   {formatCurrency(summary.totalPaid)}
@@ -530,7 +545,7 @@ export default function PaymentsScreen() {
                     </Text>
                   </View>
                 </View>
-              </View>
+              </View>}
 
               <View style={[styles.searchWrap, { backgroundColor: colors.card, borderColor: colors.border }]}>
                 <Ionicons name="search" size={16} color={colors.textMuted} />

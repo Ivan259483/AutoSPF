@@ -174,6 +174,10 @@ function InnerLayout() {
           options={{ animation: 'simple_push', animationDuration: Motion.duration.screen }}
         />
         <Stack.Screen
+          name="(screens)/service-timeline"
+          options={{ title: 'Service Timeline', headerShown: true, headerTintColor: colors.text }}
+        />
+        <Stack.Screen
           name="(screens)/payments"
           options={{ animation: 'ios_from_right' }}
         />

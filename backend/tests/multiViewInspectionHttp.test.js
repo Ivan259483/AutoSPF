@@ -20,6 +20,7 @@ process.env.ENCRYPTION_KEY ||= '0123456789abcdef0123456789abcdef';
 process.env.ROBOFLOW_API_KEY = 'http-test-roboflow-key';
 process.env.ROBOFLOW_SUBTYPE_ENABLED = 'false';
 process.env.ROBOFLOW_MAX_RETRIES = '0';
+process.env.GROQ_API_KEY = '';
 
 const { default: app } = await import('../server.js');
 const { initSocket } = await import('../utils/socket.utils.js');
@@ -142,7 +143,9 @@ test('five guided views return one aggregate inspection report', async () => {
   assert.equal(data.crossViewDeduplication.applied, false);
 
   // Cost stays provisional rather than silently doubling a cross-view repeat.
-  assert.equal(data.estimate.lineItems.length, 5);
+  assert.equal(data.estimate.reviewRequired, true);
+  assert.equal(data.estimate.recommendedPackage, null);
+  assert.deepEqual(data.estimate.lineItems, []);
   assert.match(
     data.estimate.assumptions.join(' '),
     /same physical damage may be detected in more than one view/

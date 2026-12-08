@@ -4,7 +4,7 @@
  * AutoGloss Premium Automotive Aesthetic
  */
 
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import {
   View,
   Text,
@@ -15,7 +15,7 @@ import {
   Platform,
   Alert,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { PageSkeleton, PremiumLoader } from '@/components/ui/loading';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -26,6 +26,7 @@ import { getApiErrorMessage } from '@/services/api/client';
 import type { BookingRecord } from '@/services/api/types';
 import { Toast } from '@/components/ui/PremiumToast';
 import { useCustomerBookings } from '@/hooks/useCustomerBookings';
+import { bookingTrackingIsCompleted } from '@/utils/customer-live-tracker-pick';
 
 // ─── Design Tokens ───────────────────────────────────────────────────────────
 const ACCENT = '#FF6B35';
@@ -236,8 +237,12 @@ export default function AppointmentsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { profile } = useAuth();
+  const { tab } = useLocalSearchParams<{ tab?: string }>();
 
-  const [activeTab, setActiveTab] = useState<'upcoming' | 'history'>('upcoming');
+  const [activeTab, setActiveTab] = useState<'upcoming' | 'history'>(tab === 'history' ? 'history' : 'upcoming');
+  useEffect(() => {
+    if (tab === 'history') setActiveTab('history');
+  }, [tab]);
   const [refreshing, setRefreshing] = useState(false);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
 
@@ -289,8 +294,8 @@ export default function AppointmentsScreen() {
     router.push('/(customer)/book');
   }, [router]);
 
-  const upcoming = bookings.filter((b: any) => ACTIVE_STATUSES.includes(b.status));
-  const history = bookings.filter((b: any) => HISTORY_STATUSES.includes(b.status));
+  const upcoming = bookings.filter(b => ACTIVE_STATUSES.includes(b.status) && !bookingTrackingIsCompleted(b));
+  const history = bookings.filter(b => HISTORY_STATUSES.includes(b.status) || bookingTrackingIsCompleted(b));
   const displayed = activeTab === 'upcoming' ? upcoming : history;
 
   return (

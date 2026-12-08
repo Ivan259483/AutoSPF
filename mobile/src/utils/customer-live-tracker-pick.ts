@@ -98,14 +98,20 @@ export function bookingHasCompletedCustomerHandover(b: unknown): boolean {
   return bookingCustomerTrackingState(b) !== 'live';
 }
 
-/** Most recently completed booking, shown as a finished summary when nothing is live. */
-export function pickCustomerCompletedTrackerBooking(
-  bookings: BookingRecord[] | null | undefined
+const COMPLETION_SUMMARY_WINDOW_MS = 72 * 60 * 60 * 1000;
+
+export function customerTrackingCompletionTime(booking: BookingRecord): string | null {
+  return booking.customerTrackingCompletedAt || booking.liveTracking?.closedAt || null;
+}
+
+/** Select the latest completion before looking up its dismissal. Older jobs stay in history. */
+export function pickCustomerRecentCompletedBooking(
+  bookings: BookingRecord[],
+  now = Date.now(),
 ): BookingRecord | undefined {
-  const completed = (bookings || []).filter(bookingTrackingIsCompleted);
-  const completedAt = (b: any) =>
-    new Date(b?.customerTrackingCompletedAt || b?.updatedAt || b?.createdAt || 0).getTime();
-  return completed.sort((a, b) => completedAt(b) - completedAt(a))[0];
+  const time = (booking: BookingRecord) => Date.parse(customerTrackingCompletionTime(booking) || '') || 0;
+  const latest = bookings.filter(bookingTrackingIsCompleted).sort((a, b) => time(b) - time(a))[0];
+  return latest && time(latest) > now - COMPLETION_SUMMARY_WINDOW_MS ? latest : undefined;
 }
 
 /**

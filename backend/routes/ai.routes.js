@@ -25,6 +25,7 @@ import {
   proxyGlbHead,
   proxyGlbOptions,
   listAiScans,
+  rejectQcAiScan,
 } from '../controllers/ai.controller.js';
 import { authenticate, authorize, optionalAuthenticate } from '../middleware/auth.middleware.js';
 import { SERVICE_OPERATION_ROLES } from '../constants/roles.js';
@@ -387,6 +388,7 @@ router.get('/ar-launch', (req, res) => {
 
 /* ── QC Staff Portal — list all AI scans ── */
 router.get('/scans', authenticate, authorize(...SERVICE_OPERATION_ROLES), listAiScans);
+router.put('/scans/:scanId/rejection', authenticate, authorize(...SERVICE_OPERATION_ROLES), rejectQcAiScan);
 
 /* ── AR Viewer Page (for iOS Quick Look support) ── */
 router.get('/ar-viewer', (req, res) => {

@@ -1,0 +1,423 @@
+diff --git a/frontend/src/components/technician/qc/QCDashboardPanel.tsx b/frontend/src/components/technician/qc/QCDashboardPanel.tsx
+index 24b6cd9..cffc8f5 100644
+--- a/frontend/src/components/technician/qc/QCDashboardPanel.tsx
++++ b/frontend/src/components/technician/qc/QCDashboardPanel.tsx
+@@ -2,6 +2,10 @@ import React, { useState, useCallback, useEffect } from 'react';
+ import { Zap, CheckCircle2, AlertTriangle, Loader2, TrendingUp, DollarSign, Eye, RefreshCw } from 'lucide-react';
+ import { toast } from 'sonner';
+ import api from '@/lib/api';
++import { DetailService } from '@/lib/detail-service-api';
++import { invalidate } from '@/lib/queryCache';
++import type { QCReviewService } from '@/lib/qc-scan-review';
++import { QCScanPhotoDialog, QCScanServicePrices } from './QCScanReviewDetails';
+ import QCSidebar from './QCSidebar';
+ import QCTopbar from './QCTopbar';
+ import QCDashboardView from './QCDashboardView';
+@@ -27,6 +31,8 @@ type QCView = 'dashboard' | 'jobs' | 'job-detail' | 'ai-detection' | 'live-track
+ interface ScanDmg {
+   id: string;
+   type: string;
++  damageSubtype?: string;
++  component?: string;
+   severity: 'high' | 'medium' | 'low';
+   confidence: number;   // 0–1
+   affectedArea: string;
+@@ -43,7 +49,6 @@ interface ScanLineItem {
+ interface AiScanDoc {
+   _id: string;
+   customer?: { _id?: string; name?: string; firstName?: string; lastName?: string; email?: string };
+-  imageUrls: string[];
+   overallCondition: string;
+   summary: string;
+   damages: ScanDmg[];
+@@ -126,9 +131,10 @@ function ConfBar({ value }: { value: number }) {
+ 
+ // ─── Single scan card ─────────────────────────────────────────────────────────
+ function ScanCard({
+-  scan, decision, onDecide,
++  scan, decision, onDecide, catalog,
+ }: {
+   scan: AiScanDoc;
++  catalog: { services: QCReviewService[]; loading: boolean; failed: boolean };
+   decision?: 'confirmed' | 'rejected';
+   onDecide: (id: string, d: 'confirmed' | 'rejected') => void;
+ }) {
+@@ -211,8 +217,8 @@ function ScanCard({
+               {scan.damages.map((d, i) => (
+                 <div key={i} className="space-y-1.5">
+                   <div className="flex items-center gap-2 flex-wrap">
+-                    <span className="text-sm font-medium text-slate-700 flex-1 min-w-0 truncate">{d.affectedArea}</span>
+-                    <span className={`text-[10px] font-medium px-2 py-0.5 rounded-full border flex-shrink-0 ${sevBadge(d.severity)}`}>{d.type}</span>
++                    <span className="text-sm font-medium text-slate-700 flex-1 min-w-0 truncate">{d.component && d.component !== 'Unknown Vehicle Panel' ? d.component : d.affectedArea}</span>
++                    <span className={`text-[10px] font-medium px-2 py-0.5 rounded-full border flex-shrink-0 ${sevBadge(d.severity)}`}>{d.damageSubtype && d.damageSubtype !== 'Unknown Damage' ? d.damageSubtype : d.type}</span>
+                   </div>
+                   <ConfBar value={d.confidence} />
+                 </div>
+@@ -231,7 +237,7 @@ function ScanCard({
+         <div className="border-t border-slate-100 pt-4 grid grid-cols-1 sm:grid-cols-2 gap-5">
+           <div className="space-y-3">
+             <div>
+-              <p className="text-xl font-bold text-slate-900 tabular-nums">₱{totalEst.toLocaleString()}</p>
++              <p className="text-xl font-bold text-slate-900 tabular-nums">{totalEst > 0 ? `₱${totalEst.toLocaleString()}` : 'Pending inspection'}</p>
+               <p className="text-xs text-slate-400 mt-0.5">Estimated Repair Cost</p>
+             </div>
+             {(scan.estimate?.lineItems?.length ?? 0) > 0 && (
+@@ -253,7 +259,7 @@ function ScanCard({
+             {hasAr ? (
+               <div className="bg-blue-50/70 border border-blue-100 rounded-xl p-4">
+                 <p className="text-xs font-semibold text-blue-700">AR Visualization Ready</p>
+-                <p className="text-[11px] text-blue-600 mt-1 leading-relaxed">3D model generated · Before &amp; After preview available</p>
++                <p className="text-[11px] text-blue-600 mt-1 leading-relaxed">3D model generated</p>
+               </div>
+             ) : (
+               <div className="bg-slate-50/80 border border-slate-100 rounded-xl p-4">
+@@ -276,6 +282,8 @@ function ScanCard({
+           </div>
+         </div>
+ 
++        <QCScanServicePrices {...catalog} findings={scan.damages} />
++
+         {/* Actions */}
+         <div className="border-t border-slate-100 pt-4 flex items-center justify-between gap-3 flex-wrap">
+           <div className="flex items-center gap-2 flex-wrap">
+@@ -284,9 +292,7 @@ function ScanCard({
+                 <Eye size={13} /> View AR Preview
+               </button>
+             )}
+-            <button className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200/80 text-slate-600 text-xs font-medium hover:bg-slate-100 transition-colors">
+-              Before &amp; After
+-            </button>
++            <QCScanPhotoDialog scanId={scan._id} />
+             {!decision && (
+               <button
+                 onClick={() => handleDecide('rejected')}
+@@ -322,6 +328,22 @@ function AIDetectionView({ jobs: _jobs }: { jobs: unknown[] }) {
+   const [error, setError]       = useState<string | null>(null);
+   const [filter, setFilter]     = useState<'all'|'pending'|'high'|'low'|'ar'>('all');
+   const [decisions, setDecisions] = useState<Record<string, 'confirmed'|'rejected'>>({});
++  const [catalogRefresh, setCatalogRefresh] = useState(0);
++  const [catalog, setCatalog] = useState<{ services: QCReviewService[]; loading: boolean; failed: boolean }>({
++    services: [], loading: true, failed: false,
++  });
++
++  useEffect(() => {
++    let active = true;
++    setCatalog(previous => ({ ...previous, loading: true, failed: false }));
++    void DetailService.getPublishedServices().then(result => {
++      if (!result?.success || !Array.isArray(result.data)) throw new Error('Shop catalog unavailable');
++      if (active) setCatalog({ services: result.data, loading: false, failed: false });
++    }).catch(() => {
++      if (active) setCatalog({ services: [], loading: false, failed: true });
++    });
++    return () => { active = false; };
++  }, [catalogRefresh]);
+ 
+   const loadScans = useCallback((force = false) => {
+     setLoading(true);
+@@ -370,7 +392,11 @@ function AIDetectionView({ jobs: _jobs }: { jobs: unknown[] }) {
+         </div>
+         <div className="flex items-center gap-2">
+           <button
+-            onClick={() => loadScans(true)}
++            onClick={() => {
++              loadScans(true);
++              invalidate('/services/published');
++              setCatalogRefresh(value => value + 1);
++            }}
+             className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-white border border-slate-200/80 text-slate-500 hover:bg-slate-50 transition-colors"
+           >
+             <RefreshCw size={12} className={loading ? 'animate-spin' : ''} /> Refresh
+@@ -433,7 +459,7 @@ function AIDetectionView({ jobs: _jobs }: { jobs: unknown[] }) {
+       ) : visible.length > 0 ? (
+         <div className="space-y-4">
+           {visible.map(scan => (
+-            <ScanCard key={scan._id} scan={scan} decision={decisions[scan._id]} onDecide={handleDecide} />
++            <ScanCard key={scan._id} scan={scan} catalog={catalog} decision={decisions[scan._id]} onDecide={handleDecide} />
+           ))}
+         </div>
+       ) : (
+diff --git a/frontend/src/components/technician/qc/QCScanReviewDetails.tsx b/frontend/src/components/technician/qc/QCScanReviewDetails.tsx
+new file mode 100644
+index 0000000..3fa7994
+--- /dev/null
++++ b/frontend/src/components/technician/qc/QCScanReviewDetails.tsx
+@@ -0,0 +1,145 @@
++import { useEffect, useState } from 'react';
++import api from '@/lib/api';
++import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
++import { getQCCatalogPrice, getQCScanPhotos, getQCServiceMatch, type QCReviewService, type QCScanMedia } from '@/lib/qc-scan-review';
++import { getServiceId, VEHICLE_PRICE_FIELDS, type PublicVehiclePriceKey } from '@/lib/service-pricing';
++
++function ReviewPhoto({ url, label }: { url: string; label: string }) {
++  const [failed, setFailed] = useState(false);
++  return (
++    <figure className="min-w-0 space-y-2">
++      <figcaption className="text-sm font-medium text-slate-700">{label}</figcaption>
++      {failed ? (
++        <p role="status" className="rounded-lg bg-slate-50 p-4 text-sm text-slate-600">This image could not be loaded.</p>
++      ) : (
++        <img src={url} alt={label} referrerPolicy="no-referrer" onError={() => setFailed(true)}
++          className="block max-h-[55vh] w-full rounded-lg bg-slate-100 object-contain" />
++      )}
++    </figure>
++  );
++}
++
++export function QCScanPhotoDialog({ scanId }: { scanId: string }) {
++  const [open, setOpen] = useState(false);
++  const [request, setRequest] = useState(0);
++  const [scan, setScan] = useState<QCScanMedia>();
++  const [failed, setFailed] = useState(false);
++
++  useEffect(() => {
++    if (!open) return;
++    const controller = new AbortController();
++    void api.get(`/ai/scan/${encodeURIComponent(scanId)}`, { signal: controller.signal }).then(({ data }) => {
++      if (!data?.success || !data.data) throw new Error('Scan details unavailable');
++      if (!controller.signal.aborted) setScan(data.data);
++    }).catch(() => {
++      if (!controller.signal.aborted) setFailed(true);
++    });
++    return () => controller.abort();
++  }, [open, request, scanId]);
++
++  const photos = scan ? getQCScanPhotos(scan) : undefined;
++  const reset = () => { setScan(undefined); setFailed(false); };
++  return (
++    <Dialog open={open} onOpenChange={value => { reset(); setOpen(value); }}>
++      <DialogTrigger asChild>
++        <button type="button" className="px-3.5 py-2 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 text-xs font-medium hover:bg-slate-100">
++          Before &amp; After
++        </button>
++      </DialogTrigger>
++      <DialogContent className="max-w-4xl w-[calc(100%-2rem)] max-h-[85dvh] overflow-y-auto bg-white text-slate-900">
++        <DialogTitle>Scan photos</DialogTitle>
++        <DialogDescription>Review the original photo and the saved AI-generated repair preview.</DialogDescription>
++        {failed ? (
++          <div role="alert" className="text-sm text-rose-700">
++            Could not load scan images.{' '}
++            <button type="button" className="underline" onClick={() => { reset(); setRequest(value => value + 1); }}>Retry</button>
++          </div>
++        ) : !photos ? <p role="status" className="text-sm text-slate-600">Loading scan photos…</p> : photos.comparison ? (
++          <div className="grid gap-4 sm:grid-cols-2">
++            <ReviewPhoto key={photos.comparison.before} label="Before · Original photo" url={photos.comparison.before} />
++            <ReviewPhoto key={photos.comparison.after} label="After · AI-generated preview" url={photos.comparison.after} />
++          </div>
++        ) : (
++          <div className="space-y-4">
++            <p className="text-sm text-slate-600">
++              {photos.status === 'queued' || photos.status === 'processing'
++                ? 'The repair preview is still generating. Reopen this review once it is ready.'
++                : 'A complete before-and-after preview is unavailable for this scan.'}
++            </p>
++            {photos.originals.length ? (
++              <div className="grid gap-4 sm:grid-cols-2">
++                {photos.originals.map(({ url, index }) => <ReviewPhoto key={index} label={`Original photo ${index + 1}`} url={url} />)}
++              </div>
++            ) : <p className="text-sm text-slate-600">No original photos are available for this scan.</p>}
++          </div>
++        )}
++      </DialogContent>
++    </Dialog>
++  );
++}
++
++const currency = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP', maximumFractionDigits: 2, minimumFractionDigits: 0 });
++
++export function QCScanServicePrices({ services, findings, loading, failed }: {
++  services: QCReviewService[];
++  findings: { type?: string; damageSubtype?: string }[];
++  loading: boolean;
++  failed: boolean;
++}) {
++  const [vehicleClass, setVehicleClass] = useState<PublicVehiclePriceKey | ''>('');
++  const [showAll, setShowAll] = useState(false);
++  const pricedServices = services.map(service => ({ service, note: getQCServiceMatch(service, findings) }));
++  const matches = pricedServices.filter(entry => entry.note);
++  const otherServices = pricedServices.filter(entry => !entry.note);
++  const visible = showAll ? [...matches, ...otherServices] : matches;
++
++  return (
++    <details className="rounded-xl border border-slate-200 bg-slate-50 p-4">
++      <summary className="cursor-pointer text-sm font-semibold text-slate-800">Shop service price list</summary>
++      <div className="mt-3 space-y-3 text-sm text-slate-600">
++        {loading ? <p role="status">Loading published services…</p> : failed ? (
++          <p role="alert">Could not load the shop catalog. Use Refresh to try again.</p>
++        ) : !services.length ? <p>No published services are available.</p> : (
++          <>
++            <p>Catalog prices are for the listed services. The repair quote is pending inspection.</p>
++            {!matches.length && <p className="font-medium text-slate-700">No matching repair service identified. Check the photo and confirm the repair with the shop.</p>}
++            <div className="flex flex-wrap items-end gap-3">
++              <label className="grid gap-1 text-xs font-medium text-slate-700">
++                Vehicle class for pricing
++                <select value={vehicleClass} onChange={event => setVehicleClass(event.target.value as PublicVehiclePriceKey | '')}
++                  className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm">
++                  <option value="">All vehicle classes</option>
++                  {VEHICLE_PRICE_FIELDS.map(({ publicKey, label }) => <option key={publicKey} value={publicKey}>{label}</option>)}
++                </select>
++              </label>
++              {otherServices.length > 0 && (
++                <button type="button" aria-pressed={showAll} onClick={() => setShowAll(value => !value)}
++                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-100">
++                  {showAll ? 'Hide other services' : 'View full price list'}
++                </button>
++              )}
++            </div>
++            {visible.length > 0 && (
++              <ul className="divide-y divide-slate-200 rounded-lg border border-slate-200 bg-white px-3">
++                {visible.map(({ service, note }) => {
++                  const price = getQCCatalogPrice(service, vehicleClass);
++                  const amount = !price ? 'Ask shop' : price.min === price.max ? currency.format(price.min)
++                    : `${currency.format(price.min)} – ${currency.format(price.max)}`;
++                  return (
++                    <li key={getServiceId(service)} className="flex flex-wrap justify-between gap-x-4 gap-y-1 py-2.5">
++                      <div className="min-w-0 flex-1">
++                        <p className="font-medium text-slate-800">{service.name}</p>
++                        <p className="text-xs text-slate-600">{note ? `Possible match. ${note}` : service.category || 'Published service'}</p>
++                      </div>
++                      <span className="font-semibold tabular-nums text-slate-800">{amount}</span>
++                    </li>
++                  );
++                })}
++              </ul>
++            )}
++          </>
++        )}
++      </div>
++    </details>
++  );
++}
+diff --git a/frontend/src/lib/qc-scan-review.ts b/frontend/src/lib/qc-scan-review.ts
+new file mode 100644
+index 0000000..c021ed4
+--- /dev/null
++++ b/frontend/src/lib/qc-scan-review.ts
+@@ -0,0 +1,76 @@
++import { VEHICLE_PRICE_FIELDS, getServicePricingEntry, toFinitePrice } from './service-pricing.ts';
++import type { PublishedServicePricingSource, PublicVehiclePriceKey } from './service-pricing.ts';
++
++export type QCReviewService = PublishedServicePricingSource & {
++  category?: string;
++  billingGroup?: string;
++  packageCode?: string;
++};
++
++type DamageFinding = { type?: string; damageSubtype?: string };
++
++const SERVICE_MATCHES = [
++  { damage: /\b(scratch(?:es)?|scuffs?|swirls?)\b/i, service: /\b(paint correction|scratch (?:and (?:swirl|scuff) )?(?:repair|removal)|swirl removal|machine polish(?:ing)?)\b/i, note: 'Check whether the marks are superficial before choosing paint correction.' },
++  { damage: /\b(dents?|dings?)\b/i, service: /\b(paintless dent repair|dent (?:repair|removal))\b/i, note: 'Inspect the panel and paint condition before choosing a dent repair.' },
++  { damage: /\b(paint chips?|chipped paint)\b/i, service: /\b(paint touch up|touch up paint|paint chip (?:repair|touch up)|spot paint repair)\b/i, note: 'Confirm paint depth and color match in person.' },
++];
++
++const normalize = (value = '') => value.replace(/&/g, ' and ').replace(/[-_/]/g, ' ').replace(/\s+/g, ' ').trim();
++
++export function getQCServiceMatch(service: QCReviewService, findings: DamageFinding[]) {
++  if (service.packageCode || ['ceramic_spf', 'ppf'].includes(service.billingGroup || '')) return undefined;
++  const name = normalize(service.name);
++  if (/\b(spf\s*\d+|coating|ppf|paint protection film)\b/i.test(name)) return undefined;
++  return SERVICE_MATCHES.find(({ damage, service: servicePattern }) => (
++    servicePattern.test(name) && findings.some(finding => damage.test(normalize(`${finding.type || ''} ${finding.damageSubtype || ''}`)))
++  ))?.note;
++}
++
++export function getQCCatalogPrice(service: QCReviewService, vehicleClass: PublicVehiclePriceKey | '') {
++  const classPrices = VEHICLE_PRICE_FIELDS.flatMap(({ publicKey }) => {
++    const { base } = getServicePricingEntry(service, publicKey);
++    return base !== null && base >= 0 ? [base] : [];
++  });
++  if (vehicleClass) {
++    const { base } = getServicePricingEntry(service, vehicleClass);
++    if (base !== null && base >= 0) return { min: base, max: base };
++    if (classPrices.length) return null;
++  }
++  if (classPrices.length) return { min: Math.min(...classPrices), max: Math.max(...classPrices) };
++  const base = toFinitePrice(service.basePrice);
++  return base !== null && base >= 0 ? { min: base, max: base } : null;
++}
++
++export interface QCScanMedia {
++  imageUrls?: string[];
++  repairVisualization?: {
++    status?: string;
++    beforeImageUrl?: string;
++    afterImageUrl?: string;
++  } | null;
++}
++
++function getImageUrl(value?: string) {
++  try {
++    const url = new URL(value || '');
++    return url.protocol === 'https:' && !url.username && !url.password ? url.href : undefined;
++  } catch {
++    return undefined;
++  }
++}
++
++export function getQCScanPhotos(scan: QCScanMedia) {
++  const originals = scan.imageUrls?.flatMap((value, index) => {
++    const url = getImageUrl(value);
++    return url ? [{ url, index }] : [];
++  }) || [];
++  const preview = scan.repairVisualization;
++  const before = getImageUrl(preview?.beforeImageUrl);
++  const after = preview?.status === 'ready' ? getImageUrl(preview.afterImageUrl) : undefined;
++
++  return {
++    originals: originals.length || !before ? originals : [{ url: before, index: 0 }],
++    comparison: before && after && before !== after ? { before, after } : undefined,
++    status: preview?.status,
++  };
++}
+diff --git a/frontend/tests/qcScanReview.test.ts b/frontend/tests/qcScanReview.test.ts
+new file mode 100644
+index 0000000..4694d23
+--- /dev/null
++++ b/frontend/tests/qcScanReview.test.ts
+@@ -0,0 +1,46 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import { getQCCatalogPrice, getQCScanPhotos, getQCServiceMatch } from '../src/lib/qc-scan-review.ts';
++
++const original = 'https://res.cloudinary.com/demo/image/upload/original.webp';
++const repaired = 'https://res.cloudinary.com/demo/image/upload/generated.webp';
++const scratch = [{ type: 'Vehicle Damage', damageSubtype: 'Scratch / Scuff' }];
++
++test('uses the saved photo pair for a ready preview', () => {
++  assert.deepEqual(getQCScanPhotos({
++    imageUrls: ['https://res.cloudinary.com/demo/image/upload/another-angle.webp'],
++    repairVisualization: { status: 'ready', beforeImageUrl: original, afterImageUrl: repaired },
++  }).comparison, { before: original, after: repaired });
++});
++
++test('keeps the original view when the preview is incomplete or has no matching before image', () => {
++  for (const repairVisualization of [
++    { status: 'ready', afterImageUrl: repaired },
++    { status: 'processing', beforeImageUrl: original, afterImageUrl: repaired },
++    { status: 'ready', beforeImageUrl: original, afterImageUrl: 'data:image/png;base64,invalid' },
++    { status: 'ready', beforeImageUrl: original, afterImageUrl: original },
++  ]) {
++    const photos = getQCScanPhotos({ imageUrls: [original], repairVisualization });
++    assert.equal(photos.comparison, undefined);
++    assert.deepEqual(photos.originals, [{ index: 0, url: original }]);
++  }
++});
++
++test('matches published correction services to scratch subtypes and excludes coating packages', () => {
++  assert.ok(getQCServiceMatch({ name: 'Scratch & Swirl Removal' }, scratch));
++  assert.ok(getQCServiceMatch({ name: 'Paint Correction' }, scratch));
++  assert.equal(getQCServiceMatch({ name: 'Paint Correction', billingGroup: 'ceramic_spf' }, scratch), undefined);
++  assert.equal(getQCServiceMatch({ name: 'SPF 80 Paint Correction' }, scratch), undefined);
++  assert.equal(getQCServiceMatch({ name: 'Paint Correction' }, [{ type: 'Vehicle Damage' }]), undefined);
++  assert.ok(getQCServiceMatch({ name: 'Paintless Dent Repair' }, [{ type: 'Dent' }]));
++});
++
++test('shows published vehicle prices or ranges without borrowing another class price', () => {
++  const service = { basePrice: 900, pricing: { sedan: { base: 1200 } }, prices: { suv: 1800 } };
++  assert.deepEqual(getQCCatalogPrice(service, ''), { min: 1200, max: 1800 });
++  assert.deepEqual(getQCCatalogPrice(service, 'sedan'), { min: 1200, max: 1200 });
++  assert.deepEqual(getQCCatalogPrice(service, 'suv'), { min: 1800, max: 1800 });
++  assert.equal(getQCCatalogPrice(service, 'pickup'), null);
++  assert.deepEqual(getQCCatalogPrice({ basePrice: 900 }, 'sedan'), { min: 900, max: 900 });
++  assert.equal(getQCCatalogPrice({}, ''), null);
++});

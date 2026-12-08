@@ -15,27 +15,13 @@
 import axios from 'axios';
 import OpenAI from 'openai';
 
-// ── Canvas (native C++ addon) — graceful import ──────────────────────────────
-// canvas requires system-level cairo/pango libs. If unavailable (e.g. Railway
-// without apt packages), we skip image resizing and send raw buffers to Groq.
-let createCanvas = null;
-let loadImage = null;
-try {
-  const canvasModule = await import('canvas');
-  createCanvas = canvasModule.createCanvas;
-  loadImage = canvasModule.loadImage;
-  console.log('[VisionAI] ✅ canvas module loaded — image resizing enabled');
-} catch (canvasErr) {
-  console.warn('[VisionAI] ⚠️  canvas module unavailable — image resizing disabled:', canvasErr.message);
-}
+import sharp from 'sharp';
 
 // ── Constants ──────────────────────────────────────────────────────────────────
 const MAX_IMAGE_WIDTH      = 1024;   // Resize before sending to any vision API
 const CONFIDENCE_THRESHOLD = 0.10;   // Accept low-confidence detections
 
-const GROQ_API_KEY = process.env.GROQ_API_KEY || '';
-// llama-4-scout — confirmed working, returns valid JSON damage detections
-const GROQ_MODEL   = 'meta-llama/llama-4-scout-17b-16e-instruct';
+const GROQ_MODEL = process.env.GROQ_VISION_MODEL || 'qwen/qwen3.8-27b';
 
 // Startup diagnostic
 console.log(
@@ -44,9 +30,73 @@ console.log(
 );
 
 // ── Groq client (OpenAI-compatible) ───────────────────────────────────────────
-const groqClient = GROQ_API_KEY
-  ? new OpenAI({ apiKey: GROQ_API_KEY, baseURL: 'https://api.groq.com/openai/v1' })
-  : null;
+let visionClient;
+const getVisionClient = () => {
+  const apiKey = process.env.GROQ_API_KEY?.trim();
+  if (!apiKey) return null;
+  visionClient ??= new OpenAI({ apiKey, baseURL: 'https://api.groq.com/openai/v1' });
+  return visionClient;
+};
+
+export const VEHICLE_PANELS = Object.freeze([
+  'Front bumper', 'Rear bumper', 'Hood', 'Front door', 'Rear door', 'Front fender',
+  'Rear quarter panel', 'Side mirror', 'Roof', 'Trunk or tailgate',
+]);
+
+// The indices belong to one image only. Ambiguous/duplicate answers abstain.
+export const readPanelSuggestions = (rows, regions) => {
+  const result = new Map();
+  if (!Array.isArray(rows)) return result;
+  const expected = new Set(regions.map(region => region.index));
+  const seen = new Set();
+  for (const row of rows) {
+    if (!expected.has(row?.index)) continue;
+    if (seen.has(row.index)) {
+      result.delete(row.index);
+      continue;
+    }
+    seen.add(row.index);
+    if (row.clear === true && VEHICLE_PANELS.includes(row.panel)
+      && typeof row.landmark === 'string' && row.landmark.trim()) {
+      result.set(row.index, row.panel);
+    }
+  }
+  return result;
+};
+
+export const identifyVehiclePanels = async (image, regions) => {
+  const groqClient = getVisionClient();
+  if (!regions.length || !groqClient) return { panels: new Map(), status: groqClient ? 'no_localization' : 'not_configured' };
+  try {
+    // Label copies for recognition only. The display mask always uses RF-DETR points.
+    const boxes = regions.map(({ index, x, y, width, height }) =>
+      `<rect x="${x}" y="${y}" width="${width}" height="${height}" fill="none" stroke="orange" stroke-width="2"/><text x="${x}" y="${Math.max(18, y - 3)}" font-size="18" fill="white" stroke="black" stroke-width="0.5">${index}</text>`);
+    const overlay = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${image.width}" height="${image.height}">${boxes.join('')}</svg>`);
+    const marked = await sharp(image.buffer).composite([{ input: overlay }]).jpeg({ quality: 86 }).toBuffer();
+    const response = await groqClient.chat.completions.create({
+      model: GROQ_MODEL,
+      temperature: 0,
+      max_completion_tokens: 1500,
+      ...(GROQ_MODEL === 'qwen/qwen3.8-27b' ? { reasoning_effort: 'none' } : {}),
+      response_format: { type: 'json_object' },
+      messages: [{ role: 'user', content: [
+        { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + marked.toString('base64') } },
+        { type: 'text', text: 'Identify the panel inside each numbered orange damage box using visible seams, wheel arches and other landmarks in the entire photo. '
+          + 'Boxes are pixel coordinates from the top left of this ' + image.width + ' by ' + image.height + ' image. '
+          + 'Only use a panel when its boundaries and position distinguish it from adjacent panels. '
+          + 'For close-ups, ambiguous front/rear orientation or crossing a seam, abstain. '
+          + 'Return JSON {"regions":[{"index":0,"clear":false,"panel":null,"landmark":""}]}. '
+          + 'For clear regions describe the distinguishing visible landmark and use exactly one of '
+          + JSON.stringify(VEHICLE_PANELS) + '. Regions: ' + JSON.stringify(regions) },
+      ] }],
+    }, { maxRetries: 0, timeout: 10000 });
+    return { panels: readPanelSuggestions(JSON.parse(response.choices[0].message.content).regions, regions), status: 'evaluated' };
+  } catch (error) {
+    // Only a status code is safe to log. Provider errors may include request content.
+    console.warn('[Panel identification] No suggestions available', Number(error?.status) || 'invalid_response');
+    return { panels: new Map(), status: 'unavailable' };
+  }
+};
 
 // ── Roboflow (kept as optional path, currently unused) ─────────────────────────
 const ROBOFLOW_API_KEY   = process.env.ROBOFLOW_API_KEY   || '';
@@ -58,46 +108,10 @@ const ROBOFLOW_ENDPOINT  =
 
 // ── Image resize + base64 encode ───────────────────────────────────────────────
 const resizeAndEncode = async (file) => {
-  try {
-    // If canvas module is unavailable, skip resizing and send raw buffer
-    if (!loadImage || !createCanvas) {
-      console.log(
-        `[VisionAI] 🖼️  Canvas unavailable — sending raw buffer ` +
-        `(${(file.size / 1024).toFixed(0)} KB)`
-      );
-      return { base64: file.buffer.toString('base64'), width: 1024, height: 768 };
-    }
-
-    const img   = await loadImage(file.buffer);
-    const origW = img.width;
-    const origH = img.height;
-
-    if (origW <= MAX_IMAGE_WIDTH) {
-      console.log(
-        `[VisionAI] 🖼️  Image ${origW}x${origH} — no resize needed ` +
-        `(${(file.size / 1024).toFixed(0)} KB)`
-      );
-      return { base64: file.buffer.toString('base64'), width: origW, height: origH };
-    }
-
-    const scale  = MAX_IMAGE_WIDTH / origW;
-    const newW   = MAX_IMAGE_WIDTH;
-    const newH   = Math.round(origH * scale);
-
-    const canvas = createCanvas(newW, newH);
-    const ctx    = canvas.getContext('2d');
-    ctx.drawImage(img, 0, 0, newW, newH);
-
-    const resizedBuf = canvas.toBuffer('image/jpeg', { quality: 0.90 });
-    console.log(
-      `[VisionAI] 🖼️  Resized ${origW}x${origH} → ${newW}x${newH} ` +
-      `(${(file.size / 1024).toFixed(0)} KB → ${(resizedBuf.length / 1024).toFixed(0)} KB)`
-    );
-    return { base64: resizedBuf.toString('base64'), width: newW, height: newH };
-  } catch (err) {
-    console.warn('[VisionAI] ⚠️  Resize failed — using raw buffer:', err.message);
-    return { base64: file.buffer.toString('base64'), width: 1024, height: 768 };
-  }
+  const { data, info } = await sharp(file.buffer).rotate()
+    .resize({ width: MAX_IMAGE_WIDTH, height: MAX_IMAGE_WIDTH, fit: 'inside', withoutEnlargement: true })
+    .jpeg({ quality: 90 }).toBuffer({ resolveWithObject: true });
+  return { base64: data.toString('base64'), width: info.width, height: info.height };
 };
 
 // ── Damage class label → AutoSPF+ damage_type mapping ─────────────────────────
@@ -257,7 +271,7 @@ If vehicle is clean with no damage: { "vehicle_detected": true, "damages": [] }`
 
 // ── Groq Vision: analyze a single image ───────────────────────────────────────
 const analyzeImageWithGroq = async (base64, imageIndex) => {
-  const response = await groqClient.chat.completions.create({
+  const response = await getVisionClient().chat.completions.create({
     model: GROQ_MODEL,
     messages: [
       {
@@ -305,7 +319,7 @@ const analyzeImageWithGroq = async (base64, imageIndex) => {
 export const analyzeWithRoboflow = async (files, angleHints = []) => {
   if (!files || files.length === 0) throw new Error('No image files provided');
 
-  if (!groqClient) {
+  if (!getVisionClient()) {
     throw new Error('GROQ_API_KEY is not configured — cannot perform AI vision analysis');
   }
 
@@ -375,4 +389,4 @@ export const analyzeWithRoboflow = async (files, angleHints = []) => {
 };
 
 // ── Public: check if vision AI is configured ──────────────────────────────────
-export const isRoboflowAvailable = () => Boolean(GROQ_API_KEY);
+export const isRoboflowAvailable = () => Boolean(process.env.GROQ_API_KEY?.trim());

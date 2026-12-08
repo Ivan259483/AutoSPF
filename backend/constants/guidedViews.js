@@ -8,8 +8,7 @@
  * instead of introducing a parallel naming scheme.
  *
  * A guided view is a camera position, not a vehicle component. A Front image
- * does not mean the damage is on the front bumper — component resolution stays
- * `Unknown Vehicle Panel` because no trustworthy vehicle-part model exists.
+ * does not mean the damage is on the front bumper.
  */
 
 export const GUIDED_VIEWS = Object.freeze([
@@ -28,10 +27,12 @@ const GUIDED_VIEW_LABELS = Object.freeze(
   Object.fromEntries(GUIDED_VIEWS.map((view) => [view.id, view.label]))
 );
 
+export const isUnspecifiedView = value => /^unspecified_[1-5]$/.test(value);
+
 export const isGuidedViewId = (value) =>
-  Object.prototype.hasOwnProperty.call(GUIDED_VIEW_LABELS, String(value));
+  isUnspecifiedView(value) || Object.prototype.hasOwnProperty.call(GUIDED_VIEW_LABELS, String(value));
 
 export const getGuidedViewLabel = (viewId) =>
-  GUIDED_VIEW_LABELS[String(viewId)] || String(viewId || 'View');
+  isUnspecifiedView(viewId) ? `Photo ${viewId.slice(-1)} · Unspecified` : GUIDED_VIEW_LABELS[String(viewId)] || String(viewId || 'View');
 
 export default { GUIDED_VIEWS, GUIDED_VIEW_IDS, MAX_GUIDED_VIEWS, isGuidedViewId, getGuidedViewLabel };

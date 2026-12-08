@@ -59,10 +59,10 @@ test('a single captured view is enough to analyze', () => {
   assert.equal(countReadyGuidedViews(set), 1);
 });
 
-test('capturing a view stamps its angle and damage area', () => {
+test('capturing a view records its angle and leaves the panel unconfirmed', () => {
   const set = setGuidedViewImage(createGuidedCaptureSet(), 'rear', image('rear'));
   assert.equal(set.rear.image.angle, 'rear');
-  assert.equal(set.rear.image.selectedDamageArea, 'Rear Bumper');
+  assert.equal(set.rear.image.selectedDamageArea, undefined);
   assert.equal(set.rear.status, 'ready');
 });
 
@@ -124,9 +124,9 @@ test('submission order defines imageIndex and matches the progress rows', () => 
   assert.deepEqual(progress.map((row) => row.label), GUIDED_VIEWS.map((view) => view.label));
 });
 
-test('an unrecognized angle falls back to close_up rather than inventing a view', () => {
+test('unnamed photos keep independent unconfirmed views', () => {
   const progress = createGuidedViewProgress([{ angle: 'full_vehicle' }, { angle: undefined }]);
-  assert.deepEqual(progress.map((row) => row.viewId), ['close_up', 'close_up']);
+  assert.deepEqual(progress.map((row) => row.viewId), ['unspecified_1', 'unspecified_2']);
 });
 
 /* ── Progress is resolved only from real results ───────────────────────────── */
@@ -196,4 +196,14 @@ test('the submit latch can be re-armed for a deliberate new inspection', () => {
   assert.equal(latch.isClaimed, false);
   assert.equal(latch.claim(), true);
   assert.equal(latch.claim(), false);
+});
+
+test('generic uploads and explicitly selected angles remain distinct through submission and retakes', () => {
+  let set = setGuidedViewImage(createGuidedCaptureSet(), 'unspecified_1', image('rear-arch'));
+  set = setGuidedViewImage(set, 'left', image('chosen-side'));
+  set = setGuidedViewImage(set, 'unspecified_2', image('unlabelled-door'));
+  assert.deepEqual(getGuidedSubmissionImages(set).map(i => i.angle), ['left', 'unspecified_1', 'unspecified_2']);
+  assert.equal(set.unspecified_1.image.selectedDamageArea, undefined);
+  assert.equal(getGuidedViewLabel('unspecified_1'), 'Photo 1 · Unspecified');
+  assert.equal(setGuidedViewImage(fullSet(), 'unspecified_1', image('extra')).unspecified_1, undefined);
 });

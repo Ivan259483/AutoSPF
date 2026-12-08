@@ -1,3 +1,5 @@
+import { buildDamageReport } from '../models/damageReport.model.js';
+
 /**
  * Estimator Service — AutoSPF+ Damage → Cost Mapping
  * ════════════════════════════════════════════════════
@@ -164,8 +166,19 @@ const pickOverallCondition = (damages = []) => {
  * Input damage shape (matches GPT-4 Vision service output):
  *   { id, type, severity, affectedArea, confidence, urgency, ... }
  */
-export const buildEstimateFromDamages = (damages = []) => {
+export const buildEstimateFromDamages = (damages = [], { visualScan = false } = {}) => {
   const cleaned = safeArray(damages).filter((d) => d && (d.severity || d.type));
+  // Protection packages in the catalog have vehicle-specific coating prices.
+  // No validated rule prices bodywork from an RF-DETR region.
+  if (visualScan || cleaned.some(d => d.severity === 'unassessed' || [d.component, d.affectedArea].includes('Unknown Vehicle Panel'))) {
+    return {
+      reviewRequired: true, currency: 'PHP', lineItems: [], recommendedPackage: null,
+      subtotal: null, subtotalMax: null, totalEstimate: null, savingsAmount: null,
+      formattedSubtotal: '', formattedTotal: 'Pending technician inspection', formattedSavings: '',
+      condition: 'Unassessed', urgency: 'Pending review',
+      assumptions: ['A technician must confirm the panel, damage severity and repair scope before quoting.'],
+    };
+  }
   const lineItems = cleaned.map((d, i) => computeLineItem(d, i));
 
   const subtotalMin = lineItems.reduce((s, l) => s + l.subtotalMin, 0);
@@ -208,6 +221,23 @@ export const buildEstimateFromDamages = (damages = []) => {
       'Final price will be confirmed after in-person inspection at the service center.',
       'Bundle pricing applies when booking the recommended SPF package.',
     ],
+  };
+};
+
+// Old RF-DETR records were graded and priced by image coverage. Project them
+// for review on read, preserving the original record and its region identities.
+export const presentStoredVisualScan = (scan) => {
+  if (scan?.source !== 'roboflow' || scan.estimate?.reviewRequired) return scan;
+  const damages = (scan.damages || []).map(d => ({
+    ...d, severity: 'unassessed', severityLabel: 'Pending review', urgency: 'Pending review',
+  }));
+  const estimate = buildEstimateFromDamages(damages, { visualScan: true });
+  return {
+    ...scan, damages, estimate, overallCondition: estimate.condition, urgency: estimate.urgency,
+    recommendedPackage: '',
+    damageReport: buildDamageReport({ issues: damages, model: scan.model,
+      requestId: scan.damageReport?.reportId || String(scan._id),
+      generatedAt: scan.damageReport?.generatedAt || scan.createdAt }),
   };
 };
 
