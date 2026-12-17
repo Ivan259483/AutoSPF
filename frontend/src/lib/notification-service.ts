@@ -57,6 +57,16 @@ export interface NotificationFacets {
     [key: string]: unknown;
 }
 
+export interface NotificationSyncEvent {
+    seq: number;
+    type: 'set-read' | 'mark-all-read' | 'refresh';
+    id?: string;
+    isRead?: boolean;
+    unreadCount?: number;
+    settled?: boolean;
+    silent?: boolean;
+}
+
 export interface NotificationsResponse {
     success: boolean;
     data?: SystemNotification[];

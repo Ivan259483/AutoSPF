@@ -20,6 +20,7 @@ import {
   NotificationService,
   type NotificationFacets,
   type NotificationPagination,
+  type NotificationSyncEvent,
   type SystemNotification,
 } from '@/lib/notification-service';
 import { AdminNotificationIcon, NotificationSeverityPill } from './AdminNotificationVisuals';
@@ -42,6 +43,9 @@ import './admin-notifications.css';
 interface AdminNotificationCenterPageProps {
   onOpenNotification: (notification: SystemNotification) => Promise<unknown> | unknown;
   onFeedChanged?: () => Promise<unknown> | unknown;
+  onSetRead?: (id: string, isRead: boolean) => Promise<unknown> | unknown;
+  onMarkAllRead?: (silent?: boolean) => Promise<unknown> | unknown;
+  syncEvent?: NotificationSyncEvent | null;
 }
 
 const EMPTY_PAGINATION: NotificationPagination = {
@@ -93,6 +97,9 @@ function getPageNumbers(page: number, pages: number): number[] {
 export default function AdminNotificationCenterPage({
   onOpenNotification,
   onFeedChanged,
+  onSetRead,
+  onMarkAllRead,
+  syncEvent,
 }: AdminNotificationCenterPageProps) {
   const [notifications, setNotifications] = useState<SystemNotification[]>([]);
   const [pagination, setPagination] = useState<NotificationPagination>(EMPTY_PAGINATION);
@@ -112,6 +119,7 @@ export default function AdminNotificationCenterPage({
   const [error, setError] = useState('');
   const [confirmingClear, setConfirmingClear] = useState(false);
   const requestSequenceRef = useRef(0);
+  const lastSyncSeqRef = useRef(syncEvent?.seq ?? 0);
 
   useEffect(() => {
     const timeout = window.setTimeout(() => {
@@ -121,7 +129,7 @@ export default function AdminNotificationCenterPage({
     return () => window.clearTimeout(timeout);
   }, [searchInput]);
 
-  const fetchNotifications = useCallback(async (silent = false) => {
+  const fetchNotifications = useCallback(async (silent = false, fresh = false) => {
     const requestSequence = ++requestSequenceRef.current;
     if (!silent) setIsLoading(true);
     setError('');
@@ -134,7 +142,7 @@ export default function AdminNotificationCenterPage({
       archived,
       page,
       limit: EMPTY_PAGINATION.limit,
-    });
+    }, { fresh });
 
     if (requestSequence !== requestSequenceRef.current) return;
 
@@ -158,6 +166,46 @@ export default function AdminNotificationCenterPage({
   useEffect(() => {
     void fetchNotifications();
   }, [fetchNotifications]);
+
+  useEffect(() => {
+    if (!syncEvent || syncEvent.seq === lastSyncSeqRef.current) return;
+    lastSyncSeqRef.current = syncEvent.seq;
+
+    if (syncEvent.type === 'set-read' && syncEvent.id && typeof syncEvent.isRead === 'boolean') {
+      const targetId = syncEvent.id;
+      const nextIsRead = syncEvent.isRead;
+      setNotifications((current) => current.map((item) => (
+        getNotificationId(item) === targetId
+          ? { ...item, isRead: nextIsRead, readAt: nextIsRead ? (item.readAt || new Date().toISOString()) : null }
+          : item
+      )));
+      if (typeof syncEvent.unreadCount === 'number') {
+        setUnreadCount(syncEvent.unreadCount);
+      }
+      if (syncEvent.settled && readStatus !== 'all') {
+        void fetchNotifications(true, true);
+      }
+      return;
+    }
+
+    if (syncEvent.type === 'mark-all-read') {
+      const nowIso = new Date().toISOString();
+      setNotifications((current) => current.map((item) => ({
+        ...item,
+        isRead: true,
+        readAt: item.readAt || nowIso,
+      })));
+      setUnreadCount(typeof syncEvent.unreadCount === 'number' ? syncEvent.unreadCount : 0);
+      if (syncEvent.settled && readStatus !== 'all') {
+        void fetchNotifications(true, true);
+      }
+      return;
+    }
+
+    if (syncEvent.type === 'refresh') {
+      void fetchNotifications(syncEvent.silent ?? true, true);
+    }
+  }, [fetchNotifications, readStatus, syncEvent]);
 
   const groupedNotifications = useMemo(
     () => groupNotificationsByTime(notifications),
@@ -205,7 +253,7 @@ export default function AdminNotificationCenterPage({
   const finishMutation = async (message: string) => {
     toast.success(message);
     await Promise.all([
-      fetchNotifications(true),
+      fetchNotifications(true, true),
       Promise.resolve(onFeedChanged?.()),
     ]);
   };
@@ -256,37 +304,51 @@ export default function AdminNotificationCenterPage({
   const markAllRead = async () => {
     if (unreadCount === 0) return;
     setIsMutating(true);
-    const response = await NotificationService.markAllAsRead();
-    if (response.success) {
-      await finishMutation('All notifications marked as read.');
-    } else {
-      toast.error(response.message || 'Notifications could not be marked as read.');
+    try {
+      if (onMarkAllRead) {
+        await onMarkAllRead(false);
+        return;
+      }
+      const response = await NotificationService.markAllAsRead();
+      if (response.success) {
+        await finishMutation('All notifications marked as read.');
+      } else {
+        toast.error(response.message || 'Notifications could not be marked as read.');
+      }
+    } finally {
+      setIsMutating(false);
     }
-    setIsMutating(false);
   };
 
   const setOneReadStatus = async (notification: SystemNotification, isRead: boolean) => {
     const id = getNotificationId(notification);
     if (!id) return;
     setIsMutating(true);
-    const response = await NotificationService.setReadStatus(id, isRead);
-    if (response.success) {
-      setNotifications((current) => current.map((item) => (
-        getNotificationId(item) === id
-          ? { ...item, isRead, readAt: isRead ? new Date().toISOString() : null }
-          : item
-      )));
-      setUnreadCount((current) => Math.max(0, current + (isRead ? -1 : 1)));
-      await onFeedChanged?.();
-    } else {
-      toast.error(response.message || 'Notification status could not be updated.');
+    try {
+      if (onSetRead) {
+        await onSetRead(id, isRead);
+        return;
+      }
+      const response = await NotificationService.setReadStatus(id, isRead);
+      if (response.success) {
+        setNotifications((current) => current.map((item) => (
+          getNotificationId(item) === id
+            ? { ...item, isRead, readAt: isRead ? new Date().toISOString() : null }
+            : item
+        )));
+        setUnreadCount((current) => Math.max(0, current + (isRead ? -1 : 1)));
+        await onFeedChanged?.();
+      } else {
+        toast.error(response.message || 'Notification status could not be updated.');
+      }
+    } finally {
+      setIsMutating(false);
     }
-    setIsMutating(false);
   };
 
   const openNotification = async (notification: SystemNotification) => {
     await onOpenNotification(notification);
-    await onFeedChanged?.();
+    if (!onSetRead) await onFeedChanged?.();
   };
 
   const hasFilters = Boolean(
@@ -321,7 +383,12 @@ export default function AdminNotificationCenterPage({
           <button
             type="button"
             className="anc-page-button anc-page-button--secondary"
-            onClick={() => fetchNotifications()}
+            onClick={() => {
+              void Promise.all([
+                fetchNotifications(false, true),
+                Promise.resolve(onFeedChanged?.()),
+              ]);
+            }}
             disabled={isLoading}
           >
             <RefreshCw className={isLoading ? 'anc-spin' : ''} size={16} aria-hidden />

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Bell,
@@ -16,8 +16,10 @@ import {
   getAbsoluteNotificationTime,
   getGroupCount,
   getNotificationActionLabel,
+  getNotificationDate,
   getNotificationDateTime,
   getNotificationId,
+  getNotificationLink,
   getNotificationSeverity,
   getNotificationSource,
   getRelativeNotificationTime,
@@ -45,6 +47,17 @@ interface AdminNotificationBellProps {
   onRetry?: () => Promise<unknown> | unknown;
   contentClassName?: string;
   onOpenChange?: (open: boolean) => void;
+  /** 'preview' renders the streamlined Admin header popover (latest 5, no tabs). */
+  variant?: 'default' | 'preview';
+  maxItems?: number;
+  /** True when the user is currently on the full Notifications page. */
+  isActive?: boolean;
+  /** Unresolved critical count for urgent cue & header summary in preview mode. */
+  criticalCount?: number;
+  /** Unresolved action-required count for urgent cue & header summary in preview mode. */
+  actionRequiredCount?: number;
+  /** Closing trigger value (e.g. current pathname + search) to close on route change. */
+  closeSignal?: string;
 }
 
 const FLYOUT_TABS: Array<{ id: NotificationFlyoutTab; label: string }> = [
@@ -76,18 +89,62 @@ export default function AdminNotificationBell({
   onRetry,
   contentClassName = '',
   onOpenChange,
+  variant = 'default',
+  maxItems,
+  isActive = false,
+  criticalCount,
+  actionRequiredCount,
+  closeSignal,
 }: AdminNotificationBellProps) {
   const [open, setOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<NotificationFlyoutTab>('all');
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isMarkingAll, setIsMarkingAll] = useState(false);
   const [pendingIds, setPendingIds] = useState<Set<string>>(new Set());
   const [announcement, setAnnouncement] = useState('');
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const lastCloseSignalRef = useRef(closeSignal);
+
+  const isPreview = variant === 'preview';
+  const itemLimit = maxItems ?? (isPreview ? 5 : 20);
+  const retryHandler = onRetry || onRefresh;
+
+  useEffect(() => {
+    if (closeSignal === lastCloseSignalRef.current) return;
+    lastCloseSignalRef.current = closeSignal;
+    setOpen(false);
+  }, [closeSignal]);
 
   const unreadCount = unreadCountProp ?? notifications.filter((item) => !item.isRead).length;
   const hasUnreadCritical = notifications.some(
     (item) => !item.isRead && getNotificationSeverity(item) === 'critical',
   );
+  const resolvedCriticalCount = useMemo(
+    () => criticalCount ?? notifications.filter(
+      (item) => !item.isResolved && getNotificationSeverity(item) === 'critical',
+    ).length,
+    [criticalCount, notifications],
+  );
+  const resolvedActionRequiredCount = useMemo(
+    () => actionRequiredCount ?? notifications.filter(
+      (item) => !item.isResolved && isNotificationActionRequired(item),
+    ).length,
+    [actionRequiredCount, notifications],
+  );
+  const urgentParts = useMemo(() => {
+    const parts: string[] = [];
+    if (resolvedCriticalCount > 0) parts.push(`${resolvedCriticalCount.toLocaleString()} critical`);
+    if (resolvedActionRequiredCount > 0) {
+      parts.push(`${resolvedActionRequiredCount.toLocaleString()} action required`);
+    }
+    return parts;
+  }, [resolvedActionRequiredCount, resolvedCriticalCount]);
+  const showUrgentDot = isPreview && unreadCount === 0 && urgentParts.length > 0;
+  const triggerAriaLabel = unreadCount > 0
+    ? `Notifications, ${unreadCount} unread`
+    : showUrgentDot
+      ? `Notifications, all read, ${urgentParts.join(', ')}`
+      : 'Notifications';
 
   const tabCounts = useMemo(() => ({
     all: notifications.length,
@@ -96,13 +153,17 @@ export default function AdminNotificationBell({
     system: notifications.filter((item) => matchesFlyoutTab(item, 'system')).length,
   }), [notifications]);
 
-  const visibleNotifications = useMemo(
-    () => notifications.filter((item) => matchesFlyoutTab(item, activeTab)).slice(0, 20),
-    [activeTab, notifications],
-  );
+  const visibleNotifications = useMemo(() => {
+    if (isPreview) {
+      return [...notifications]
+        .sort((a, b) => getNotificationDate(b).getTime() - getNotificationDate(a).getTime())
+        .slice(0, itemLimit);
+    }
+    return notifications.filter((item) => matchesFlyoutTab(item, activeTab)).slice(0, itemLimit);
+  }, [activeTab, isPreview, itemLimit, notifications]);
   const groupedNotifications = useMemo(
-    () => groupNotificationsByTime(visibleNotifications),
-    [visibleNotifications],
+    () => (isPreview ? { Now: [], Today: [], Earlier: [] } : groupNotificationsByTime(visibleNotifications)),
+    [isPreview, visibleNotifications],
   );
 
   const handleOpenChange = async (nextOpen: boolean) => {
@@ -144,12 +205,18 @@ export default function AdminNotificationBell({
   };
 
   const handleMarkAll = async () => {
-    const result = await onMarkAllRead();
-    setAnnouncement(
-      mutationFailed(result)
-        ? 'Notifications could not be updated.'
-        : 'All notifications marked as read.',
-    );
+    if (isMarkingAll || unreadCount === 0) return;
+    setIsMarkingAll(true);
+    try {
+      const result = await onMarkAllRead();
+      setAnnouncement(
+        mutationFailed(result)
+          ? 'Notifications could not be updated.'
+          : 'All notifications marked as read.',
+      );
+    } finally {
+      setIsMarkingAll(false);
+    }
   };
 
   const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -169,8 +236,10 @@ export default function AdminNotificationBell({
       <PopoverTrigger asChild>
         <button
           type="button"
-          className={`anc-bell-trigger anc-theme--${theme} ${hasUnreadCritical ? 'has-critical' : ''} ${className}`.trim()}
-          aria-label={unreadCount > 0 ? `Notifications, ${unreadCount} unread` : 'Notifications'}
+          className={`anc-bell-trigger anc-theme--${theme} ${hasUnreadCritical ? 'has-critical' : ''} ${isActive ? 'is-active' : ''} ${className}`.trim()}
+          aria-label={triggerAriaLabel}
+          title={showUrgentDot ? `${urgentParts.join(' · ')} (unresolved)` : undefined}
+          data-active={isActive ? 'true' : undefined}
           aria-haspopup="dialog"
           aria-expanded={open}
         >
@@ -179,6 +248,11 @@ export default function AdminNotificationBell({
             <span className="anc-bell-badge" aria-hidden>
               {unreadCount > 99 ? '99+' : unreadCount}
             </span>
+          ) : showUrgentDot ? (
+            <span
+              className={`anc-bell-urgent-dot ${resolvedCriticalCount > 0 ? 'is-critical' : 'is-warning'}`}
+              aria-hidden
+            />
           ) : null}
           {hasUnreadCritical ? <span className="anc-bell-critical-ring" aria-hidden /> : null}
         </button>
@@ -188,7 +262,7 @@ export default function AdminNotificationBell({
         align="end"
         sideOffset={10}
         collisionPadding={12}
-        className={`anc-flyout anc-theme--${theme} ${contentClassName}`.trim()}
+        className={`anc-flyout anc-theme--${theme} ${isPreview ? 'anc-flyout--preview' : ''} ${contentClassName}`.trim()}
         role="dialog"
         aria-labelledby="anc-flyout-title"
         aria-describedby="anc-flyout-summary"
@@ -196,83 +270,109 @@ export default function AdminNotificationBell({
         <span className="anc-sr-only" aria-live="polite">{announcement}</span>
 
         <header className="anc-flyout-header">
-          <div>
+          <div className="anc-flyout-header-text">
             <div className="anc-flyout-heading-row">
               <h2 id="anc-flyout-title">Notifications</h2>
-              {isRefreshing ? <LoaderCircle className="anc-spin" size={14} aria-label="Refreshing" /> : null}
+              {isRefreshing && notifications.length > 0 ? <LoaderCircle className="anc-spin" size={14} aria-label="Refreshing" /> : null}
             </div>
             <p id="anc-flyout-summary">
-              {unreadCount > 0 ? `${unreadCount.toLocaleString()} unread updates` : 'You’re all caught up'}
+              {isPreview ? (
+                <>
+                  <span>
+                    {unreadCount > 0
+                      ? `${unreadCount.toLocaleString()} unread`
+                      : urgentParts.length > 0
+                        ? 'All read'
+                        : 'All caught up'}
+                  </span>
+                  {urgentParts.length > 0 ? (
+                    <>
+                      <span aria-hidden> · </span>
+                      <span className={`anc-summary-urgent ${resolvedCriticalCount > 0 ? 'anc-summary-urgent--critical' : 'anc-summary-urgent--warning'}`}>
+                        {urgentParts.join(' · ')}
+                      </span>
+                    </>
+                  ) : null}
+                </>
+              ) : (
+                unreadCount > 0 ? `${unreadCount.toLocaleString()} unread updates` : 'You’re all caught up'
+              )}
             </p>
           </div>
           <button
             type="button"
             className="anc-text-action"
             onClick={handleMarkAll}
-            disabled={unreadCount === 0}
+            disabled={unreadCount === 0 || isMarkingAll}
+            aria-label="Mark all read"
+            title="Mark all read"
           >
-            <CheckCheck size={15} aria-hidden />
-            Mark all read
+            {isMarkingAll
+              ? <LoaderCircle className="anc-spin" size={14} aria-hidden />
+              : <CheckCheck size={15} aria-hidden />}
+            <span>{isMarkingAll ? 'Marking…' : 'Mark all read'}</span>
           </button>
         </header>
 
-        <div className="anc-flyout-tabs" role="tablist" aria-label="Notification filters">
-          {FLYOUT_TABS.map((tab, index) => (
-            <button
-              key={tab.id}
-              ref={(node) => { tabRefs.current[index] = node; }}
-              type="button"
-              role="tab"
-              id={`anc-tab-${tab.id}`}
-              aria-selected={activeTab === tab.id}
-              aria-controls="anc-flyout-tabpanel"
-              tabIndex={activeTab === tab.id ? 0 : -1}
-              className={activeTab === tab.id ? 'is-active' : ''}
-              onClick={() => setActiveTab(tab.id)}
-              onKeyDown={(event) => handleTabKeyDown(event, index)}
-            >
-              <span>{tab.label}</span>
-              {tabCounts[tab.id] > 0 ? <small>{tabCounts[tab.id] > 99 ? '99+' : tabCounts[tab.id]}</small> : null}
-            </button>
-          ))}
-        </div>
+        {!isPreview ? (
+          <div className="anc-flyout-tabs" role="tablist" aria-label="Notification filters">
+            {FLYOUT_TABS.map((tab, index) => (
+              <button
+                key={tab.id}
+                ref={(node) => { tabRefs.current[index] = node; }}
+                type="button"
+                role="tab"
+                id={`anc-tab-${tab.id}`}
+                aria-selected={activeTab === tab.id}
+                aria-controls="anc-flyout-tabpanel"
+                tabIndex={activeTab === tab.id ? 0 : -1}
+                className={activeTab === tab.id ? 'is-active' : ''}
+                onClick={() => setActiveTab(tab.id)}
+                onKeyDown={(event) => handleTabKeyDown(event, index)}
+              >
+                <span>{tab.label}</span>
+                {tabCounts[tab.id] > 0 ? <small>{tabCounts[tab.id] > 99 ? '99+' : tabCounts[tab.id]}</small> : null}
+              </button>
+            ))}
+          </div>
+        ) : null}
 
         <div
-          id="anc-flyout-tabpanel"
-          role="tabpanel"
-          aria-labelledby={`anc-tab-${activeTab}`}
+          id={isPreview ? 'anc-flyout-preview-list' : 'anc-flyout-tabpanel'}
+          role={isPreview ? 'region' : 'tabpanel'}
+          aria-labelledby={isPreview ? 'anc-flyout-title' : `anc-tab-${activeTab}`}
           className="anc-flyout-list"
         >
           {error && notifications.length > 0 ? (
-            <div className="mx-3 mt-3 flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800" role="status">
+            <div className="anc-flyout-inline-error" role="status">
               <span>Showing saved updates. Refresh failed.</span>
-              {onRetry ? (
-                <button type="button" className="font-bold text-amber-900 underline" onClick={() => { void onRetry(); }}>
+              {retryHandler ? (
+                <button type="button" onClick={() => { void retryHandler(); }}>
                   Retry
                 </button>
               ) : null}
             </div>
           ) : null}
           {loading && notifications.length === 0 ? (
-            <div className="space-y-3 p-4" role="status" aria-label="Loading notifications">
+            <div className="anc-flyout-skeleton" role="status" aria-label="Loading notifications">
               {[0, 1, 2, 3].map((item) => (
-                <div key={item} className="flex animate-pulse gap-3 rounded-xl border border-slate-100 p-3">
-                  <span className="h-9 w-9 shrink-0 rounded-xl bg-slate-100" />
-                  <span className="min-w-0 flex-1 space-y-2">
-                    <span className="block h-3 w-2/3 rounded bg-slate-100" />
-                    <span className="block h-2.5 w-full rounded bg-slate-100" />
-                    <span className="block h-2.5 w-1/3 rounded bg-slate-100" />
+                <div key={item} className="anc-flyout-skeleton-row">
+                  <span className="anc-flyout-skeleton-icon" />
+                  <span className="anc-flyout-skeleton-lines">
+                    <span className="is-title" />
+                    <span className="is-body" />
+                    <span className="is-meta" />
                   </span>
                 </div>
               ))}
             </div>
           ) : error && notifications.length === 0 ? (
             <div className="anc-empty anc-empty--flyout" role="alert">
-              <span className="anc-empty-icon"><Bell size={22} aria-hidden /></span>
+              <span className="anc-empty-icon anc-empty-icon--error"><Bell size={22} aria-hidden /></span>
               <strong>Notifications couldn&apos;t be loaded</strong>
               <p>{error}</p>
-              {onRetry ? (
-                <button type="button" className="anc-quick-action" onClick={() => { void onRetry(); }}>
+              {retryHandler ? (
+                <button type="button" className="anc-quick-action" onClick={() => { void retryHandler(); }}>
                   <RefreshCw size={13} aria-hidden />
                   Try again
                 </button>
@@ -281,8 +381,89 @@ export default function AdminNotificationBell({
           ) : visibleNotifications.length === 0 ? (
             <div className="anc-empty anc-empty--flyout">
               <span className="anc-empty-icon"><Check size={22} aria-hidden /></span>
-              <strong>{activeTab === 'all' ? 'You’re all caught up' : 'No notifications here'}</strong>
-              <p>{activeTab === 'all' ? 'No notifications need your attention right now.' : `There are no ${FLYOUT_TABS.find((tab) => tab.id === activeTab)?.label.toLowerCase()} notifications.`}</p>
+              <strong>{isPreview ? 'All caught up' : activeTab === 'all' ? 'You’re all caught up' : 'No notifications here'}</strong>
+              <p>{isPreview ? 'No notifications yet.' : activeTab === 'all' ? 'No notifications need your attention right now.' : `There are no ${FLYOUT_TABS.find((tab) => tab.id === activeTab)?.label.toLowerCase()} notifications.`}</p>
+            </div>
+          ) : isPreview ? (
+            <div className="anc-preview-list">
+              {visibleNotifications.map((notification) => {
+                const id = getNotificationId(notification);
+                const severity = getNotificationSeverity(notification);
+                const groupCount = getGroupCount(notification);
+                const isPending = pendingIds.has(id);
+                const hasContextualAction = Boolean(
+                  notification.action?.label?.trim() || getNotificationLink(notification),
+                );
+                return (
+                  <article
+                    key={id}
+                    className={`anc-flyout-item anc-flyout-item--preview ${notification.isRead ? 'is-read' : 'is-unread'} anc-notification--${severity}`}
+                    onClick={() => { void handleOpenNotification(notification); }}
+                  >
+                    <AdminNotificationIcon notification={notification} />
+                    <div className="anc-flyout-item-content">
+                      <div className="anc-flyout-item-title-row">
+                        <button
+                          type="button"
+                          className="anc-flyout-title-button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void handleOpenNotification(notification);
+                          }}
+                        >
+                          {notification.title}
+                        </button>
+                        {!notification.isRead ? <span className="anc-unread-dot" aria-label="Unread" /> : null}
+                      </div>
+                      <p>{notification.message}</p>
+                      <div className="anc-item-meta">
+                        <span>{getNotificationSource(notification)}</span>
+                        <span aria-hidden>•</span>
+                        <time
+                          dateTime={getNotificationDateTime(notification)}
+                          title={getAbsoluteNotificationTime(notification)}
+                        >
+                          {getRelativeNotificationTime(notification)}
+                        </time>
+                      </div>
+                      <div className="anc-item-actions anc-item-actions--preview">
+                        <NotificationSeverityPill severity={severity} />
+                        {groupCount > 1 ? <span className="anc-group-count">{groupCount} related</span> : null}
+                        {hasContextualAction ? (
+                          <button
+                            type="button"
+                            className="anc-quick-action"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              void handleOpenNotification(notification);
+                            }}
+                          >
+                            {getNotificationActionLabel(notification)}
+                            <ExternalLink size={12} aria-hidden />
+                          </button>
+                        ) : null}
+                        {!notification.isResolved ? (
+                          <button
+                            type="button"
+                            className="anc-preview-read-btn"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              void handleSetRead(notification, !notification.isRead);
+                            }}
+                            disabled={isPending}
+                            aria-label={`Mark “${notification.title}” as ${notification.isRead ? 'unread' : 'read'}`}
+                          >
+                            {isPending ? <LoaderCircle className="anc-spin" size={11} aria-hidden /> : null}
+                            {notification.isRead ? 'Mark unread' : 'Mark read'}
+                          </button>
+                        ) : (
+                          <span className="anc-preview-resolved">Resolved</span>
+                        )}
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
             </div>
           ) : (
             NOTIFICATION_TIME_GROUPS.map((group) => {
@@ -342,7 +523,10 @@ export default function AdminNotificationBell({
                             <button
                               type="button"
                               className="anc-read-toggle"
-                              onClick={() => handleSetRead(notification, !notification.isRead)}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                void handleSetRead(notification, !notification.isRead);
+                              }}
                               disabled={isPending}
                               aria-label={`Mark “${notification.title}” as ${notification.isRead ? 'unread' : 'read'}`}
                               title={notification.isRead ? 'Mark as unread' : 'Mark as read'}

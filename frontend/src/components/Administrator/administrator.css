@@ -729,6 +729,18 @@
   overflow: hidden;
 }
 
+/* Portaled outside .adminhub-root (z-index: 100) — match account dropdown stacking */
+.ah-notification-flyout {
+  z-index: 120;
+  width: min(400px, calc(100vw - 24px)) !important;
+}
+
+@media (max-width: 480px) {
+  .ah-notification-flyout {
+    width: calc(100vw - 16px) !important;
+  }
+}
+
 .ah-account-dropdown-header {
   padding: 16px 20px 14px;
 }

@@ -34,6 +34,14 @@ interface AdminTopBarProps {
   onSignOut: () => void;
   notifications: SystemNotification[];
   unreadNotificationsCount?: number;
+  notificationsLoading?: boolean;
+  notificationsError?: string | null;
+  criticalNotificationsCount?: number;
+  actionRequiredNotificationsCount?: number;
+  notificationsVariant?: 'default' | 'preview';
+  notificationsActive?: boolean;
+  notificationsContentClassName?: string;
+  closeNotificationsSignal?: string;
   onRefreshNotifications?: () => Promise<unknown> | unknown;
   onNotificationClick: (notification: SystemNotification) => Promise<unknown> | unknown;
   onSetNotificationRead: (id: string, isRead: boolean) => Promise<unknown> | unknown;
@@ -81,6 +89,14 @@ export default function AdminTopBar({
   onSignOut,
   notifications,
   unreadNotificationsCount,
+  notificationsLoading = false,
+  notificationsError = null,
+  criticalNotificationsCount,
+  actionRequiredNotificationsCount,
+  notificationsVariant = 'default',
+  notificationsActive = false,
+  notificationsContentClassName = '',
+  closeNotificationsSignal,
   onRefreshNotifications,
   onNotificationClick,
   onSetNotificationRead,
@@ -230,12 +246,27 @@ export default function AdminTopBar({
         <AdminNotificationBell
           notifications={notifications}
           unreadCount={unreadNotificationsCount}
+          loading={notificationsLoading}
+          error={notificationsError}
+          criticalCount={criticalNotificationsCount}
+          actionRequiredCount={actionRequiredNotificationsCount}
+          variant={notificationsVariant}
+          isActive={notificationsActive}
+          contentClassName={notificationsContentClassName}
+          closeSignal={closeNotificationsSignal}
+          onRetry={onRefreshNotifications}
           onRefresh={onRefreshNotifications}
           onSetRead={onSetNotificationRead}
           onMarkAllRead={onMarkAllNotificationsRead}
           onOpenNotification={onNotificationClick}
           onViewAll={onViewAllNotifications}
           onOpenSettings={onNotificationSettings}
+          onOpenChange={(open) => {
+            if (open) {
+              setProfileOpen(false);
+              setCommandOpen(false);
+            }
+          }}
           theme={theme}
         />
 

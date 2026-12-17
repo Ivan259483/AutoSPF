@@ -43,7 +43,12 @@ import { SupplierService } from '@/lib/supplier-service';
 import { InventoryService } from '@/lib/inventory-service-api';
 import { DetailService } from '@/lib/detail-service-api';
 import { PaymentService, type PendingPaymentsSummary } from '@/lib/payment-service';
-import { NotificationService, type SystemNotification } from '@/lib/notification-service';
+import {
+    NotificationService,
+    type NotificationFacets,
+    type NotificationSyncEvent,
+    type SystemNotification,
+} from '@/lib/notification-service';
 import { SettingsService } from '@/lib/settings-service';
 import { getPasswordPolicyError } from '@/lib/password-policy';
 import { fetchSlotsByDate, type SlotDetail } from '@/components/sales/calendar/calendarService';
@@ -292,8 +297,16 @@ export default function AdminDashboard() {
     const [activityLogs, setActivityLogs] = useState<ActivityLog[]>([]);
     const [notifications, setNotifications] = useState<SystemNotification[]>([]);
     const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
+    const [notificationFacets, setNotificationFacets] = useState<NotificationFacets>({});
+    const [notificationsLoading, setNotificationsLoading] = useState(true);
+    const [notificationsError, setNotificationsError] = useState<string | null>(null);
+    const [notificationSyncEvent, setNotificationSyncEvent] = useState<NotificationSyncEvent | null>(null);
+    const notificationsRef = useRef<SystemNotification[]>([]);
+    const unreadNotificationsCountRef = useRef(0);
+    const notificationsLoadedRef = useRef(false);
+    const notificationSyncSeqRef = useRef(0);
     const notificationIdsRef = useRef<Set<string>>(new Set());
-    const refreshNotificationsRef = useRef<(() => Promise<boolean>) | null>(null);
+    const refreshNotificationsRef = useRef<((options?: { fresh?: boolean }) => Promise<boolean>) | null>(null);
     const [settings, setSettings] = useState<BusinessSettings | null>(null);
     const [bookings, setBookings] = useState<Booking[]>([]);
     const [payments, setPayments] = useState<any[]>([]);
@@ -303,11 +316,20 @@ export default function AdminDashboard() {
     const [adminShellBulkLoaded, setAdminShellBulkLoaded] = useState(false);
     const socketRef = useRef<Socket | null>(null);
 
+    const emitNotificationSync = useCallback((event: Omit<NotificationSyncEvent, 'seq'>) => {
+        setNotificationSyncEvent({ ...event, seq: ++notificationSyncSeqRef.current });
+    }, []);
+
     useEffect(() => {
+        notificationsRef.current = notifications;
         notificationIdsRef.current = new Set(
             notifications.map((notification) => String(notification.id || notification._id || '')).filter(Boolean),
         );
     }, [notifications]);
+
+    useEffect(() => {
+        unreadNotificationsCountRef.current = unreadNotificationsCount;
+    }, [unreadNotificationsCount]);
 
     // Dynamic Analytics State
     const [dashboardStats, setDashboardStats] = useState({
@@ -605,9 +627,9 @@ export default function AdminDashboard() {
                         console.error('❌ [AdminDashboard] SettingsService.getSettings() failed:', e);
                         return { success: false, data: null, error: e.message };
                     }) : Promise.resolve({ success: false, data: null }),
-                    NotificationService.getNotifications().catch(e => {
+                    NotificationService.getNotifications({ limit: 50, archived: 'exclude' }).catch(e => {
                         console.error('❌ [AdminDashboard] NotificationService.getNotifications() failed:', e);
-                        return { success: false, data: [], unreadCount: 0, error: e.message };
+                        return { success: false, data: [], unreadCount: 0, message: e.message };
                     }),
                     canAccessReports ? ActivityService.getActivityLogs({ limit: 300 }).catch(e => {
                         console.error('❌ [AdminDashboard] ActivityService.getActivityLogs() failed:', e);
@@ -640,9 +662,20 @@ export default function AdminDashboard() {
                     }
                 }
                 if (notifyRes.success) {
-                    setNotifications(notifyRes.data);
-                    setUnreadNotificationsCount(notifyRes.unreadCount);
+                    setNotifications(Array.isArray(notifyRes.data) ? notifyRes.data : []);
+                    const nextUnread = Number(notifyRes.unreadCount || 0);
+                    setUnreadNotificationsCount(nextUnread);
+                    unreadNotificationsCountRef.current = nextUnread;
+                    if ('facets' in notifyRes && notifyRes.facets) setNotificationFacets(notifyRes.facets);
+                    setNotificationsError(null);
+                    if (notificationsLoadedRef.current) {
+                        emitNotificationSync({ type: 'refresh', silent: true });
+                    }
+                    notificationsLoadedRef.current = true;
+                } else {
+                    setNotificationsError(notifyRes.message || 'Failed to fetch notifications');
                 }
+                setNotificationsLoading(false);
                 if (activityRes.success) setActivityLogs(activityRes.data);
                 if (paymentsRes.success) {
                     setPayments(paymentsRes.data || []);
@@ -700,6 +733,7 @@ export default function AdminDashboard() {
         canAccessSettings,
         canAccessUsers,
         canViewSupplierData,
+        emitNotificationSync,
         isAdmin,
         needsServiceCatalogData,
         needsUserDirectory,
@@ -1093,6 +1127,7 @@ export default function AdminDashboard() {
 
         socket.on('admin:chat', (payload) => {
             upsertSocketNotification(payload, 'chat');
+            emitNotificationSync({ type: 'refresh', silent: true });
 
             if (speechSupported && payload?.message) {
                 speak(`New chat message. ${payload.message}`);
@@ -1106,7 +1141,8 @@ export default function AdminDashboard() {
                 toast.error(payload.message, { description: 'Critical operational notification' });
             }
 
-            void refreshNotificationsRef.current?.();
+            void refreshNotificationsRef.current?.({ fresh: true });
+            emitNotificationSync({ type: 'refresh', silent: true });
 
             // Sync bookings immediately when admin receives a booking-related notification
             if (payload?.type === 'booking') {
@@ -1114,11 +1150,48 @@ export default function AdminDashboard() {
             }
         });
 
+        socket.on('notification:state', (payload: any) => {
+            if (payload?.channel) return;
+            const targetId = String(payload?.id || '');
+            if (!targetId || typeof payload?.isRead !== 'boolean') return;
+            const nextIsRead = payload.isRead;
+            setNotifications((current) => current.map((item) => (
+                item._id === targetId || item.id === targetId
+                    ? { ...item, isRead: nextIsRead, readAt: payload.readAt ?? (nextIsRead ? new Date().toISOString() : null) }
+                    : item
+            )));
+            if (typeof payload.unreadCount === 'number') {
+                setUnreadNotificationsCount(payload.unreadCount);
+                unreadNotificationsCountRef.current = payload.unreadCount;
+            }
+            emitNotificationSync({
+                type: 'set-read',
+                id: targetId,
+                isRead: nextIsRead,
+                unreadCount: typeof payload.unreadCount === 'number' ? payload.unreadCount : undefined,
+                settled: true,
+            });
+        });
+
+        socket.on('notification:read-all', (payload: any) => {
+            if (payload?.channel || payload?.source) return;
+            const readAt = payload?.readAt || new Date().toISOString();
+            setNotifications((current) => current.map((item) => ({
+                ...item,
+                isRead: true,
+                readAt: item.readAt || readAt,
+            })));
+            const nextUnread = typeof payload?.unreadCount === 'number' ? payload.unreadCount : 0;
+            setUnreadNotificationsCount(nextUnread);
+            unreadNotificationsCountRef.current = nextUnread;
+            emitNotificationSync({ type: 'mark-all-read', unreadCount: nextUnread, settled: true });
+        });
+
         return () => {
             socket.disconnect();
             socketRef.current = null;
         };
-    }, [user, speechSupported, speak, fetchBookingsFromMongo]);
+    }, [user, speechSupported, speak, fetchBookingsFromMongo, emitNotificationSync]);
 
     const readLatestChatMessage = () => {
         if (!speechSupported) {
@@ -2022,16 +2095,31 @@ export default function AdminDashboard() {
     const detailers = users.filter((u) => u.role === SERVICE_STAFF_ROLE);
 
     // Notification handlers
-    const refreshNotificationFeed = useCallback(async (): Promise<boolean> => {
+    const refreshNotificationFeed = useCallback(async (
+        options?: { fresh?: boolean },
+    ): Promise<boolean> => {
+        if (!notificationsLoadedRef.current) setNotificationsLoading(true);
         try {
-            const res = await NotificationService.getNotifications({ limit: 50, archived: 'exclude' });
+            const res = await NotificationService.getNotifications(
+                { limit: 50, archived: 'exclude' },
+                { fresh: options?.fresh ?? true },
+            );
             if (res.success) {
                 setNotifications(Array.isArray(res.data) ? res.data : []);
-                setUnreadNotificationsCount(Number(res.unreadCount || 0));
+                const nextUnread = Number(res.unreadCount || 0);
+                setUnreadNotificationsCount(nextUnread);
+                unreadNotificationsCountRef.current = nextUnread;
+                if (res.facets) setNotificationFacets(res.facets);
+                setNotificationsError(null);
+                notificationsLoadedRef.current = true;
                 return true;
             }
-        } catch (error) {
+            setNotificationsError(res.message || 'Failed to refresh notifications');
+        } catch (error: any) {
             console.error('Failed to refresh notifications:', error);
+            setNotificationsError(error?.message || 'Failed to refresh notifications');
+        } finally {
+            setNotificationsLoading(false);
         }
         return false;
     }, []);
@@ -2044,28 +2132,65 @@ export default function AdminDashboard() {
     }, [refreshNotificationFeed]);
 
     const handleSetNotificationRead = useCallback(async (id: string, isRead: boolean): Promise<boolean> => {
+        const existing = notificationsRef.current.find((n) => n._id === id || n.id === id);
+        const wasRead = existing ? Boolean(existing.isRead) : !isRead;
+        const prevReadAt = existing?.readAt ?? null;
+        const changed = wasRead !== isRead;
+        const delta = isRead ? -1 : 1;
+
+        let optimisticUnread = unreadNotificationsCountRef.current;
+        if (changed) {
+            if (existing) {
+                const nextReadAt = isRead ? (prevReadAt || new Date().toISOString()) : null;
+                setNotifications(prev => prev.map(n => (
+                    n._id === id || n.id === id ? { ...n, isRead, readAt: nextReadAt } : n
+                )));
+            }
+            optimisticUnread = Math.max(0, unreadNotificationsCountRef.current + delta);
+            unreadNotificationsCountRef.current = optimisticUnread;
+            setUnreadNotificationsCount(optimisticUnread);
+            emitNotificationSync({ type: 'set-read', id, isRead, unreadCount: optimisticUnread, settled: false });
+        }
+
+        const rollback = (message?: string) => {
+            if (changed) {
+                if (existing) {
+                    setNotifications(prev => prev.map(n => (
+                        n._id === id || n.id === id ? { ...n, isRead: wasRead, readAt: prevReadAt } : n
+                    )));
+                }
+                const revertedUnread = Math.max(0, unreadNotificationsCountRef.current - delta);
+                unreadNotificationsCountRef.current = revertedUnread;
+                setUnreadNotificationsCount(revertedUnread);
+                emitNotificationSync({ type: 'set-read', id, isRead: wasRead, unreadCount: revertedUnread, settled: true });
+            }
+            toast.error(message || 'Notification status could not be updated.');
+        };
+
         try {
             const res = await NotificationService.setReadStatus(id, isRead);
-            if (!res.success) return false;
+            if (!res.success) {
+                rollback(res.message);
+                return false;
+            }
 
-            setNotifications(prev => prev.map(n => n._id === id || n.id === id ? {
-                ...n,
-                isRead,
-                readAt: isRead ? (n.readAt || new Date().toISOString()) : null,
-            } : n));
-
+            let serverUnread = optimisticUnread;
             if (typeof res.unreadCount === 'number') {
-                setUnreadNotificationsCount(res.unreadCount);
+                serverUnread = res.unreadCount;
             } else {
                 const countResponse = await NotificationService.getUnreadCount();
-                if (countResponse.success) setUnreadNotificationsCount(countResponse.unreadCount);
+                if (countResponse.success) serverUnread = countResponse.unreadCount;
             }
+            unreadNotificationsCountRef.current = serverUnread;
+            setUnreadNotificationsCount(serverUnread);
+            emitNotificationSync({ type: 'set-read', id, isRead, unreadCount: serverUnread, settled: true });
             return true;
-        } catch (error) {
+        } catch (error: any) {
             console.error(`Failed to mark notification as ${isRead ? 'read' : 'unread'}:`, error);
+            rollback(error?.message);
             return false;
         }
-    }, []);
+    }, [emitNotificationSync]);
 
     const handleMarkAsRead = useCallback(
         (id: string) => handleSetNotificationRead(id, true),
@@ -2073,25 +2198,46 @@ export default function AdminDashboard() {
     );
 
     const handleMarkAllRead = useCallback(async (silent: boolean = false): Promise<boolean> => {
+        if (unreadNotificationsCountRef.current === 0) return true;
+        const prevNotifications = notificationsRef.current;
+        const prevUnread = unreadNotificationsCountRef.current;
+        const nowIso = new Date().toISOString();
+
+        setNotifications(prev => prev.map(n => ({
+            ...n,
+            isRead: true,
+            readAt: n.readAt || nowIso,
+        })));
+        unreadNotificationsCountRef.current = 0;
+        setUnreadNotificationsCount(0);
+        emitNotificationSync({ type: 'mark-all-read', unreadCount: 0, settled: false });
+
+        const rollback = (message?: string) => {
+            setNotifications(prevNotifications);
+            unreadNotificationsCountRef.current = prevUnread;
+            setUnreadNotificationsCount(prevUnread);
+            emitNotificationSync({ type: 'refresh', silent: true });
+            toast.error(message || 'Failed to mark all as read');
+        };
+
         try {
             const res = await NotificationService.markAllAsRead();
             if (res.success) {
-                setNotifications(prev => prev.map(n => ({
-                    ...n,
-                    isRead: true,
-                    readAt: n.readAt || new Date().toISOString(),
-                })));
-                setUnreadNotificationsCount(0);
+                const serverUnread = typeof res.unreadCount === 'number' ? res.unreadCount : 0;
+                unreadNotificationsCountRef.current = serverUnread;
+                setUnreadNotificationsCount(serverUnread);
+                emitNotificationSync({ type: 'mark-all-read', unreadCount: serverUnread, settled: true });
                 if (!silent) {
                     toast.success('All notifications marked as read');
                 }
                 return true;
             }
-        } catch (error) {
-            toast.error('Failed to mark all as read');
+            rollback(res.message);
+        } catch (error: any) {
+            rollback(error?.message);
         }
         return false;
-    }, []);
+    }, [emitNotificationSync]);
 
     // Settings handlers
     const handleSaveSettings = async (updatedSettings?: Partial<BusinessSettings>) => {
@@ -2298,6 +2444,10 @@ export default function AdminDashboard() {
                     directoryBulkLoaded={adminShellBulkLoaded}
                     notificationFeed={notifications}
                     notificationUnreadCount={unreadNotificationsCount}
+                    notificationFacets={notificationFacets}
+                    notificationsLoading={notificationsLoading}
+                    notificationsError={notificationsError}
+                    notificationSyncEvent={notificationSyncEvent}
                     onRefreshNotificationFeed={refreshNotificationFeed}
                     onSetNotificationRead={handleSetNotificationRead}
                     onMarkAllNotificationsRead={handleMarkAllRead}

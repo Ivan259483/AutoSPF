@@ -22,11 +22,18 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import AdminTopBar from './AdminTopBar';
-import { NotificationService, type SystemNotification } from '@/lib/notification-service';
+import {
+  NotificationService,
+  type NotificationFacets,
+  type NotificationSyncEvent,
+  type SystemNotification,
+} from '@/lib/notification-service';
 import {
   getNotificationCategory,
   getNotificationId,
   getNotificationLink,
+  getNotificationSeverity,
+  isNotificationActionRequired,
 } from '@/lib/notification-presentation';
 import {
   Tooltip,
@@ -37,7 +44,7 @@ import {
 
 import { useAuth } from '@/contexts/AuthContext';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { getSafeUserRole, isServiceCatalogRole } from '@/lib/roles';
+import { getSafeUserRole, isServiceCatalogRole, isSettingsManagerRole } from '@/lib/roles';
 import { CalendarScheduleDnDProvider, useCalendarScheduleDnD } from '@/components/sales/calendar/CalendarScheduleDnDContext';
 import type { PendingPaymentsSummary } from '@/lib/payment-service';
 import {
@@ -86,9 +93,13 @@ interface Props {
   directoryBulkLoaded?: boolean;
   notificationFeed?: SystemNotification[];
   notificationUnreadCount?: number;
-  onRefreshNotificationFeed?: () => Promise<unknown> | unknown;
+  notificationFacets?: NotificationFacets;
+  notificationsLoading?: boolean;
+  notificationsError?: string | null;
+  notificationSyncEvent?: NotificationSyncEvent | null;
+  onRefreshNotificationFeed?: (options?: { fresh?: boolean }) => Promise<unknown> | unknown;
   onSetNotificationRead?: (id: string, isRead: boolean) => Promise<unknown> | unknown;
-  onMarkAllNotificationsRead?: () => Promise<unknown> | unknown;
+  onMarkAllNotificationsRead?: (silent?: boolean) => Promise<unknown> | unknown;
 }
 
 const SIDEBAR_WIDTH_EXPANDED = 248;
@@ -191,18 +202,22 @@ function buildNavTree(role: string): NavEntry[] {
     children: MANAGEMENT_CHILDREN,
   };
 
+  const isAdminPortalRole = role === 'administrator' || role === 'office_admin';
+
   const dashboardGroup: NavGroup = {
     type: 'group',
     id: 'dashboard',
     label: 'Dashboard',
     icon: LayoutDashboard,
-    children: [
-      { id: 'dashboard', label: 'Dashboard' },
-      { id: 'notifications', label: 'Notifications' },
-    ],
+    children: isAdminPortalRole
+      ? [{ id: 'dashboard', label: 'Dashboard' }]
+      : [
+          { id: 'dashboard', label: 'Dashboard' },
+          { id: 'notifications', label: 'Notifications' },
+        ],
   };
 
-  if (role === 'administrator' || role === 'office_admin') {
+  if (isAdminPortalRole) {
     return [
       dashboardGroup,
       {
@@ -320,6 +335,10 @@ function AdminHubPanelInner({
   directoryBulkLoaded = false,
   notificationFeed,
   notificationUnreadCount,
+  notificationFacets,
+  notificationsLoading,
+  notificationsError,
+  notificationSyncEvent,
   onRefreshNotificationFeed,
   onSetNotificationRead,
   onMarkAllNotificationsRead,
@@ -327,6 +346,7 @@ function AdminHubPanelInner({
   const location = useLocation();
   const currentRole = getSafeUserRole(currentUser?.role);
   const isQualityChecker = currentRole === 'staff_quality_checker';
+  const isAdminPortalRole = isSettingsManagerRole(currentRole);
   const hasSystemManagementAccess = canOpenSystemManagement(currentRole);
 
   const activePage = resolveAdminHubPage(location.search, isQualityChecker, hasSystemManagementAccess);
@@ -351,6 +371,13 @@ function AdminHubPanelInner({
   const [notifications, setNotifications] = useState<SystemNotification[]>(
     () => Array.isArray(notificationFeed) ? notificationFeed : [],
   );
+  const [localNotificationFacets, setLocalNotificationFacets] = useState<NotificationFacets>({});
+  const [localNotificationsLoading, setLocalNotificationsLoading] = useState(
+    () => !Array.isArray(notificationFeed),
+  );
+  const [localNotificationsError, setLocalNotificationsError] = useState<string | null>(null);
+  const [localNotificationSyncEvent, setLocalNotificationSyncEvent] = useState<NotificationSyncEvent | null>(null);
+  const localSyncSeqRef = useRef(0);
 
   const { logout } = useAuth();
   const navigate = useNavigate();
@@ -627,44 +654,69 @@ function AdminHubPanelInner({
     if (Array.isArray(notificationFeed)) setNotifications(notificationFeed);
   }, [notificationFeed]);
 
-  const refreshNotifications = useCallback(async () => {
+  const emitLocalNotificationSync = useCallback((event: Omit<NotificationSyncEvent, 'seq'>) => {
+    setLocalNotificationSyncEvent({ ...event, seq: ++localSyncSeqRef.current });
+  }, []);
+
+  const refreshNotifications = useCallback(async (fresh = true) => {
     if (onRefreshNotificationFeed) {
-      await onRefreshNotificationFeed();
+      await onRefreshNotificationFeed({ fresh });
       return;
     }
 
-    const response = await NotificationService.getNotifications({ limit: 50 });
+    const response = await NotificationService.getNotifications({ limit: 50, archived: 'exclude' }, { fresh });
     if (response.success && Array.isArray(response.data)) {
       setNotifications(response.data);
+      if (response.facets) setLocalNotificationFacets(response.facets);
+      setLocalNotificationsError(null);
+      emitLocalNotificationSync({ type: 'refresh', silent: true });
+    } else if (!response.success) {
+      setLocalNotificationsError(response.message || 'Notifications could not be loaded.');
     }
-  }, [onRefreshNotificationFeed]);
+    setLocalNotificationsLoading(false);
+  }, [emitLocalNotificationSync, onRefreshNotificationFeed]);
+
+  const handleRefreshNotificationsFresh = useCallback(
+    () => refreshNotifications(true),
+    [refreshNotifications],
+  );
 
   useEffect(() => {
-    void refreshNotifications();
+    if (!onRefreshNotificationFeed) {
+      void refreshNotifications(false);
+    }
     const interval = window.setInterval(() => {
-      if (document.visibilityState === 'visible') void refreshNotifications();
+      if (document.visibilityState === 'visible') void refreshNotifications(true);
     }, 45_000);
     return () => window.clearInterval(interval);
-  }, [refreshNotifications]);
+  }, [onRefreshNotificationFeed, refreshNotifications]);
 
   const handleSetNotificationRead = useCallback(async (id: string, isRead: boolean) => {
-    const result = onSetNotificationRead
-      ? await onSetNotificationRead(id, isRead)
-      : await NotificationService.setReadStatus(id, isRead);
-    if (result === false || (typeof result === 'object' && result && 'success' in result && !(result as { success?: boolean }).success)) {
-      return false;
+    if (onSetNotificationRead) {
+      const result = await onSetNotificationRead(id, isRead);
+      return !(result === false || (typeof result === 'object' && result && 'success' in result && !(result as { success?: boolean }).success));
     }
+
+    const result = await NotificationService.setReadStatus(id, isRead);
+    if (!result.success) return false;
     setNotifications((current) => current.map((item) => (
       getNotificationId(item) === id
         ? { ...item, isRead, readAt: isRead ? new Date().toISOString() : null }
         : item
     )));
+    emitLocalNotificationSync({
+      type: 'set-read',
+      id,
+      isRead,
+      unreadCount: typeof result.unreadCount === 'number' ? result.unreadCount : undefined,
+      settled: true,
+    });
     return true;
-  }, [onSetNotificationRead]);
+  }, [emitLocalNotificationSync, onSetNotificationRead]);
 
   const handleAdminNotificationClick = useCallback(
     async (notification: SystemNotification) => {
-      if (systemManagementBusy) return;
+      if (systemManagementBusy) return false;
       const id = getNotificationId(notification);
       if (id && !notification.isRead) await handleSetNotificationRead(id, true);
 
@@ -710,20 +762,26 @@ function AdminHubPanelInner({
     [handleSetNotificationRead, location.pathname, navigate, selectNavPage, systemManagementBusy],
   );
 
-  const handleMarkAllNotificationsRead = useCallback(async () => {
-    const result = onMarkAllNotificationsRead
-      ? await onMarkAllNotificationsRead()
-      : await NotificationService.markAllAsRead();
-    if (result === false || (typeof result === 'object' && result && 'success' in result && !(result as { success?: boolean }).success)) {
-      return false;
+  const handleMarkAllNotificationsRead = useCallback(async (silent = false) => {
+    if (onMarkAllNotificationsRead) {
+      const result = await onMarkAllNotificationsRead(silent);
+      return !(result === false || (typeof result === 'object' && result && 'success' in result && !(result as { success?: boolean }).success));
     }
+
+    const result = await NotificationService.markAllAsRead();
+    if (!result.success) return false;
     setNotifications((current) => current.map((item) => ({
       ...item,
       isRead: true,
       readAt: item.readAt || new Date().toISOString(),
     })));
+    emitLocalNotificationSync({
+      type: 'mark-all-read',
+      unreadCount: typeof result.unreadCount === 'number' ? result.unreadCount : 0,
+      settled: true,
+    });
     return true;
-  }, [onMarkAllNotificationsRead]);
+  }, [emitLocalNotificationSync, onMarkAllNotificationsRead]);
 
   const prefetchCustomerTracker =
     currentRole === 'office_admin' ||
@@ -752,10 +810,45 @@ function AdminHubPanelInner({
   );
 
   const collapsedNavPages = useMemo(() => flattenNavPages(navTree), [navTree]);
-  const commandPages = collapsedNavPages;
+  const commandPages = useMemo(() => {
+    if (!isAdminPortalRole || collapsedNavPages.some((page) => page.id === 'notifications')) {
+      return collapsedNavPages;
+    }
+    const notificationEntry = {
+      id: 'notifications',
+      label: 'Notifications',
+      icon: PAGE_ICONS.notifications,
+    };
+    const dashboardIndex = collapsedNavPages.findIndex((page) => page.id === 'dashboard');
+    if (dashboardIndex < 0) return [notificationEntry, ...collapsedNavPages];
+    return [
+      ...collapsedNavPages.slice(0, dashboardIndex + 1),
+      notificationEntry,
+      ...collapsedNavPages.slice(dashboardIndex + 1),
+    ];
+  }, [collapsedNavPages, isAdminPortalRole]);
   const sidebarUnreadCount = notificationUnreadCount
     ?? notifications.filter((notification) => !notification.isRead).length;
   const sidebarUnreadLabel = sidebarUnreadCount > 99 ? '99+' : String(sidebarUnreadCount);
+  const activeFacets = notificationFacets ?? localNotificationFacets;
+  const effectiveNotificationsLoading = notificationsLoading ?? localNotificationsLoading;
+  const effectiveNotificationsError = notificationsError ?? localNotificationsError;
+  const effectiveNotificationSyncEvent = notificationSyncEvent ?? localNotificationSyncEvent;
+  const criticalNotificationsCount = useMemo(() => {
+    if (activeFacets.severities && typeof activeFacets.severities === 'object') {
+      return Number(activeFacets.severities.critical || 0);
+    }
+    if (typeof activeFacets.critical === 'number') return activeFacets.critical;
+    return notifications.filter(
+      (item) => !item.isResolved && getNotificationSeverity(item) === 'critical',
+    ).length;
+  }, [activeFacets, notifications]);
+  const actionRequiredNotificationsCount = useMemo(() => {
+    if (typeof activeFacets.actionRequired === 'number') return activeFacets.actionRequired;
+    return notifications.filter(
+      (item) => !item.isResolved && isNotificationActionRequired(item),
+    ).length;
+  }, [activeFacets, notifications]);
 
   const incomingBookings = useMemo(() => (Array.isArray(bookings) ? bookings : []), [bookings]);
   const [dashboardBookings, setDashboardBookings] = useState<any[]>(incomingBookings);
@@ -1018,7 +1111,15 @@ function AdminHubPanelInner({
           onSignOut={handleSignOut}
           notifications={notifications}
           unreadNotificationsCount={notificationUnreadCount}
-          onRefreshNotifications={refreshNotifications}
+          notificationsLoading={effectiveNotificationsLoading}
+          notificationsError={effectiveNotificationsError}
+          criticalNotificationsCount={isAdminPortalRole ? criticalNotificationsCount : undefined}
+          actionRequiredNotificationsCount={isAdminPortalRole ? actionRequiredNotificationsCount : undefined}
+          notificationsVariant={isAdminPortalRole ? 'preview' : 'default'}
+          notificationsActive={isAdminPortalRole && activePage === 'notifications'}
+          notificationsContentClassName={isAdminPortalRole ? 'ah-notification-flyout' : undefined}
+          closeNotificationsSignal={isAdminPortalRole ? `${location.pathname}${location.search}` : undefined}
+          onRefreshNotifications={handleRefreshNotificationsFresh}
           onNotificationClick={handleAdminNotificationClick}
           onSetNotificationRead={handleSetNotificationRead}
           onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
@@ -1047,7 +1148,10 @@ function AdminHubPanelInner({
             {renderTabPanel('notifications', (
               <AdminNotificationCenterPage
                 onOpenNotification={handleAdminNotificationClick}
-                onFeedChanged={refreshNotifications}
+                onFeedChanged={handleRefreshNotificationsFresh}
+                onSetRead={handleSetNotificationRead}
+                onMarkAllRead={handleMarkAllNotificationsRead}
+                syncEvent={effectiveNotificationSyncEvent}
               />
             ))}
             {renderTabPanel('scheduling', (
