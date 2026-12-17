@@ -3,6 +3,7 @@ import Payment from '../models/payment.model.js';
 import User from '../models/user.model.js';
 import Vehicle from '../models/vehicle.model.js';
 import { timeOperation } from '../utils/performance.utils.js';
+import { decrypt } from '../utils/encryption.utils.js';
 import { isCustomerRole } from '../constants/roles.js';
 import {
   allocateAmountToServices,
@@ -515,19 +516,93 @@ const publicCustomer = (customer) => {
   return publicRow;
 };
 
-export const loadCustomerRegistry = async (query = {}) => {
+// Explicit projections keep customer analytics off multi-megabyte order media
+// (trackerStageMedia, paymentProofUrl, downpaymentProof) and payment proof
+// blobs (proofImage, statusHistory.proofImage). Keep User.phone and
+// Order.vehiclePlate decrypted manually because `.lean()` skips post('init').
+export const CUSTOMER_REGISTRY_USER_FIELDS =
+  '_id name email phone phoneNumber contactNumber mobileNumber role isDeleted archivedAt createdAt';
+export const CUSTOMER_REGISTRY_VEHICLE_FIELDS =
+  '_id customer year make model color plateNumber vehicleType';
+export const CUSTOMER_REGISTRY_ORDER_FIELDS =
+  '_id orderNumber bookingReference customer customerName customerPhone serviceType status ' +
+  'approvedAt cancelledAt arrivedAt qcCompletedAt bookingDate ' +
+  'vehicle vehicleYear vehicleMake vehicleModel vehicleColor vehiclePlate ' +
+  'serviceId serviceTotal totalPrice totalAmount items subtotal discountAmount taxVatAmount additionalFees ' +
+  'egressData.releaseTimestamp egressData.completedAt serviceProper.completedAt jobOrder.ingressDateTime';
+export const CUSTOMER_REGISTRY_PAYMENT_FIELDS =
+  '_id order customer status transactionType amount amountSubmitted amountVerified amountPaid ' +
+  'effectiveAt reviewedAt paidAt createdAt';
+export const CUSTOMER_DETAIL_PAYMENT_FIELDS =
+  `${CUSTOMER_REGISTRY_PAYMENT_FIELDS} invoiceId vehicle service method splitPayments ` +
+  'submittedAt updatedAt relatedPayment refundReason reviewReason reviewedBy staffAssigned ' +
+  'items grandTotal subtotal discountAmount taxVatAmount additionalFees downpayment ' +
+  'balanceRemaining receiptSnapshot';
+
+const hydrateLeanUser = (user) => (
+  user?.phone ? { ...user, phone: decrypt(user.phone) } : user
+);
+
+const buildPopulatedVehicleMap = (vehicles) => {
+  const map = new Map();
+  vehicles.forEach((vehicle) => {
+    const { customer: _customer, ...populated } = vehicle;
+    map.set(idOf(vehicle), populated);
+  });
+  return map;
+};
+
+const hydrateLeanOrder = (order, populatedVehicleMap) => {
+  const hasPlate = Boolean(order?.vehiclePlate);
+  const hasVehicleRef = Boolean(order?.vehicle);
+  if (!hasPlate && !hasVehicleRef) return order;
+  const next = { ...order };
+  if (hasPlate) next.vehiclePlate = decrypt(order.vehiclePlate);
+  if (hasVehicleRef) {
+    const vehicleId = idOf(order.vehicle);
+    // Match Mongoose `.populate()` behavior: missing/deleted refs resolve to null.
+    next.vehicle = (vehicleId && populatedVehicleMap.get(vehicleId)) || null;
+  }
+  return next;
+};
+
+const hydrateLeanDetailPayment = (payment) => {
+  if (!payment || (payment.method !== undefined && payment.downpayment !== undefined)) return payment;
+  return {
+    ...payment,
+    ...(payment.method === undefined ? { method: 'card' } : {}),
+    ...(payment.downpayment === undefined ? { downpayment: 0 } : {}),
+  };
+};
+
+export const loadCustomerRegistry = async (query = {}, options = {}) => {
+  const { req, res, includeTransactionDetails = false } = options;
+  const timing = { req, res };
   const range = parseReportingRange({
     range: query.range || '90d',
     from: query.from,
     to: query.to,
   });
-  const [users, vehicles, orders, payments] = await Promise.all([
-    User.find({}),
-    Vehicle.find({}),
-    Order.find().populate('vehicle', 'year make model color plateNumber vehicleType'),
-    Payment.find(),
+  const paymentFields = includeTransactionDetails
+    ? CUSTOMER_DETAIL_PAYMENT_FIELDS
+    : CUSTOMER_REGISTRY_PAYMENT_FIELDS;
+  const [rawUsers, vehicles, rawOrders, rawPayments] = await Promise.all([
+    timeOperation({ ...timing, kind: 'db', name: 'salesCustomers.users' }, () =>
+      User.find({}).select(CUSTOMER_REGISTRY_USER_FIELDS).lean()),
+    timeOperation({ ...timing, kind: 'db', name: 'salesCustomers.vehicles' }, () =>
+      Vehicle.find({}).select(CUSTOMER_REGISTRY_VEHICLE_FIELDS).lean()),
+    timeOperation({ ...timing, kind: 'db', name: 'salesCustomers.orders' }, () =>
+      Order.find().select(CUSTOMER_REGISTRY_ORDER_FIELDS).lean()),
+    timeOperation({ ...timing, kind: 'db', name: 'salesCustomers.payments' }, () =>
+      Payment.find().select(paymentFields).lean()),
   ]);
-  let registry = buildCustomerRegistryFromRecords({ users, vehicles, orders, payments, activityRange: range });
+  let registry = await timeOperation({ ...timing, kind: 'cpu', name: 'salesCustomers.aggregate' }, () => {
+    const populatedVehicleMap = buildPopulatedVehicleMap(vehicles);
+    const users = rawUsers.map(hydrateLeanUser);
+    const orders = rawOrders.map((order) => hydrateLeanOrder(order, populatedVehicleMap));
+    const payments = includeTransactionDetails ? rawPayments.map(hydrateLeanDetailPayment) : rawPayments;
+    return buildCustomerRegistryFromRecords({ users, vehicles, orders, payments, activityRange: range });
+  });
   const summaryBase = registry;
   const totalVerifiedSpend = roundMoney(summaryBase.reduce((sum, row) => sum + row.totalSpent, 0));
   const spenders = summaryBase.filter((row) => row.totalSpent > 0).length;
@@ -578,10 +653,14 @@ export const loadCustomerRegistry = async (query = {}) => {
   };
 };
 
-export const loadCustomerDetail = async (customerKey, query = {}) => {
+export const loadCustomerDetail = async (customerKey, options = {}) => {
   // Financial fields are always lifetime-based inside the registry builder; the
   // 90-day range is used only for the customer's activity/status classification.
-  const result = await loadCustomerRegistry({ range: '90d', limit: 100 });
+  const { req, res, includeTransactionDetails = false } = options;
+  const result = await loadCustomerRegistry(
+    { range: '90d', limit: 100 },
+    { req, res, includeTransactionDetails },
+  );
   const customer = result._registry.find((row) => row.customerKey === customerKey);
   if (!customer) {
     const error = new Error('Customer record not found.');
@@ -598,10 +677,11 @@ const paginate = (rows, query = {}) => {
   return { data: rows.slice((page - 1) * limit, page * limit), pagination: { page, limit, total, pages: Math.max(1, Math.ceil(total / limit)) } };
 };
 
-export const getCustomerOverview = async (customerKey) => publicCustomer(await loadCustomerDetail(customerKey));
+export const getCustomerOverview = async (customerKey, timing = {}) =>
+  publicCustomer(await loadCustomerDetail(customerKey, timing));
 
-export const getCustomerBookings = async (customerKey, query = {}) => {
-  const customer = await loadCustomerDetail(customerKey);
+export const getCustomerBookings = async (customerKey, query = {}, timing = {}) => {
+  const customer = await loadCustomerDetail(customerKey, timing);
   const paymentsByOrder = new Map();
   customer._payments.forEach((payment) => {
     const orderId = idOf(payment.order);
@@ -627,8 +707,8 @@ export const getCustomerBookings = async (customerKey, query = {}) => {
   return paginate(rows, query);
 };
 
-export const getCustomerTransactions = async (customerKey, query = {}) => {
-  const customer = await loadCustomerDetail(customerKey);
+export const getCustomerTransactions = async (customerKey, query = {}, timing = {}) => {
+  const customer = await loadCustomerDetail(customerKey, { ...timing, includeTransactionDetails: true });
   const orderMap = new Map(customer._orders.map((order) => [idOf(order), order]));
   const paymentsByOrder = new Map();
   customer._payments.forEach((payment) => {

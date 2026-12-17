@@ -34,7 +34,7 @@ export const downloadSalesAnalyticsCsv = async (req, res, next) => {
 
 export const getSalesCustomers = async (req, res, next) => {
   try {
-    const result = await loadCustomerRegistry(req.query || {});
+    const result = await loadCustomerRegistry(req.query || {}, { req, res });
     const { _registry, ...data } = result;
     void _registry;
     res.json({ success: true, ...data });
@@ -45,7 +45,7 @@ export const getSalesCustomers = async (req, res, next) => {
 
 export const getSalesCustomerOverview = async (req, res, next) => {
   try {
-    res.json({ success: true, data: await getCustomerOverview(req.params.customerKey) });
+    res.json({ success: true, data: await getCustomerOverview(req.params.customerKey, { req, res }) });
   } catch (error) {
     next(error);
   }
@@ -53,7 +53,7 @@ export const getSalesCustomerOverview = async (req, res, next) => {
 
 export const getSalesCustomerBookings = async (req, res, next) => {
   try {
-    const result = await getCustomerBookings(req.params.customerKey, req.query || {});
+    const result = await getCustomerBookings(req.params.customerKey, req.query || {}, { req, res });
     res.json({ success: true, ...result });
   } catch (error) {
     next(error);
@@ -62,7 +62,7 @@ export const getSalesCustomerBookings = async (req, res, next) => {
 
 export const getSalesCustomerTransactions = async (req, res, next) => {
   try {
-    const result = await getCustomerTransactions(req.params.customerKey, req.query || {});
+    const result = await getCustomerTransactions(req.params.customerKey, req.query || {}, { req, res });
     res.json({ success: true, ...result });
   } catch (error) {
     next(error);

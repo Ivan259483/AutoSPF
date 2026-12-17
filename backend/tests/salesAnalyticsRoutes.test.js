@@ -194,4 +194,131 @@ test('refund endpoint requires confirmation and is capped and idempotent', async
 test('customer accounts cannot access Sales/Admin analytics', async () => {
   const denied = await request('/api/sales-analytics/report?range=30d', { token: tokenFor(customer) });
   assert.equal(denied.response.status, 403);
+  const deniedCustomers = await request('/api/sales-analytics/customers?range=90d', { token: tokenFor(customer) });
+  assert.equal(deniedCustomers.response.status, 403);
+});
+
+test('customer registry decrypts lean PII, handles deleted vehicle refs, merges historical records, preserves refunds, and emits Server-Timing', async () => {
+  const token = tokenFor(sales);
+  const missingVehicleId = new mongoose.Types.ObjectId();
+  const deletedCustomerId = new mongoose.Types.ObjectId();
+
+  const encryptedUser = await User.create({
+    name: 'Encrypted Owner',
+    email: 'encrypted-owner@example.test',
+    role: 'customer',
+    phone: '+639171234567',
+    isActive: true,
+    isVerified: true,
+    status: 'active',
+  });
+  const orphanVehicleOrder = await Order.create({
+    orderNumber: 'ORPHAN-VEH-1',
+    bookingReference: 'ASPF-ORPHAN-1',
+    customer: encryptedUser._id,
+    customerName: encryptedUser.name,
+    vehicle: missingVehicleId,
+    vehiclePlate: 'NCR-9090',
+    vehicleYear: 2025,
+    vehicleMake: 'Honda',
+    vehicleModel: 'Civic',
+    serviceType: 'SPF 80 — Essential',
+    serviceTotal: 8_000,
+    totalPrice: 8_000,
+    status: 'confirmed',
+    approvedAt: new Date('2026-08-12T01:00:00.000Z'),
+  });
+  const historicalOrder = await Order.create({
+    orderNumber: 'HIST-ORD-1',
+    bookingReference: 'ASPF-HIST-1',
+    customer: deletedCustomerId,
+    customerName: 'Former Client',
+    customerPhone: '+639189998877',
+    vehiclePlate: 'OLD-1234',
+    vehicleMake: 'Toyota',
+    vehicleModel: 'Vios',
+    serviceType: 'SPF 80 — Essential',
+    serviceTotal: 5_000,
+    totalPrice: 5_000,
+    status: 'completed',
+    approvedAt: new Date('2026-08-11T01:00:00.000Z'),
+  });
+  // Insert a raw payment omitting method/downpayment to confirm lean schema-default parity
+  await Payment.collection.insertOne({
+    invoiceId: 'HIST-PAY-1',
+    order: historicalOrder._id,
+    customer: deletedCustomerId,
+    amount: 5_000,
+    amountSubmitted: 5_000,
+    amountVerified: 5_000,
+    transactionType: 'full_service_payment',
+    status: 'succeeded',
+    effectiveAt: new Date('2026-08-11T02:00:00.000Z'),
+    createdAt: new Date('2026-08-11T02:00:00.000Z'),
+    updatedAt: new Date('2026-08-11T02:00:00.000Z'),
+  });
+
+  const list = await request('/api/sales-analytics/customers?range=all&page=1&limit=50', { token });
+  assert.equal(list.response.status, 200);
+  const serverTiming = list.response.headers.get('server-timing') || '';
+  for (const metric of [
+    'db.salescustomers.users',
+    'db.salescustomers.vehicles',
+    'db.salescustomers.orders',
+    'db.salescustomers.payments',
+    'cpu.salescustomers.aggregate',
+  ]) {
+    assert.ok(serverTiming.includes(metric), `Missing Server-Timing metric: ${metric} (${serverTiming})`);
+  }
+
+  const ownerRow = list.body.data.find((row) => row.accountId === encryptedUser._id.toString());
+  assert.ok(ownerRow, 'Encrypted owner row should exist');
+  assert.equal(ownerRow.phone, '+639171234567');
+  assert.equal(ownerRow.vehicles.length, 1);
+  assert.equal(ownerRow.vehicles[0].plate, 'NCR-9090');
+  assert.notEqual(ownerRow.vehicles[0].id, missingVehicleId.toString());
+
+  const histRow = list.body.data.find((row) => row.recordType === 'historical');
+  assert.ok(histRow, 'Historical row should exist');
+  assert.equal(histRow.name, 'Former Client');
+  assert.equal(histRow.phone, '+639189998877');
+  assert.equal(histRow.vehicles[0].plate, 'OLD-1234');
+  assert.equal(histRow.totalSpent, 5_000);
+
+  const histTx = await request(`/api/sales-analytics/customers/${histRow.customerKey}/transactions`, { token });
+  assert.equal(histTx.response.status, 200);
+  assert.equal(histTx.body.data.length, 1);
+  assert.equal(histTx.body.data[0].method, 'card');
+  assert.equal(histTx.body.data[0].downpayment, 0);
+  assert.equal(histTx.body.data[0].vehiclePlate, 'OLD-1234');
+
+  // Verify the refunded customer from the previous test keeps exact refund ledger details
+  const refundedRow = list.body.data.find((row) => row.accountId === customer._id.toString());
+  assert.ok(refundedRow);
+  assert.equal(refundedRow.refunds, 500);
+  assert.equal(refundedRow.totalSpent, 0);
+  const refundedTx = await request(`/api/sales-analytics/customers/${refundedRow.customerKey}/transactions`, { token });
+  assert.equal(refundedTx.response.status, 200);
+  assert.equal(refundedTx.body.data.length, 3);
+  assert.ok(refundedTx.body.data.some((tx) => tx.transactionType === 'refund' && tx.signedAmount === -200 && tx.refundReason === 'Approved customer adjustment'));
+  assert.ok(refundedTx.body.data.some((tx) => tx.transactionType === 'refund' && tx.signedAmount === -300 && tx.refundReason === 'Refund the full remaining balance'));
+
+  // Also confirm a transaction on the orphan-vehicle order exposes order.vehicle === null (matching .populate())
+  await Payment.create({
+    invoiceId: 'ORPHAN-PAY-1',
+    order: orphanVehicleOrder._id,
+    customer: encryptedUser._id,
+    amount: 500,
+    amountSubmitted: 500,
+    amountVerified: 500,
+    transactionType: 'reservation_fee',
+    status: 'succeeded',
+    method: 'cash',
+    provider: 'pos',
+    effectiveAt: new Date('2026-08-12T02:00:00.000Z'),
+  });
+  const ownerTx = await request(`/api/sales-analytics/customers/${ownerRow.customerKey}/transactions`, { token });
+  assert.equal(ownerTx.response.status, 200);
+  assert.equal(ownerTx.body.data[0].order.vehicle, null);
+  assert.equal(ownerTx.body.data[0].vehiclePlate, 'NCR-9090');
 });
