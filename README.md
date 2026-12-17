@@ -4,7 +4,8 @@ AutoSPF+ is a full-stack automotive service management platform for detailing, p
 
 ## Live Demo
 
-Primary: https://autospf.shop  
+Primary: https://autospf.site
+
 ## Features
 
 - **Booking and scheduling**: Customer booking flow, availability handling, and service appointment management.

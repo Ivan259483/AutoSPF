@@ -1,4 +1,5 @@
 import React from 'react';
+import { getPublicAppUrl } from '../config/publicApp.js';
 import {
   Html, Head, Body, Container, Section, Text, Heading,
   Hr, Font, Preview, Tailwind, Button,
@@ -71,7 +72,7 @@ export function WelcomeEmail({ name }) {
 
               <Section className="text-center mt-6">
                 <Button
-                  href="https://autospf.shop/login"
+                  href={`${getPublicAppUrl()}/login`}
                   style={{
                     background: 'linear-gradient(135deg, #f59e0b, #d97706)',
                     color: '#000', fontWeight: '700', fontSize: '15px',

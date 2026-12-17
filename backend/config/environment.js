@@ -87,6 +87,8 @@ export const config = {
     const raw = process.env.CORS_ORIGIN;
 
     const productionOrigins = [
+      'https://autospf.site',
+      'https://www.autospf.site',
       'https://autospf.shop',
       'https://www.autospf.shop',
       // Capacitor iOS uses this app-scoped WebView origin; it is not a network

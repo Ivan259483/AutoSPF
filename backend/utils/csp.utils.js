@@ -33,6 +33,8 @@ const getInlineSourceHashes = (filePath) => {
 
 const productionFrameAncestors = [
   "'self'",
+  'https://autospf.site',
+  'https://www.autospf.site',
   'https://autospf.shop',
   'https://www.autospf.shop',
 ];

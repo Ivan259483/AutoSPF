@@ -54,6 +54,8 @@ test('AI scan rejection requires authentication', async () => {
 
 test('authenticated API CORS reflects only exact web and Capacitor origins', async () => {
   for (const allowedOrigin of [
+    'https://autospf.site',
+    'https://www.autospf.site',
     'https://www.autospf.shop',
     'https://autospf.shop',
     'capacitor://localhost',
@@ -111,7 +113,7 @@ test('AR HTML receives route-specific CSP and only WebAR is cross-origin frameab
   const webAr = await request('/webar/index.html');
   assert.equal(webAr.status, 200);
   const webArCsp = webAr.headers.get('content-security-policy') || '';
-  assert.match(webArCsp, /frame-ancestors 'self' https:\/\/autospf\.shop https:\/\/www\.autospf\.shop/);
+  assert.match(webArCsp, /frame-ancestors 'self' https:\/\/autospf\.site https:\/\/www\.autospf\.site https:\/\/autospf\.shop https:\/\/www\.autospf\.shop/);
   assert.match(webArCsp, /script-src [^;]*sha256-/);
   assert.doesNotMatch(webArCsp, /script-src [^;]*'unsafe-inline'/);
   assert.equal(webAr.headers.get('x-frame-options'), null);
@@ -185,6 +187,13 @@ const rawWebSocketStatus = (browserOrigin) => new Promise((resolve, reject) => {
 });
 
 test('WebSocket upgrade rejects unauthorized browser origins', async () => {
-  assert.match(await rawWebSocketStatus('https://www.autospf.shop'), / 101 /);
+  for (const allowedOrigin of [
+    'https://autospf.site',
+    'https://www.autospf.site',
+    'https://www.autospf.shop',
+    'capacitor://localhost',
+  ]) {
+    assert.match(await rawWebSocketStatus(allowedOrigin), / 101 /);
+  }
   assert.match(await rawWebSocketStatus('https://evil.example'), / 4(?:00|03) /);
 });

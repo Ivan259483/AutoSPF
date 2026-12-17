@@ -1,4 +1,5 @@
 import { inclusiveVatEnabled, inclusiveVatUnavailable } from '../config/posPricing.js';
+import { getPublicAppUrl } from '../config/publicApp.js';
 import { requireVehiclePricing } from '../services/vehicleIntelligence.service.js';
 import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
@@ -3795,7 +3796,7 @@ export const updateOrderProgress = async (req, res, next) => {
               customerName: customer.name || 'Valued Customer',
               serviceName: service?.name || 'Premium Detailing',
               vehicleInfo: `${order.vehicleYear || ''} ${order.vehicleMake || ''} ${order.vehicleModel || ''}`.trim() || 'Your Vehicle',
-              ratingLink: `${process.env.FRONTEND_URL || 'https://autospf.com'}/dashboard?rating=${order._id}`
+              ratingLink: `${getPublicAppUrl()}/dashboard?rating=${order._id}`
             });
           }
         }

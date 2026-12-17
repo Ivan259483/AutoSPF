@@ -6,6 +6,7 @@ import { Resend } from 'resend';
 import nodemailer from 'nodemailer';
 import crypto from 'crypto';
 import { config } from '../config/environment.js';
+import { getPublicAppUrl } from '../config/publicApp.js';
 
 const FROM_NAME = process.env.EMAIL_FROM_NAME || 'AutoSPF+';
 const FROM_EMAIL = (
@@ -134,23 +135,11 @@ function createSmtpTransporter() {
   });
 }
 
-/** Public site URL for links in emails (never localhost in production if unset). */
-function getAppPublicUrl() {
-  const explicit = process.env.CLIENT_URL || process.env.FRONTEND_URL || process.env.PUBLIC_APP_URL;
-  if (explicit) return String(explicit).replace(/\/$/, '');
-  const cors = process.env.CORS_ORIGIN;
-  if (cors && typeof cors === 'string' && cors.trim() && cors.trim() !== '*') {
-    const first = cors.split(',')[0].trim();
-    if (first) return first.replace(/\/$/, '');
-  }
-  return 'https://autospf.shop';
-}
-
 /** Absolute URL for logo in email clients (HTTPS recommended). */
 function getEmailLogoUrl() {
   const u = process.env.EMAIL_LOGO_URL;
   if (u && /^https?:\/\//i.test(String(u).trim())) return String(u).trim();
-  return `${getAppPublicUrl()}/autospf-logo.jpg`;
+  return `${getPublicAppUrl()}/autospf-logo.jpg`;
 }
 
 function getSupportEmail() {
@@ -336,7 +325,7 @@ function baseWrapper(
 ) {
   const logoSrc = escapeHtml(getEmailLogoUrl());
   const pre = preheader ? escapeHtml(preheader) : '';
-  const appUrl = escapeHtml(getAppPublicUrl());
+  const appUrl = escapeHtml(getPublicAppUrl());
   const supportEmail = escapeHtml(getSupportEmail());
   const supportMailto = escapeHtml(`mailto:${getSupportEmail()}`);
   const bar = accentTopRow(accent);
@@ -472,7 +461,7 @@ function otpTemplate(otp, { purpose = 'verification' } = {}) {
 function otpPlainText(otp, { purpose = 'verification' } = {}) {
   const label = purpose === 'login' ? 'sign-in code' : 'verification code';
   const validityMinutes = purpose === 'login' ? 5 : 10;
-  return `AutoSPF+ ${label}\n\n${otp}\n\nThis code is valid for ${validityMinutes} minutes. If you did not request it, ignore this email.\n\n${getAppPublicUrl()}`;
+  return `AutoSPF+ ${label}\n\n${otp}\n\nThis code is valid for ${validityMinutes} minutes. If you did not request it, ignore this email.\n\n${getPublicAppUrl()}`;
 }
 
 // ─── Staff Account Verification Link Template ───────────────────────────────
@@ -530,14 +519,14 @@ function staffVerificationTemplate(name, verificationUrl, expiresHours = 24) {
 }
 
 function staffVerificationPlainText(name, verificationUrl, expiresHours = 24) {
-  return `AutoSPF+ staff account verification\n\nHi ${name || 'there'},\n\nVerify your account using this secure one-time link:\n${verificationUrl}\n\nThis link is valid for ${expiresHours} hour${expiresHours === 1 ? '' : 's'}. After verification, sign in with your password and the separate 6-digit sign-in code sent to your registered email.\n\n${getAppPublicUrl()}`;
+  return `AutoSPF+ staff account verification\n\nHi ${name || 'there'},\n\nVerify your account using this secure one-time link:\n${verificationUrl}\n\nThis link is valid for ${expiresHours} hour${expiresHours === 1 ? '' : 's'}. After verification, sign in with your password and the separate 6-digit sign-in code sent to your registered email.\n\n${getPublicAppUrl()}`;
 }
 
 // ─── Welcome Template ─────────────────────────────────────────────────────────
 
 function welcomeTemplate(name) {
   const safeName = escapeHtml(name);
-  const appUrl = escapeHtml(getAppPublicUrl());
+  const appUrl = escapeHtml(getPublicAppUrl());
   const supportAddr = escapeHtml(getSupportEmail());
   const supportMailto = escapeHtml(`mailto:${getSupportEmail()}`);
   const features = [
@@ -670,7 +659,7 @@ function passwordResetTemplate(otp) {
 }
 
 function passwordResetPlainText(otp) {
-  return `AutoSPF+ — password reset\n\n${otp}\n\nValid for 10 minutes. If you did not request this, ignore this email.\n\n${getAppPublicUrl()}`;
+  return `AutoSPF+ — password reset\n\n${otp}\n\nValid for 10 minutes. If you did not request this, ignore this email.\n\n${getPublicAppUrl()}`;
 }
 
 // ─── Password Setup Link Template ─────────────────────────────────────────────
@@ -728,7 +717,7 @@ function passwordSetupTemplate(name, setupUrl, expiresMinutes = 60) {
 }
 
 function passwordSetupPlainText(name, setupUrl, expiresMinutes = 60) {
-  return `AutoSPF+ secure account setup\n\nHi ${name || 'there'},\n\nSet your password using this secure one-time link:\n${setupUrl}\n\nThis link is valid for ${expiresMinutes} minutes. AutoSPF+ will never ask the AI assistant to create a password for you.\n\n${getAppPublicUrl()}`;
+  return `AutoSPF+ secure account setup\n\nHi ${name || 'there'},\n\nSet your password using this secure one-time link:\n${setupUrl}\n\nThis link is valid for ${expiresMinutes} minutes. AutoSPF+ will never ask the AI assistant to create a password for you.\n\n${getPublicAppUrl()}`;
 }
 
 // ─── Customer Notification Template ──────────────────────────────────────────
@@ -737,7 +726,7 @@ function absoluteAppUrl(pathOrUrl) {
   const raw = String(pathOrUrl || '').trim();
   if (/^https?:\/\//i.test(raw)) return raw;
   const path = raw.startsWith('/') ? raw : `/${raw || 'customer/dashboard'}`;
-  return `${getAppPublicUrl()}${path}`;
+  return `${getPublicAppUrl()}${path}`;
 }
 
 export function buildCustomerNotificationEmailTemplate(spec = {}) {

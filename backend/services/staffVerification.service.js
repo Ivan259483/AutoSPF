@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { config } from '../config/environment.js';
+import { getPublicAppUrl } from '../config/publicApp.js';
 import { STAFF_2FA_ROLES, requiresStaffTwoFactor, storedRoleValues } from '../constants/roles.js';
 import OTP from '../models/oTP.model.js';
 import StaffVerificationIssuance from '../models/staffVerificationIssuance.model.js';
@@ -16,17 +17,6 @@ const generateVerificationToken = () => crypto.randomBytes(32).toString('base64u
 
 export const hashStaffVerificationToken = (token) =>
   crypto.createHash('sha256').update(String(token || ''), 'utf8').digest('hex');
-
-const getPublicAppUrl = () => {
-  const explicit = process.env.CLIENT_URL || process.env.FRONTEND_URL || process.env.PUBLIC_APP_URL;
-  if (explicit) return String(explicit).replace(/\/$/, '');
-  const cors = process.env.CORS_ORIGIN;
-  if (cors && typeof cors === 'string' && cors.trim() && cors.trim() !== '*') {
-    const first = cors.split(',')[0].trim();
-    if (first) return first.replace(/\/$/, '');
-  }
-  return 'https://autospf.shop';
-};
 
 const buildVerificationUrl = (rawToken) =>
   `${getPublicAppUrl()}/verify-account?token=${encodeURIComponent(rawToken)}`;

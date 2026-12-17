@@ -6,6 +6,7 @@ import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { config } from '../config/environment.js';
+import { getPublicAppUrl } from '../config/publicApp.js';
 import { sendOtpEmail, sendWelcomeEmail, sendPasswordResetEmail, sendPasswordSetupEmail } from '../utils/mail.utils.js'; // Resend mailer
 import {
   getInvalidUserRoleMessage,
@@ -334,17 +335,6 @@ async function issueAuthTokenResponse(user, req, additionalClaims = {}) {
   scheduleLastSeen(user, req);
   return { user: serializeUserForAuthResponse(user), token };
 }
-
-const getPublicAppUrl = () => {
-  const explicit = process.env.CLIENT_URL || process.env.FRONTEND_URL || process.env.PUBLIC_APP_URL;
-  if (explicit) return String(explicit).replace(/\/$/, '');
-  const cors = process.env.CORS_ORIGIN;
-  if (cors && typeof cors === 'string' && cors.trim() && cors.trim() !== '*') {
-    const first = cors.split(',')[0].trim();
-    if (first) return first.replace(/\/$/, '');
-  }
-  return 'https://autospf.shop';
-};
 
 const generateSetupToken = () => crypto.randomBytes(32).toString('base64url');
 

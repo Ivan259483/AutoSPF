@@ -39,6 +39,8 @@ test('development defaults are exact and do not inherit production web origins',
   assert.ok(config.corsOrigin.includes('http://localhost:5173'));
   assert.ok(config.corsOrigin.includes('http://127.0.0.1:5173'));
   assert.ok(config.corsOrigin.includes('capacitor://localhost'));
+  assert.equal(config.corsOrigin.includes('https://autospf.site'), false);
+  assert.equal(config.corsOrigin.includes('https://www.autospf.site'), false);
   assert.equal(config.corsOrigin.includes('https://autospf.shop'), false);
   assert.equal(config.corsOrigin.includes('https://www.autospf.shop'), false);
 });

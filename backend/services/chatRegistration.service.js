@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import AccountSetupToken from '../models/accountSetupToken.model.js';
 import User from '../models/user.model.js';
 import { config } from '../config/environment.js';
+import { getPublicAppUrl } from '../config/publicApp.js';
 import { sendPasswordSetupEmail } from '../utils/mail.utils.js';
 import { normalizeEmailForOtp } from '../utils/otp.utils.js';
 import { parseRegisterPhone } from '../utils/phone.utils.js';
@@ -13,17 +14,6 @@ export const PASSWORD_SETUP_RESEND_COOLDOWN_MS = 60 * 1000;
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const NAME_PART_REGEX = /^[a-zA-ZÀ-ÿ\s.\-']+$/;
-
-const getPublicAppUrl = () => {
-  const explicit = process.env.CLIENT_URL || process.env.FRONTEND_URL || process.env.PUBLIC_APP_URL;
-  if (explicit) return String(explicit).replace(/\/$/, '');
-  const cors = process.env.CORS_ORIGIN;
-  if (cors && typeof cors === 'string' && cors.trim() && cors.trim() !== '*') {
-    const first = cors.split(',')[0].trim();
-    if (first) return first.replace(/\/$/, '');
-  }
-  return 'https://autospf.shop';
-};
 
 const generateSetupToken = () => crypto.randomBytes(32).toString('base64url');
 

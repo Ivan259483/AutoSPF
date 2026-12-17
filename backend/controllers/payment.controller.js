@@ -1,4 +1,5 @@
 import { inclusiveBillCheckoutRequired, inclusiveVatEnabled, inclusiveVatUnavailable } from '../config/posPricing.js';
+import { canonicalizeProductionAppOrigin, PRODUCTION_APP_ORIGIN } from '../config/publicApp.js';
 import Billing from '../models/billing.model.js';
 import { presentIssuedReceipt, recordedTaxRow } from '../utils/receiptDisplay.utils.js';
 import crypto from 'crypto';
@@ -88,7 +89,7 @@ const LOW_STOCK_THRESHOLD = 10;
 const LOCAL_PAYMENTS_PROVIDER = (process.env.LOCAL_PAYMENTS_PROVIDER || 'paymongo').toLowerCase();
 const FRONTEND_URL = (() => {
   const isProduction = process.env.NODE_ENV === 'production';
-  const safeDefault = isProduction ? 'https://www.autospf.shop' : 'http://localhost:5173';
+  const safeDefault = isProduction ? PRODUCTION_APP_ORIGIN : 'http://localhost:5173';
   const candidate = String(process.env.FRONTEND_URL || safeDefault).trim();
   try {
     const parsed = new URL(candidate);
@@ -97,7 +98,7 @@ const FRONTEND_URL = (() => {
       throw new Error('must be an origin without credentials, path, query, or fragment');
     }
     if (isProduction && parsed.protocol !== 'https:') throw new Error('production URL must use HTTPS');
-    return parsed.origin;
+    return isProduction ? canonicalizeProductionAppOrigin(parsed.origin) : parsed.origin;
   } catch (error) {
     console.warn(`[Payments] Invalid FRONTEND_URL; using the safe default: ${error.message}`);
     return safeDefault;
