@@ -12,6 +12,62 @@ export type VehicleType = 'hatchback' | 'sedan' | 'midsized' | 'suv' | 'pickup' 
 
 type PriceMap = Record<VehicleType, number | null>;
 
+export type SPFTierKey = 'spf80' | 'spf89' | 'spf99' | 'spf101';
+
+export interface SPFPackageAccents {
+    accentFrom: string;
+    accentMid: string;
+    accentTo: string;
+}
+
+export const SPF_TIER_ACCENTS: Record<SPFTierKey, SPFPackageAccents> = {
+    spf80: { accentFrom: '#38bdf8', accentMid: '#0ea5e9', accentTo: '#0284c7' },
+    spf89: { accentFrom: '#34d399', accentMid: '#10b981', accentTo: '#059669' },
+    spf99: { accentFrom: '#fbbf24', accentMid: '#f59e0b', accentTo: '#d97706' },
+    spf101: { accentFrom: '#c084fc', accentMid: '#a78bfa', accentTo: '#7c3aed' },
+};
+
+const LEGACY_MUTED_ACCENTS = new Set(['#a69f93', '#8a8378', '#746f67']);
+
+export function resolveSPFTierKey(input: {
+    key?: string | null;
+    label?: string | null;
+    tier?: string | null;
+}): SPFTierKey | null {
+    const haystack = `${input.key || ''} ${input.label || ''}`.toLowerCase();
+    if (/spf[\s_-]*101\b/.test(haystack)) return 'spf101';
+    if (/spf[\s_-]*99\b/.test(haystack)) return 'spf99';
+    if (/spf[\s_-]*89\b/.test(haystack)) return 'spf89';
+    if (/spf[\s_-]*80\b/.test(haystack)) return 'spf80';
+
+    const tier = String(input.tier || '').trim().toLowerCase();
+    if (tier === 'essential') return 'spf80';
+    if (tier === 'advanced') return 'spf89';
+    if (tier === 'premium') return 'spf99';
+    if (tier === 'flagship' || tier === 'ultimate') return 'spf101';
+    return null;
+}
+
+export function resolveSPFPackageAccents(
+    pkg: Pick<SPFPackage, 'key' | 'label' | 'tier' | 'accentFrom' | 'accentMid' | 'accentTo'>,
+): SPFPackageAccents {
+    const tierKey = resolveSPFTierKey(pkg);
+    const fallback = tierKey ? SPF_TIER_ACCENTS[tierKey] : SPF_TIER_ACCENTS.spf89;
+    const from = pkg.accentFrom?.trim();
+    const mid = pkg.accentMid?.trim();
+    const to = pkg.accentTo?.trim();
+    const isMutedOverride =
+        (from && LEGACY_MUTED_ACCENTS.has(from.toLowerCase()))
+        || (mid && LEGACY_MUTED_ACCENTS.has(mid.toLowerCase()))
+        || (to && LEGACY_MUTED_ACCENTS.has(to.toLowerCase()));
+    if (isMutedOverride) return fallback;
+    return {
+        accentFrom: from || fallback.accentFrom,
+        accentMid: mid || fallback.accentMid,
+        accentTo: to || fallback.accentTo,
+    };
+}
+
 export interface SPFPackage {
     key: string;
     label: string;
@@ -53,9 +109,7 @@ export const spfPackages: SPFPackage[] = [
         yearsNum: 3,
         badge: 'SPECIAL OFFER',
         tier: 'Essential',
-        accentFrom: '#A69F93',
-        accentTo: '#746F67',
-        accentMid: '#8A8378',
+        ...SPF_TIER_ACCENTS.spf80,
         tagline: 'Perfect entry-level protection',
         prices: emptyPriceMap(),
         tintPrices: emptyPriceMap(),
@@ -77,9 +131,7 @@ export const spfPackages: SPFPackage[] = [
         yearsNum: 5,
         badge: 'RECOMMENDED',
         tier: 'Advanced',
-        accentFrom: '#F4B63D',
-        accentTo: '#D58A12',
-        accentMid: '#E6A321',
+        ...SPF_TIER_ACCENTS.spf89,
         tagline: 'Our most chosen package',
         prices: emptyPriceMap(),
         tintPrices: emptyPriceMap(),
@@ -101,9 +153,7 @@ export const spfPackages: SPFPackage[] = [
         yearsNum: 10,
         badge: 'PREMIUM',
         tier: 'Premium',
-        accentFrom: '#A69F93',
-        accentTo: '#746F67',
-        accentMid: '#8A8378',
+        ...SPF_TIER_ACCENTS.spf99,
         tagline: 'Maximum protection, best price-to-value',
         prices: emptyPriceMap(),
         tintPrices: emptyPriceMap(),
@@ -125,9 +175,7 @@ export const spfPackages: SPFPackage[] = [
         yearsNum: 10,
         badge: 'ALL-IN PACKAGE',
         tier: 'Flagship',
-        accentFrom: '#A69F93',
-        accentTo: '#746F67',
-        accentMid: '#8A8378',
+        ...SPF_TIER_ACCENTS.spf101,
         tagline: 'The complete transformation experience',
         prices: emptyPriceMap(),
         tintPrices: emptyPriceMap(),

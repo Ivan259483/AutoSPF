@@ -4,7 +4,11 @@ import { AnimatePresence, motion, type Variants } from 'framer-motion';
 import { ArrowRight, Check, Crown, Shield, Star, Zap } from 'lucide-react';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { cn } from '@/lib/utils';
-import type { SPFPackage, VehicleType } from './services-catalog-data';
+import {
+    resolveSPFPackageAccents,
+    type SPFPackage,
+    type VehicleType,
+} from './services-catalog-data';
 import { useOptionalAuth } from '@/contexts/AuthContext';
 import { getBookingEntryPath } from '@/lib/auth-redirect';
 import { updateCustomerBookingFunnelDraft } from '@/lib/customer-booking-funnel';
@@ -39,12 +43,9 @@ export function LuxuryServiceCard({
     const Icon = catalogPackage.icon;
     const [hovered, setHovered] = useState(false);
 
-    const isRecommended = catalogPackage.popular || /recommended/i.test(catalogPackage.badge);
     const pkg = {
         ...catalogPackage,
-        ...(isRecommended
-            ? { accentFrom: '#F4B63D', accentMid: '#E6A321', accentTo: '#D58A12' }
-            : { accentFrom: '#A69F93', accentMid: '#8A8378', accentTo: '#746F67' }),
+        ...resolveSPFPackageAccents(catalogPackage),
     };
     const originalPriceMultiplier = (
         catalogPackage as SPFPackage & { originalPriceMultiplier?: number }
@@ -64,7 +65,7 @@ export function LuxuryServiceCard({
 
     const isFlagship = pkg.flagship;
     const isPopular = pkg.popular;
-    const isHighlighted = isRecommended;
+    const isHighlighted = isPopular || isFlagship;
 
     const preservePackageBookingIntent = () => {
         const role = String(user?.role || '').trim().toLowerCase();
@@ -179,7 +180,7 @@ export function LuxuryServiceCard({
                             transition: 'box-shadow 0.5s ease',
                         }}
                     >
-                        <Icon className={cn('w-7 h-7 relative z-10', isHighlighted ? 'text-[#07070A]' : 'text-white')} />
+                        <Icon className="w-7 h-7 text-white relative z-10" />
                         <div className="absolute inset-0 rounded-2xl bg-gradient-to-tr from-white/25 via-transparent to-transparent" />
                         {isHighlighted && (
                             <motion.div
@@ -226,9 +227,9 @@ export function LuxuryServiceCard({
                                 viewport={{ once: true }}
                                 className="text-[10px] px-2.5 py-[4px] rounded-full font-black uppercase tracking-wider"
                                 style={{
-                                    background: `linear-gradient(135deg, ${pkg.accentFrom}, ${pkg.accentTo})`,
-                                    color: isHighlighted ? '#07070A' : '#ffffff',
-                                    boxShadow: `0 4px 16px ${pkg.accentFrom}35`,
+                                    background: 'linear-gradient(135deg, #ef4444, #dc2626)',
+                                    color: '#fff',
+                                    boxShadow: '0 4px 16px rgba(239,68,68,0.4)',
                                 }}
                                 transition={{ duration: 2, repeat: Infinity, ease: 'easeInOut' }}
                             >
@@ -347,7 +348,7 @@ export function LuxuryServiceCard({
                                 background: isHighlighted
                                     ? `linear-gradient(135deg, ${pkg.accentFrom}, ${pkg.accentTo})`
                                     : `linear-gradient(135deg, ${pkg.accentFrom}18, ${pkg.accentTo}0a)`,
-                                color: isHighlighted ? '#07070A' : 'rgba(255,255,255,0.80)',
+                                color: isHighlighted ? '#fff' : 'rgba(255,255,255,0.80)',
                                 border: isHighlighted ? `1px solid ${pkg.accentFrom}50` : `1px solid ${pkg.accentFrom}25`,
                                 letterSpacing: '0.08em',
                             }}
@@ -369,7 +370,7 @@ export function LuxuryServiceCard({
                                     background: isHighlighted
                                         ? `linear-gradient(135deg, ${pkg.accentFrom}, ${pkg.accentTo})`
                                         : `linear-gradient(135deg, ${pkg.accentFrom}18, ${pkg.accentTo}0a)`,
-                                    color: isHighlighted ? '#07070A' : 'rgba(255,255,255,0.80)',
+                                    color: isHighlighted ? '#fff' : 'rgba(255,255,255,0.80)',
                                     border: isHighlighted ? `1px solid ${pkg.accentFrom}50` : `1px solid ${pkg.accentFrom}25`,
                                     boxShadow: isHighlighted ? `0 8px 30px ${pkg.accentFrom}30` : `0 2px 12px ${pkg.accentFrom}08`,
                                     letterSpacing: '0.08em',
