@@ -13,6 +13,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { getFloatingTabBarClearance } from '@/constants/theme';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Toast } from '@/components/ui/PremiumToast';
 import { Haptics } from '@/utils/haptics';
@@ -165,7 +166,7 @@ export default function AiScanEntry() {
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[
           styles.scroll,
-          { paddingBottom: 62 + insets.bottom + 24 },
+          { paddingBottom: getFloatingTabBarClearance(insets.bottom, 24) },
         ]}
       >
         <Animated.View entering={FadeInDown.duration(420)} style={styles.hero}>

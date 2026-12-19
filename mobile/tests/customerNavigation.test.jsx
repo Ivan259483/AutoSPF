@@ -7,6 +7,7 @@ import { useLocalSearchParams, useNavigation } from 'expo-router';
 import { act, fireEvent, renderRouter, screen, testRouter } from 'expo-router/testing-library';
 import { useAuth } from '@/context/AuthContext';
 import { processQueue } from '@/services/offlineQueue';
+import { Haptics } from '@/utils/haptics';
 import AuthLayout from '../src/app/(auth)/_layout';
 import RootIndex from '../src/app/index';
 import RootLayout from '../src/app/_layout';
@@ -45,7 +46,11 @@ jest.mock('@/hooks/useThemeContext', () => ({
   ThemeProvider: ({ children }) => children,
   useTheme: () => ({ colors: { background: 'black' }, isDark: true }),
 }));
-jest.mock('@/context/NotificationsContext', () => ({ NotificationsProvider: ({ children }) => children }));
+jest.mock('@/context/NotificationsContext', () => ({
+  NotificationsProvider: ({ children }) => children,
+  useOptionalNotifications: () => ({ unreadCount: mockUnreadCount }),
+  useNotifications: () => ({ unreadCount: mockUnreadCount }),
+}));
 jest.mock('@/context/SystemStatusContext', () => ({ SystemStatusProvider: ({ children }) => children }));
 jest.mock('@/components/SystemStatusGate', () => ({ children }) => children);
 jest.mock('@/components/AppLockGuard', () => ({ children }) => children);
@@ -70,12 +75,55 @@ jest.mock('@/components/ui/PremiumButton', () => ({
 }));
 jest.mock('react-native-keyboard-controller', () => ({ KeyboardProvider: ({ children }) => children }));
 jest.mock('@expo/vector-icons', () => ({ Ionicons: () => null }));
+jest.mock('expo-glass-effect', () => ({
+  GlassView: ({ children, ...props }) => {
+    const { View } = jest.requireActual('react-native');
+    return <View {...props}>{children}</View>;
+  },
+  isLiquidGlassAvailable: () => mockLiquidGlassAvailable,
+  isGlassEffectAPIAvailable: () => mockLiquidGlassAvailable,
+}));
+jest.mock('react-native-gesture-handler', () => ({
+  GestureHandlerRootView: ({ children, ...props }) => {
+    const { View } = jest.requireActual('react-native');
+    return <View {...props}>{children}</View>;
+  },
+  usePanGesture: (config) => ({ type: 'pan', ...config }),
+  useLongPressGesture: (config) => ({ type: 'longPress', ...config }),
+  useSimultaneousGestures: (...gestures) => ({ type: 'simultaneous', gestures }),
+  GestureDetector: ({ children, gesture }) => {
+    const { View } = jest.requireActual('react-native');
+    const pan = gesture?.type === 'pan'
+      ? gesture
+      : gesture?.gestures?.find((item) => item?.type === 'pan');
+    const longPress = gesture?.type === 'longPress'
+      ? gesture
+      : gesture?.gestures?.find((item) => item?.type === 'longPress');
+    return (
+      <View
+        testID="tab-bar-gesture"
+        onPanActivate={pan?.onActivate}
+        onPanUpdate={pan?.onUpdate}
+        onPanDeactivate={pan?.onDeactivate}
+        onPanFinalize={pan?.onFinalize}
+        onLongPressActivate={longPress?.onActivate}
+        onLongPressFinalize={longPress?.onFinalize}
+      >
+        {children}
+      </View>
+    );
+  },
+}));
 
 let mockInitialRole;
 let mockRestoreUnavailable;
+let mockUnreadCount;
+let mockLiquidGlassAvailable;
 beforeEach(() => {
   mockInitialRole = 'customer';
   mockRestoreUnavailable = false;
+  mockUnreadCount = 0;
+  mockLiquidGlassAvailable = false;
   jest.clearAllMocks();
 });
 
@@ -234,4 +282,150 @@ test('an unavailable session blocks protected tabs and queue replay until the re
   expect(screen.getByRole('tab', { name: 'Tracker', selected: true })).toBeVisible();
   expect(screen).toHavePathnameWithParams('/track?id=42');
   expect(processQueue).toHaveBeenCalledTimes(1);
+});
+
+test('floating tab bar renders a red notification badge pill for unread counts and caps at 99+', async () => {
+  mockUnreadCount = 0;
+  const zero = await fixture('/');
+  expect(screen.getByRole('tab', { name: 'Home' }).props.accessibilityValue?.text).toBeUndefined();
+  expect(screen.queryByText('0')).toBeNull();
+  await zero.unmount();
+
+  mockUnreadCount = 5;
+  const five = await fixture('/');
+  expect(screen.getByText('5')).toBeVisible();
+  expect(screen.getByRole('tab', { name: 'Home' }).props.accessibilityValue).toMatchObject({
+    text: '5 notifications',
+  });
+  await five.unmount();
+
+  mockUnreadCount = 128;
+  await fixture('/');
+  expect(screen.getByText('99+')).toBeVisible();
+  expect(screen.getByRole('tab', { name: 'Home' }).props.accessibilityValue).toMatchObject({
+    text: '99+ notifications',
+  });
+});
+
+test('pressing a tab triggers the light haptic tap via Haptics.primaryPress', async () => {
+  const hapticSpy = jest.spyOn(Haptics, 'primaryPress').mockImplementation(() => {});
+  try {
+    await fixture('/');
+    await select('Tracker', '/track');
+    expect(hapticSpy).toHaveBeenCalledTimes(1);
+    await select('Profile', '/settings');
+    expect(hapticSpy).toHaveBeenCalledTimes(2);
+  } finally {
+    hapticSpy.mockRestore();
+  }
+});
+
+test('scrubbing across the floating tab bar ticks haptics and snaps to the nearest tab on release', async () => {
+  const hapticSpy = jest.spyOn(Haptics, 'primaryPress').mockImplementation(() => {});
+  try {
+    await fixture('/');
+    // 5 slots of 72px each inside 4px horizontal padding (total width = 368px)
+    const row = screen.getByTestId('floating-tab-row');
+    await fireEvent(row, 'layout', { nativeEvent: { layout: { width: 368, height: 56 } } });
+
+    const detector = screen.getByTestId('tab-bar-gesture');
+    // Activate on Home (slot 0 center = 4 + 36 = 40)
+    await fireEvent(detector, 'panActivate', { x: 40, velocityX: 0 });
+    // Scrub to Tracker (slot 2 center = 4 + 2*72 + 36 = 184)
+    await fireEvent(detector, 'panUpdate', { x: 184, velocityX: 900 });
+    // Scrub to AI Scan (slot 3 center = 4 + 3*72 + 36 = 256)
+    await fireEvent(detector, 'panUpdate', { x: 256, velocityX: 700 });
+    await act(async () => {
+      jest.runAllTicks();
+    });
+
+    expect(hapticSpy).toHaveBeenCalledTimes(2);
+
+    await fireEvent(detector, 'panDeactivate', { x: 256, velocityX: 0 });
+    await fireEvent(detector, 'panFinalize');
+    await act(async () => {
+      jest.runAllTicks();
+    });
+
+    expect(screen).toHavePathname('/scan');
+    expect(screen.getByRole('tab', { name: 'AI Scan', selected: true })).toBeVisible();
+  } finally {
+    hapticSpy.mockRestore();
+  }
+});
+
+function collectNodesByType(node, type, results = []) {
+  if (!node) return results;
+  if (Array.isArray(node)) {
+    node.forEach((child) => collectNodesByType(child, type, results));
+    return results;
+  }
+  if (node.type === type) {
+    results.push(node);
+  }
+  if (node.children) {
+    collectNodesByType(node.children, type, results);
+  }
+  return results;
+}
+
+test('iOS 26+ Liquid Glass branch renders NativeTabs with all 5 SF Symbol triggers, unread badge, and hides on book', async () => {
+  mockLiquidGlassAvailable = true;
+  mockUnreadCount = 5;
+
+  const five = await fixture('/');
+  expect(screen.queryByTestId('floating-tab-row')).toBeNull();
+  const fiveTree = five.toJSON();
+  const [hostFive] = collectNodesByType(fiveTree, 'RNSTabsHostIOS');
+  expect(hostFive).toBeDefined();
+  expect(hostFive.props.tabBarTintColor).toBe('#FF6B35');
+  expect(hostFive.props.tabBarMinimizeBehavior).toBe('automatic');
+  expect(hostFive.props.tabBarHidden).toBe(false);
+
+  const screensFive = collectNodesByType(fiveTree, 'RNSTabsScreenIOS');
+  expect(screensFive.map((s) => s.props.screenKey)).toEqual(['index', 'book', 'track', 'scan', 'settings']);
+  expect(screensFive.map((s) => s.props.title)).toEqual(['', '', '', '', '']);
+  expect(screensFive.map((s) => s.props.tabBarItemAccessibilityLabel)).toEqual([
+    'Home',
+    'Book',
+    'Tracker',
+    'AI Scan',
+    'Profile',
+  ]);
+  screensFive.forEach((tabScreen) => {
+    expect(tabScreen.props.overrideScrollViewContentInsetAdjustmentBehavior).toBe(false);
+  });
+  expect(screensFive[0].props.badgeValue).toBe('5');
+  expect(screensFive[0].props.iconType).toBe('sfSymbol');
+  expect(screensFive[0].props.iconResourceName).toBe('house');
+  expect(screensFive[0].props.selectedIconResourceName).toBe('house.fill');
+  expect(screensFive[1].props.iconType).toBe('sfSymbol');
+  expect(screensFive[1].props.iconResourceName).toBe('calendar');
+  expect(screensFive[1].props.selectedIconResourceName).toBe('calendar.badge.plus');
+  expect(screensFive[2].props.iconType).toBe('sfSymbol');
+  expect(screensFive[2].props.iconResourceName).toBe('location');
+  expect(screensFive[2].props.selectedIconResourceName).toBe('location.fill');
+  expect(screensFive[3].props.iconType).toBe('sfSymbol');
+  expect(screensFive[3].props.iconResourceName).toBe('viewfinder');
+  expect(screensFive[4].props.iconType).toBe('sfSymbol');
+  expect(screensFive[4].props.iconResourceName).toBe('person');
+  expect(screensFive[4].props.selectedIconResourceName).toBe('person.fill');
+  await five.unmount();
+
+  mockUnreadCount = 128;
+  const capped = await fixture('/');
+  const [homeCapped] = collectNodesByType(capped.toJSON(), 'RNSTabsScreenIOS');
+  expect(homeCapped.props.badgeValue).toBe('99+');
+  await capped.unmount();
+
+  mockUnreadCount = 0;
+  const zero = await fixture('/');
+  const [homeZero] = collectNodesByType(zero.toJSON(), 'RNSTabsScreenIOS');
+  expect(homeZero.props.badgeValue).toBeUndefined();
+  await zero.unmount();
+
+  const book = await fixture('/book');
+  const [hostBook] = collectNodesByType(book.toJSON(), 'RNSTabsHostIOS');
+  expect(hostBook.props.tabBarHidden).toBe(true);
+  await book.unmount();
 });

@@ -32,6 +32,7 @@ const allowedFilesByMethod = {
     'components/ChatOverlay.tsx',
     'components/auth/AuthButton.tsx',
     'components/booking/AddVehicleModal.tsx',
+    'components/navigation/FloatingTabBar.tsx',
     'components/ui/PremiumButton.tsx',
     'features/ai-scan/components/PremiumScanner.tsx',
   ]),

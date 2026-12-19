@@ -19,6 +19,24 @@ import { CUSTOMER_BOOKINGS_QUERY_KEY } from '@/hooks/useCustomerBookings';
 jest.mock('@react-native-async-storage/async-storage', () =>
   jest.requireActual('@react-native-async-storage/async-storage/jest/async-storage-mock'));
 jest.mock('@expo/vector-icons', () => ({ Ionicons: () => null }));
+jest.mock('expo-glass-effect', () => ({
+  GlassView: ({ children, ...props }) => {
+    const { View } = jest.requireActual('react-native');
+    return <View {...props}>{children}</View>;
+  },
+  isLiquidGlassAvailable: () => false,
+  isGlassEffectAPIAvailable: () => false,
+}));
+jest.mock('react-native-gesture-handler', () => ({
+  GestureHandlerRootView: ({ children, ...props }) => {
+    const { View } = jest.requireActual('react-native');
+    return <View {...props}>{children}</View>;
+  },
+  usePanGesture: (config) => ({ type: 'pan', ...config }),
+  useLongPressGesture: (config) => ({ type: 'longPress', ...config }),
+  useSimultaneousGestures: (...gestures) => ({ type: 'simultaneous', gestures }),
+  GestureDetector: ({ children }) => children,
+}));
 jest.mock('@/context/AuthContext', () => ({
   useAuth: () => ({ profile: mockProfile, token: 'fixture-token', initialized: true }),
 }));

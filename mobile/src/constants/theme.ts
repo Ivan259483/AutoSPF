@@ -177,5 +177,14 @@ export const Glass = {
 // ── Bottom Tab ─────────────────────────────────────────────────────
 export const BottomTabInset = Platform.select({ ios: 34, android: 16 }) ?? 0;
 export const TabBarContentHeight = 62;
-export const TabBarHeight = 72 + BottomTabInset; // Larger for floating style
+export const FloatingTabBarHeight = 56;
+export const FloatingTabBarBottomGap = 12;
+export const FloatingTabBarHorizontalInset = 16;
+export const FloatingTabBarMaxWidth = 420;
+export const getFloatingTabBarBottomOffset = (bottomInset: number) =>
+  bottomInset > 0 ? Math.max(bottomInset - 16, 12) : 12;
+export const getFloatingTabBarClearance = (bottomInset: number, extraGap = 24) =>
+  FloatingTabBarHeight + getFloatingTabBarBottomOffset(bottomInset) + extraGap;
+export const TabBarHeight =
+  FloatingTabBarHeight + getFloatingTabBarBottomOffset(BottomTabInset) + 16; // Larger for floating style
 export const MaxContentWidth = 430;

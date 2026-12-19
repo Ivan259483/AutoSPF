@@ -20,7 +20,7 @@ import Animated, {
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { TabBarContentHeight } from '@/constants/theme';
+import { FloatingTabBarHeight, getFloatingTabBarBottomOffset } from '@/constants/theme';
 
 // ── Orb palette — brand orange / amber (no purple or blue) ───────────────────
 const ORB_COLORS = [
@@ -102,7 +102,7 @@ export default function AskAiFab() {
       style={[
         styles.fabWrapper,
         {
-          bottom: TabBarContentHeight + insets.bottom + FAB_NAV_CLEARANCE,
+          bottom: FloatingTabBarHeight + getFloatingTabBarBottomOffset(insets.bottom) + FAB_NAV_CLEARANCE,
         },
       ]}
       entering={FadeIn.delay(500).duration(240)}

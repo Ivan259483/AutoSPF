@@ -379,3 +379,7 @@ export function useNotifications(): NotificationsContextValue {
   if (!context) throw new Error('useNotifications must be used inside NotificationsProvider.');
   return context;
 }
+
+export function useOptionalNotifications(): NotificationsContextValue | null {
+  return useContext(NotificationsContext);
+}

@@ -20,7 +20,8 @@ import Animated, {
   withRepeat,
   withTiming,
 } from 'react-native-reanimated';
-import { BorderRadius, Colors, Glass, Palette, TabBarHeight } from '@/constants/theme';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { BorderRadius, Colors, Glass, Palette, getFloatingTabBarClearance } from '@/constants/theme';
 import type { AiScanLineItem, AiScanSeverity } from '@/services/api/aiService';
 import type { AiScanWorkflowStepState } from '@/features/ai-scan/scanWorkflowState';
 
@@ -444,8 +445,15 @@ export function BottomActionBar({
   inline?: boolean;
   helperText?: string;
 }) {
+  const insets = useSafeAreaInsets();
   return (
-    <View style={[styles.bottomBar, inline && styles.bottomBarInline]}>
+    <View
+      style={[
+        styles.bottomBar,
+        !inline && { paddingBottom: getFloatingTabBarClearance(insets.bottom, 12) },
+        inline && styles.bottomBarInline,
+      ]}
+    >
       {!inline ? (
         <>
           <BlurView intensity={55} tint="dark" style={StyleSheet.absoluteFill} />
@@ -839,7 +847,6 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     paddingTop: 14,
     paddingHorizontal: 16,
-    paddingBottom: TabBarHeight,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: 'rgba(255,107,53,0.18)',
     gap: 10,

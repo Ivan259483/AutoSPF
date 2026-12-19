@@ -43,6 +43,7 @@ import Animated, {
   Easing,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { getFloatingTabBarClearance } from '@/constants/theme';
 import { useAuth } from '@/context/AuthContext';
 import { bookingService } from '@/services/api/bookingService';
 import { getApiErrorMessage } from '@/services/api/client';
@@ -1454,7 +1455,7 @@ export function CustomerTracker({ archived = false }: { archived?: boolean }) {
         style={{ flex: 1 }}
         contentContainerStyle={[
           s.content,
-          { paddingBottom: 62 + insets.bottom + 24 },
+          { paddingBottom: getFloatingTabBarClearance(insets.bottom, 24) },
         ]}
         showsVerticalScrollIndicator={false}
         refreshControl={

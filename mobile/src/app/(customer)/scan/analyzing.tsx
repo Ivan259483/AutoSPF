@@ -18,6 +18,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { getFloatingTabBarClearance } from '@/constants/theme';
 import {
   AiPill,
   BottomActionBar,
@@ -175,7 +176,10 @@ export default function AnalyzingScreen() {
       <ScrollView
         style={{ flex: 1 }}
         showsVerticalScrollIndicator={false}
-        contentContainerStyle={[styles.scroll, { paddingBottom: 24 }]}
+        contentContainerStyle={[
+          styles.scroll,
+          { paddingBottom: failed ? 24 : getFloatingTabBarClearance(insets.bottom, 24) },
+        ]}
       >
         <Animated.View entering={FadeInDown.duration(420)} style={styles.heroPanel}>
           <GlassPanel style={styles.visualPanel} contentStyle={styles.visualInner} intense>

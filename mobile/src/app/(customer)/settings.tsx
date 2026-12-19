@@ -32,7 +32,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '@/context/AuthContext';
 import { authService } from '@/services/api/authService';
 import { useTheme } from '@/hooks/useThemeContext';
-import { Palette, TabBarHeight } from '@/constants/theme';
+import { Palette, getFloatingTabBarClearance } from '@/constants/theme';
 import { Toast } from '@/components/ui/PremiumToast';
 import { PremiumLoader } from '@/components/ui/loading';
 import MotionPressable from '@/components/ui/MotionPressable';
@@ -258,7 +258,7 @@ export default function SettingsScreen() {
           s.content,
           {
             paddingTop: insets.top + 16,
-            paddingBottom: TabBarHeight + 60,
+            paddingBottom: getFloatingTabBarClearance(insets.bottom, 28),
           },
         ]}
         showsVerticalScrollIndicator={false}

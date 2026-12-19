@@ -52,9 +52,6 @@ const BRAND_ORANGE = '#F97316';
 const LUXURY_EASE = [0.22, 1, 0.36, 1] as const;
 const LIVE_STATUS_CUSTOMER_STATES = new Set(['washing', 'detailing', 'finishing', 'ready', 'in-progress']);
 
-/** Keep in sync with CustomerDashboard.tsx — when false, scan / AI Inspection entry is disabled (Soon). */
-const AI_INSPECTION_HISTORY_ENABLED = false;
-
 type TrackerStepId = 'awaiting_vehicle' | 'confirmed' | 'received' | 'in_progress' | 'completed' | 'paid';
 
 type TrackerStep = {
@@ -931,22 +928,6 @@ export default function CustomerLiveTrackerPage() {
               <iconify-icon icon="solar:widget-linear" width="20"></iconify-icon>
               Dashboard
             </button>
-            <button
-              type="button"
-              disabled={!AI_INSPECTION_HISTORY_ENABLED}
-              onClick={() => navigate('/customer/dashboard?section=scan')}
-              title={AI_INSPECTION_HISTORY_ENABLED ? undefined : 'Coming soon'}
-              className={`w-full flex items-center gap-3 px-3 py-2 rounded-md font-medium outline-none transition-colors ${AI_INSPECTION_HISTORY_ENABLED
-                ? navButtonClass()
-                : 'text-slate-400 cursor-not-allowed opacity-80 hover:bg-transparent hover:text-slate-400'
-                } disabled:pointer-events-none`}
-            >
-              <iconify-icon icon="solar:scanner-linear" width="20" className="shrink-0"></iconify-icon>
-              <span className="flex-1 min-w-0 text-left leading-snug">AI Inspection History</span>
-              <span className={`shrink-0 text-[9px] font-bold px-1.5 py-0.5 rounded-full ${AI_INSPECTION_HISTORY_ENABLED ? 'uppercase tracking-wider bg-amber-100 text-amber-700' : 'bg-slate-200 text-slate-600'}`}>
-                {AI_INSPECTION_HISTORY_ENABLED ? 'AI Lab' : 'Soon'}
-              </span>
-            </button>
             <button onClick={() => navigate('/customer/live-tracker')} className={navButtonClass(true)}>
               <iconify-icon icon="solar:routing-2-linear" width="20"></iconify-icon>
               Live Tracker
@@ -984,28 +965,6 @@ export default function CustomerLiveTrackerPage() {
               >
                 Book Service
               </button>
-              {AI_INSPECTION_HISTORY_ENABLED ? (
-                <button
-                  type="button"
-                  onClick={() => navigate('/customer/dashboard?section=scan')}
-	                  className="flex items-center justify-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-semibold transition-colors shadow-sm"
-                >
-                  <iconify-icon icon="solar:scanner-linear" width="18"></iconify-icon>
-                  AI Inspection History
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled
-                  title="Coming soon"
-                  className="flex items-center justify-center gap-2 px-3 sm:px-4 py-2 rounded-md font-medium bg-slate-200 text-slate-500 cursor-not-allowed shadow-sm"
-                >
-                  <iconify-icon icon="solar:scanner-linear" width="18" className="opacity-70"></iconify-icon>
-                  <span className="hidden sm:inline text-sm">AI Inspection History</span>
-                  <span className="sm:hidden text-sm">Inspection</span>
-                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-slate-300 text-slate-600">Soon</span>
-                </button>
-              )}
 
               <div className="w-px h-6 bg-slate-200 hidden sm:block mx-1"></div>
 

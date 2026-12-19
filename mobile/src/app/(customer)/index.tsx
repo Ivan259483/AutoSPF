@@ -71,7 +71,7 @@ import {
   CUSTOMER_HOME_RAIL_LABELS,
 } from '@/utils/customer-home-rail-step';
 import { useNotifications } from '@/context/NotificationsContext';
-import { TabBarContentHeight } from '@/constants/theme';
+import { getFloatingTabBarClearance } from '@/constants/theme';
 import { useCustomerBookings } from '@/hooks/useCustomerBookings';
 import { useCustomerCompletionSummary } from '@/hooks/useCustomerCompletionSummary';
 import { resolveCustomerPaymentState } from '@/utils/customer-payment-state';
@@ -101,24 +101,21 @@ const phoneMetric = (width: number, min: number, max: number) =>
 
 function getHomeHeroMetrics(width: number) {
   return {
-    cardHeight:phoneMetric(width, 294, 330),
+    cardHeight:phoneMetric(width, 270, 304),
     cardRadius:phoneMetric(width, 20, 24),
     horizontalPadding:phoneMetric(width, 20, 24),
-    topPadding:phoneMetric(width, 20, 21),
-    bottomPadding:phoneMetric(width, 18, 20),
+    topPadding:phoneMetric(width, 16, 18),
+    bottomPadding:phoneMetric(width, 15, 17),
     headlineSize:phoneMetric(width, 30, 38),
     headlineLineHeight:phoneMetric(width, 36, 42),
-    headlineTopGap:22,
-    headlineCategoryGap:phoneMetric(width, 10, 12),
+    headlineTopGap:15,
+    headlineCategoryGap:phoneMetric(width, 8, 10),
     serviceSize:phoneMetric(width, 9.5, 12.5),
     serviceGap:phoneMetric(width, 4.5, 7),
-    ctaTopGap:phoneMetric(width, 12, 14),
-    ctaHeight:phoneMetric(width, 50, 54),
-    ctaFontSize:phoneMetric(width, 15.5, 17.5),
-    ctaLeftPadding:phoneMetric(width, 16, 18),
-    ctaTextPadding:phoneMetric(width, 12, 14),
-    ctaArrowWidth:phoneMetric(width, 34, 38),
-    metaTopGap:phoneMetric(width, 18, 20),
+    ctaTopGap:phoneMetric(width, 14, 16),
+    ctaHeight:phoneMetric(width, 46, 50),
+    ctaFontSize:phoneMetric(width, 15.5, 17),
+    metaTopGap:phoneMetric(width, 14, 16),
     metaHeight:phoneMetric(width, 22, 26),
     metaFontSize:phoneMetric(width, 10, 11.5),
     metaIconSize:phoneMetric(width, 12, 14),
@@ -126,8 +123,6 @@ function getHomeHeroMetrics(width: number) {
     brandTagGap:phoneMetric(width, 4, 6),
     taglineSize:phoneMetric(width, 8, 9.5),
     taglineTracking:phoneMetric(width, 0.6, 0.85),
-    carBadgeSize:phoneMetric(width, 46, 50),
-    carIconSize:phoneMetric(width, 20, 23),
     metaRowGap:phoneMetric(width, 3, 5),
     metaChipGap:phoneMetric(width, 3, 4),
     upperCircleSize:phoneMetric(width, 210, 250),
@@ -199,11 +194,12 @@ const TYPE = {
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 const STEPS = CUSTOMER_HOME_RAIL_LABELS;
 
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
+
 const TRUST = [
   { icon:'shield-checkmark-outline' as const, label:'DTI Registered' },
   { icon:'ribbon-outline'           as const, label:'Licensed' },
   { icon:'checkmark-circle-outline' as const, label:'Insured' },
-  { icon:'star-outline'             as const, label:'4.9 · 68 reviews' },
 ];
 
 const greet = (date = new Date()) => {
@@ -469,10 +465,7 @@ function HeaderSection({
   profile, name, router, unreadCount,
 }: any) {
   const { width } = useWindowDimensions();
-  const controlSize = phoneMetric(width, 44, 48);
-  const controlRadius = phoneMetric(width, 14, 16);
-  const avatarSize = phoneMetric(width, 40, 44);
-  const avatarRadius = phoneMetric(width, 13, 15);
+  const controlSize = phoneMetric(width, 42, 46);
   const nameSize = phoneMetric(width, 28, 33.5);
 
   return (
@@ -481,12 +474,19 @@ function HeaderSection({
       <View style={$.hdrIdentity}>
         <Tap
           onPress={() => router.push('/(customer)/settings')}
-          style={[$.hdrControl, { width:avatarSize, height:avatarSize }]}
-          targetScale={0.97}
+          style={[$.hdrControl, { width:controlSize, height:controlSize }]}
+          targetScale={0.96}
           accessibilityLabel="Open profile"
         >
-          <View style={[$.avRing, { width:avatarSize, height:avatarSize, borderRadius:avatarRadius }]}>
-            <View style={[$.avCore, { borderRadius:Math.max(0, avatarRadius - 2.2) }]}>
+          <View style={[$.hdrCircleBase, $.avRing, { width:controlSize, height:controlSize }]}>
+            <LinearGradient
+              pointerEvents="none"
+              colors={['rgba(255,232,205,0)', 'rgba(255,232,205,0.34)', 'rgba(255,232,205,0)']}
+              start={{ x:0.12, y:0.5 }}
+              end={{ x:0.88, y:0.5 }}
+              style={$.hdrTopRim}
+            />
+            <View style={$.avCore}>
               {profile?.avatar_url
                 ? <Image source={profile.avatar_url} style={{width:'100%',height:'100%'}} contentFit="cover" />
                 : <Text style={$.avChar}>{(profile?.full_name?.charAt(0)||'?').toUpperCase()}</Text>
@@ -515,11 +515,20 @@ function HeaderSection({
         <Tap
           onPress={() => router.push('/(screens)/notifications')}
           style={[$.hdrControl, { width:controlSize, height:controlSize }]}
-          targetScale={0.97}
+          targetScale={0.96}
           accessibilityLabel="Open notifications"
         >
-          <View style={[$.bellBtn, { width:controlSize, height:controlSize, borderRadius:controlRadius }]}>
-            <Ionicons name="notifications-outline" size={18} color={D.w55} />
+          <View style={[$.hdrCircleWrap, { width:controlSize, height:controlSize }]}>
+            <View style={[$.hdrCircleBase, $.bellBtn, { width:controlSize, height:controlSize }]}>
+              <LinearGradient
+                pointerEvents="none"
+                colors={['rgba(255,255,255,0)', 'rgba(255,255,255,0.28)', 'rgba(255,255,255,0)']}
+                start={{ x:0.12, y:0.5 }}
+                end={{ x:0.88, y:0.5 }}
+                style={$.hdrTopRim}
+              />
+              <Ionicons name="notifications-outline" size={18} color="rgba(255,255,255,0.78)" />
+            </View>
             {unreadCount > 0 && (
               <View style={$.notifBubble}>
                 <Text style={$.notifTxt}>{unreadCount > 99 ? '99+' : String(unreadCount)}</Text>
@@ -852,21 +861,9 @@ function HeroSection({ job, isLoading, step, router, onDone, isDismissing }: {
             paddingTop:hero.topPadding,
             paddingBottom:hero.bottomPadding,
           }]}>
-            <View style={[$.heroCarBadge, {
-              width:hero.carBadgeSize,
-              height:hero.carBadgeSize,
-              borderRadius:hero.carBadgeSize * 0.3,
-              top:hero.topPadding,
-              right:hero.horizontalPadding,
-            }]}>
-              <Ionicons name="car-sport-outline" size={hero.carIconSize} color="#F2C1A4" />
-            </View>
-
             {/* Top row */}
             <View style={$.heroTopRow}>
-              <View style={[$.heroBrandCopy, {
-                paddingRight:hero.carBadgeSize + SPACE.md,
-              }]}>
+              <View style={$.heroBrandCopy}>
                 <Text style={[$.heroBrand, {
                   fontSize:hero.brandSize,
                   marginBottom:hero.brandTagGap,
@@ -906,18 +903,16 @@ function HeroSection({ job, isLoading, step, router, onDone, isDismissing }: {
 
             {/* CTA followed by a stable full-width metadata row */}
             <View style={[$.heroBot, { marginTop:hero.ctaTopGap }]}>
-              <View style={[$.heroCTA, {
-                height:hero.ctaHeight,
-                borderRadius:hero.ctaHeight * 0.29,
-                paddingLeft:hero.ctaLeftPadding,
-              }]}>
-                <Text style={[$.heroCTATxt, {
-                  fontSize:hero.ctaFontSize,
-                  paddingRight:hero.ctaTextPadding,
-                }]}>Book Now</Text>
-                <View style={[$.heroCTAdge, { width:hero.ctaArrowWidth }]}>
-                  <Ionicons name="arrow-forward" size={phoneMetric(width, 17, 19)} color="#C14D16" />
-                </View>
+              <View style={[$.heroCTA, { height:hero.ctaHeight }]}>
+                <LinearGradient
+                  pointerEvents="none"
+                  colors={['rgba(255,255,255,0.68)', 'rgba(255,255,255,0)']}
+                  start={{ x:0.5, y:0 }}
+                  end={{ x:0.5, y:1 }}
+                  style={$.heroCTAHighlight}
+                />
+                <Text style={[$.heroCTATxt, { fontSize:hero.ctaFontSize }]}>Book Now</Text>
+                <Ionicons name="arrow-forward" size={phoneMetric(width, 16, 18)} color="#B84917" />
               </View>
               <View style={[$.heroMeta, {
                 minHeight:hero.metaHeight,
@@ -947,29 +942,122 @@ function HeroSection({ job, isLoading, step, router, onDone, isDismissing }: {
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-// SECTION: Trust badges — authority horizontal strip
+// SECTION: Trust badges — balanced static single-row credibility bar
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 function TrustSection() {
   return (
     <Animated.View entering={FadeIn.delay(285).duration(500)}>
-      <View style={$.trustStrip}>
-        <View style={$.trustGroup}>
+      <GBCard colors={GB.neutral} radius={18} bg={D.s1}>
+        <LinearGradient
+          pointerEvents="none"
+          colors={['rgba(255,228,198,0)', 'rgba(255,228,198,0.20)', 'rgba(255,228,198,0)']}
+          start={{ x:0.08, y:0.5 }}
+          end={{ x:0.92, y:0.5 }}
+          style={$.cardTopSheen}
+        />
+        <View style={$.trustBar}>
           {TRUST.map((t, i) => (
             <React.Fragment key={t.label}>
-              {i > 0 && (
-                <View style={$.trustGap}>
-                  <View style={$.trustDivider} />
-                </View>
-              )}
-              <View style={$.trustItem}>
-                <Ionicons name={t.icon} size={11} color={D.A} />
-                <Text style={$.trustTxt} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.55}>{t.label}</Text>
+              {i > 0 && <View style={$.trustDivider} />}
+              <View style={$.trustCell}>
+                <Ionicons name={t.icon} size={15} color={D.A} />
+                <Text
+                  style={$.trustTxt}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.85}
+                >
+                  {t.label}
+                </Text>
               </View>
             </React.Fragment>
           ))}
         </View>
-      </View>
+      </GBCard>
     </Animated.View>
+  );
+}
+
+function QuickActionCard({
+  action,
+  onPress,
+}: {
+  action: {
+    icon: keyof typeof Ionicons.glyphMap;
+    n: string;
+    sub: string;
+    badge: number;
+  };
+  onPress: () => void;
+}) {
+  const reducedMotion = useReducedMotion();
+  const scale = useSharedValue(1);
+  const chevronOpacity = useSharedValue(0.28);
+
+  const cardAnimStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+  }));
+
+  const chevronAnimStyle = useAnimatedStyle(() => ({
+    opacity: chevronOpacity.value,
+  }));
+
+  return (
+    <AnimatedPressable
+      onPress={onPress}
+      onPressIn={() => {
+        if (reducedMotion) return;
+        scale.set(withTiming(0.98, { duration: 95, easing: Easing.out(Easing.quad) }));
+        chevronOpacity.set(withTiming(0.78, { duration: 95, easing: Easing.out(Easing.quad) }));
+      }}
+      onPressOut={() => {
+        scale.set(withTiming(1, { duration: reducedMotion ? 1 : 170, easing: Easing.out(Easing.cubic) }));
+        chevronOpacity.set(withTiming(0.28, { duration: reducedMotion ? 1 : 190, easing: Easing.out(Easing.cubic) }));
+      }}
+      accessibilityRole="button"
+      accessibilityLabel={action.n}
+      style={[$.qaPressable, cardAnimStyle]}
+    >
+      <GBCard colors={GB.neutral} radius={18} bg="#101014" style={$.qaCardShadow}>
+        <LinearGradient
+          pointerEvents="none"
+          colors={['rgba(255,255,255,0.032)', 'rgba(255,255,255,0)']}
+          start={{ x:0.5, y:0 }}
+          end={{ x:0.5, y:0.65 }}
+          style={StyleSheet.absoluteFill}
+        />
+        <LinearGradient
+          pointerEvents="none"
+          colors={['rgba(255,228,198,0)', 'rgba(255,228,198,0.22)', 'rgba(255,228,198,0)']}
+          start={{ x:0.08, y:0.5 }}
+          end={{ x:0.92, y:0.5 }}
+          style={$.cardTopSheen}
+        />
+        <View style={$.qaCardBody}>
+          <View style={$.qaCardTop}>
+            <View style={$.qaSmIcon}>
+              <Ionicons name={action.icon} size={18} color={D.A} />
+            </View>
+            <View style={$.qaTopRight}>
+              {action.badge > 0 && (
+                <View style={$.qaBadge}>
+                  <Text style={$.qaBadgeTxt}>{action.badge}</Text>
+                </View>
+              )}
+              <Animated.View style={chevronAnimStyle}>
+                <Ionicons name="chevron-forward" size={15} color="#FFFFFF" />
+              </Animated.View>
+            </View>
+          </View>
+          <Text style={$.qaSmName} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.86}>
+            {action.n}
+          </Text>
+          <Text style={$.qaSubLbl} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.82}>
+            {action.sub}
+          </Text>
+        </View>
+      </GBCard>
+    </AnimatedPressable>
   );
 }
 
@@ -1033,27 +1121,10 @@ function QuickSection({ router, completed, job, isLoading }: {
       <View style={$.qaGrid}>
         {actions.map((action, i) => (
           <Animated.View key={action.n} entering={FadeInDown.delay(350+i*55).duration(200)} style={$.qaGridItem}>
-            <Tap onPress={() => router.push(action.r as any)} style={{flex:1}} accessibilityLabel={action.n}>
-              <GBCard colors={GB.neutral} radius={18} bg={D.s1} style={{flex:1}}>
-                <View style={$.qaCardBody}>
-                  <View style={$.qaCardTop}>
-                    <View style={$.qaSmIcon}>
-                      <Ionicons name={action.icon} size={18} color={D.A} />
-                    </View>
-                    <View style={$.qaTopRight}>
-                      {action.badge > 0 && (
-                        <View style={$.qaBadge}><Text style={$.qaBadgeTxt}>{action.badge}</Text></View>
-                      )}
-                      <View style={$.qaArrow}>
-                        <Ionicons name="arrow-forward" size={12} color={D.w38} />
-                      </View>
-                    </View>
-                  </View>
-                  <Text style={$.qaSmName} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.86}>{action.n}</Text>
-                  <Text style={$.qaSubLbl} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.82}>{action.sub}</Text>
-                </View>
-              </GBCard>
-            </Tap>
+            <QuickActionCard
+              action={action}
+              onPress={() => router.push(action.r as any)}
+            />
           </Animated.View>
         ))}
       </View>
@@ -1505,7 +1576,7 @@ export default function HomeScreen() {
           $.body,
           {
             paddingTop:SPACE.lg,
-            paddingBottom:TabBarContentHeight + insets.bottom + SPACE.xl,
+            paddingBottom: getFloatingTabBarClearance(insets.bottom, SPACE.xl),
           },
         ]}
         showsVerticalScrollIndicator={false}
@@ -1600,8 +1671,8 @@ const $ = StyleSheet.create({
   scroll:  { flex:1, zIndex:1 },
   body:    { paddingHorizontal:SPACE.page },
   sect:    { marginBottom:SPACE.xxl },
-  heroSection:{ marginBottom:SPACE.xl },
-  sectCompact:{ marginBottom:SPACE.xl },
+  heroSection:{ marginBottom:SPACE.lg },
+  sectCompact:{ marginBottom:SPACE.lg },
   inlineError:{
     minHeight:48, marginTop:-16, marginBottom:20, paddingHorizontal:14,
     flexDirection:'row', alignItems:'center', gap:10, borderRadius:14,
@@ -1611,29 +1682,38 @@ const $ = StyleSheet.create({
   inlineRetry:{ color:D.A, fontSize:11.5, fontWeight:'800' },
 
   // ── HEADER ────────────────────────────────────────────────────
-  hdr:      { width:'100%', flexDirection:'row', justifyContent:'space-between', alignItems:'center', gap:SPACE.lg, marginBottom:SPACE.xxl },
+  hdr:      { width:'100%', flexDirection:'row', justifyContent:'space-between', alignItems:'center', gap:SPACE.lg, marginBottom:SPACE.xl },
   hdrIdentity:{ flex:1, flexShrink:1, minWidth:0, flexDirection:'row', alignItems:'center', gap:12 },
   hdrCopy:  { flex:1, minWidth:0, justifyContent:'center' },
   greet:    { fontSize:13, lineHeight:17, color:'rgba(237,229,221,0.58)', fontWeight:'500', letterSpacing:0.1 },
   nameText: { fontWeight:'800', color:D.w100, letterSpacing:-0.9 },
   hdrActions:{ flexDirection:'row', alignItems:'center', gap:8, flexShrink:0 },
   hdrControl:{ flex:0, flexShrink:0, alignSelf:'center' },
+  hdrCircleWrap:{ position:'relative', alignItems:'center', justifyContent:'center' },
+  hdrCircleBase:{
+    borderRadius:999,
+    backgroundColor:'rgba(20,20,24,0.88)',
+    borderWidth:1,
+    overflow:'hidden',
+    alignItems:'center',
+    justifyContent:'center',
+    ...sh('#000',0.24,10,4),
+  },
+  hdrTopRim:{ position:'absolute', top:0, left:6, right:6, height:1 },
   bellBtn:{
-    backgroundColor:'#101011',
-    borderWidth:1, borderColor:'rgba(255,255,255,0.08)', alignItems:'center', justifyContent:'center',
-    ...sh('#000',0.10,5,2),
+    borderColor:'rgba(255,255,255,0.14)',
   },
   notifBubble:{
-    position:'absolute', top:6, right:6, minWidth:16, height:16, borderRadius:8,
+    position:'absolute', top:-1, right:-1, minWidth:16, height:16, borderRadius:999,
     backgroundColor:D.A, borderWidth:1.5, borderColor:D.bg,
     alignItems:'center', justifyContent:'center', paddingHorizontal:3,
   },
   notifTxt: { color:'#fff', fontSize:8, fontWeight:'900' },
   avRing:   {
-    padding:1.2, backgroundColor:'#101011', borderWidth:1.2,
-    borderColor:'rgba(255,112,32,0.82)',
+    padding:1.5,
+    borderColor:'rgba(255,214,174,0.24)',
   },
-  avCore:   { flex:1, backgroundColor:'#0C0C0D', alignItems:'center', justifyContent:'center', overflow:'hidden' },
+  avCore:   { flex:1, width:'100%', borderRadius:999, backgroundColor:'#0C0C0D', alignItems:'center', justifyContent:'center', overflow:'hidden' },
   avChar:   { color:D.w100, fontWeight:'800', fontSize:15 },
 
   // ── TRACKER CARD ──────────────────────────────────────────────
@@ -1704,41 +1784,35 @@ const $ = StyleSheet.create({
   heroBrandCopy:{ flex:1, minWidth:0 },
   heroBrand: { color:'#FF8445', fontWeight:'800', letterSpacing:1.55 },
   heroEye:   { color:'rgba(242,205,183,0.76)', fontWeight:'500' },
-  heroCarBadge:{
-    position:'absolute', zIndex:2, flexShrink:0,
-    backgroundColor:'rgba(45,20,13,0.58)', borderWidth:1,
-    borderColor:'rgba(245,147,95,0.24)', alignItems:'center', justifyContent:'center',
-  },
   heroH1:    {
-    fontWeight:'800', color:'#FFF8F1', letterSpacing:-1.05,
+    fontWeight:'800', color:'#FFF8F1', letterSpacing:-0.7,
   },
   heroServiceRow:{ flexDirection:'row', alignItems:'center' },
   heroServiceLabel:{ color:'rgba(239,216,202,0.82)', fontWeight:'500', letterSpacing:-0.05 },
   heroServiceDot:{ color:'#F16D2E', fontWeight:'800' },
   heroBot:   { width:'100%', alignItems:'flex-start' },
   heroCTA:{
-    flexDirection:'row', alignItems:'center', overflow:'hidden',
-    backgroundColor:'#F3E8D9', alignSelf:'flex-start',
-    borderWidth:1, borderColor:'rgba(255,247,235,0.58)',
-    ...sh('#000',0.14,6,2),
+    flexDirection:'row', alignItems:'center', justifyContent:'center', gap:9,
+    paddingHorizontal:22, borderRadius:999, overflow:'hidden',
+    backgroundColor:'#F6EFE4', alignSelf:'flex-start',
+    borderWidth:1, borderColor:'rgba(255,250,242,0.74)',
+    ...sh('#000',0.16,8,3),
   },
-  heroCTATxt:  { fontWeight:'800', color:'#37190F', letterSpacing:-0.25 },
-  heroCTAdge:  { alignSelf:'stretch', backgroundColor:'rgba(168,63,18,0.085)', alignItems:'center', justifyContent:'center' },
+  heroCTAHighlight:{ position:'absolute', top:0, left:16, right:16, height:1 },
+  heroCTATxt:  { fontWeight:'800', color:'#37190F', letterSpacing:-0.2 },
   heroMeta:    { width:'100%', flexDirection:'row', alignItems:'center' },
   heroMetaChip:{ flex:1, minWidth:0, flexDirection:'row', alignItems:'center', justifyContent:'center' },
   heroMetaDivider:{ width:StyleSheet.hairlineWidth, height:18, backgroundColor:'rgba(242,220,205,0.14)' },
   heroMetaTxt: { color:'rgba(238,219,207,0.80)', fontWeight:'600', letterSpacing:-0.1 },
 
+  // ── SHARED CARD SHEEN ────────────────────────────────────────
+  cardTopSheen: { position:'absolute', top:0, left:18, right:18, height:1, zIndex:2 },
+
   // ── TRUST ────────────────────────────────────────────────────
-  trustStrip:{
-    height:44, maxWidth:'100%', alignSelf:'center', flexDirection:'row', alignItems:'center', borderRadius:RADIUS.control,
-    justifyContent:'center', backgroundColor:D.w04, borderWidth:1, borderColor:D.w07, paddingHorizontal:32,
-  },
-  trustGroup:{ flexDirection:'row', alignItems:'center', justifyContent:'center', flexShrink:1, minWidth:0 },
-  trustGap:{ width:32, alignSelf:'stretch', alignItems:'center', justifyContent:'center' },
-  trustItem:{ flexDirection:'row', alignItems:'center', gap:8, flexShrink:1, minWidth:0 },
-  trustDivider:{ width:StyleSheet.hairlineWidth, height:14, backgroundColor:D.w07 },
-  trustTxt:{ flexShrink:1, minWidth:0, fontSize:8.5, color:D.w38, fontWeight:'700' },
+  trustBar:     { height:46, flexDirection:'row', alignItems:'center', paddingHorizontal:8 },
+  trustCell:    { flex:1, minWidth:0, flexDirection:'row', alignItems:'center', justifyContent:'center', gap:6, paddingHorizontal:4 },
+  trustDivider: { width:StyleSheet.hairlineWidth, height:15, backgroundColor:D.w07 },
+  trustTxt:     { fontSize:12.5, lineHeight:16, fontWeight:'600', color:'rgba(255, 255, 255, 0.88)', letterSpacing:-0.1, flexShrink:1 },
 
   // ── EYEBROW ──────────────────────────────────────────────────
   eyeRow: { flexDirection:'row', justifyContent:'space-between', alignItems:'center', marginBottom:SPACE.md },
@@ -1750,15 +1824,16 @@ const $ = StyleSheet.create({
   // ── QUICK ACTIONS ────────────────────────────────────────────
   qaGrid:       { flexDirection:'row', flexWrap:'wrap', gap:SPACE.md },
   qaGridItem:   { width:'48%', minHeight:86 },
-  qaCardBody:   { flex:1, padding:11 },
-  qaCardTop:    { flexDirection:'row', alignItems:'center', justifyContent:'space-between', marginBottom:6 },
-  qaTopRight:   { flexDirection:'row', alignItems:'center', gap:SPACE.xs },
-  qaArrow:      { width:24, height:24, borderRadius:12, alignItems:'center', justifyContent:'center', backgroundColor:D.w04 },
+  qaPressable:  { flex:1 },
+  qaCardShadow: { flex:1, ...sh('#000',0.28,12,4) },
+  qaCardBody:   { flex:1, padding:12 },
+  qaCardTop:    { flexDirection:'row', alignItems:'center', justifyContent:'space-between', marginBottom:7 },
+  qaTopRight:   { flexDirection:'row', alignItems:'center', gap:6 },
   qaSubLbl:     { fontSize:9.5, color:TYPE.supportingColor, fontWeight:'500', marginTop:SPACE.xs },
-  qaSmIcon:     { width:30, height:30, borderRadius:11, backgroundColor:D.w04, borderWidth:1, borderColor:D.w07, alignItems:'center', justifyContent:'center' },
+  qaSmIcon:     { width:30, height:30, borderRadius:11, backgroundColor:'rgba(255,255,255,0.045)', borderWidth:1, borderColor:'rgba(255,255,255,0.08)', alignItems:'center', justifyContent:'center' },
   qaSmName:     { fontSize:13.5, fontWeight:'700', color:D.w92, letterSpacing:-0.15 },
-  qaBadge:      { minWidth:22, height:22, paddingHorizontal:6, borderRadius:8, backgroundColor:D.Gf, borderWidth:1, borderColor:D.Gb, alignItems:'center', justifyContent:'center' },
-  qaBadgeTxt:   { color:D.G, fontSize:10, fontWeight:'800' },
+  qaBadge:      { minWidth:22, height:20, paddingHorizontal:6, borderRadius:999, backgroundColor:'rgba(255, 124, 30, 0.14)', borderWidth:1, borderColor:'rgba(255, 168, 96, 0.28)', alignItems:'center', justifyContent:'center' },
+  qaBadgeTxt:   { color:'#FFB470', fontSize:10, fontWeight:'700' },
 
   // ── SERVICES ─────────────────────────────────────────────────
   svcWrap:  { width:SERVICE_CARD_WIDTH, marginLeft:14, borderRadius:RADIUS.card, overflow:'hidden', ...sh('#000',0.28,12,5) },
