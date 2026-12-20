@@ -109,6 +109,7 @@ export interface ChatConversationThread {
     hasFeedback?: boolean;
     unreadForCustomer?: boolean;
     handedOffAt?: string;
+    staffConnected?:boolean;
     offerDismissedAt?: string;
     conversationId: string;
     title: string;

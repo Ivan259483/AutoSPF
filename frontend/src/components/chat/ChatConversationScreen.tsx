@@ -1,4 +1,8 @@
-import { useState } from 'react';
+import { useState, useRef, useLayoutEffect } from 'react';
+import { ConciergeMark } from './ConciergeIdentity';
+import { ReadAloud, Dictate } from './ChatSpeech';
+import { ChatPhoto } from './ChatPhoto';
+import { Camera, ImagePlus, Square, Layers, CalendarDays, Clock, LocateFixed, ChevronRight } from 'lucide-react';
 import type { ChatConversationThread } from './chat-utils';
 import {
     X,
@@ -31,7 +35,6 @@ import { motion, AnimatePresence } from 'framer-motion';
 
 import { Input } from '@/components/ui/input';
 import ChatAgentAvatar from './ChatAgentAvatar';
-import { CHAT_BLUE } from './chat-theme';
 
 import type { ChatRequestStatus } from '@/lib/chat-service';
 import {
@@ -66,6 +69,15 @@ function grouped(m: ChatMessage, n?: ChatMessage) {
         Math.abs(+a - +b) < 300000
     );
 }
+function safeTrackerUrl(value?: string) {
+    if (!value) return '';
+    try {
+        const url = new URL(value, window.location.href);
+        return url.origin === window.location.origin && /^https?:$/.test(url.protocol) ? url.href : '';
+    } catch {
+        return '';
+    }
+}
 function richText(value: string) {
     return value.split(/(\*\*[^*\n]+\*\*|https:\/\/[^\s<>]+)/g).map((part, i) =>
         i % 2 ? (
@@ -83,18 +95,16 @@ function richText(value: string) {
 }
 const FRIENDLY_HANDOFF_COPY = 'Sales assistance requested.';
 const FRIENDLY_SALES_JOINED_COPY = 'AutoSPF+ Sales joined the conversation.';
+const PROMPT_ICONS = [Layers, CalendarDays, LocateFixed, Clock];
 const CHAT_SUGGESTIONS = [
     'Ceramic coating pricing',
     'Book an appointment',
-    'PPF vs ceramic',
+    'Track my vehicle',
     'Business hours',
 ] as const;
 
 function getSystemMessageCopy(message: ChatMessage): string {
-    if (
-        message.meta?.type === 'sales_handoff' ||
-        message.message === 'Chat was escalated from AutoSPF+ AI to Sales.'
-    ) {
+    if (message.meta?.type === 'sales_handoff' || message.message === 'Chat was escalated from AutoSPF+ AI to Sales.') {
         return FRIENDLY_HANDOFF_COPY;
     }
     if (message.meta?.type === 'sales_joined' || message.message === 'Sales joined the conversation.') {
@@ -103,6 +113,12 @@ function getSystemMessageCopy(message: ChatMessage): string {
     return formatChatMessageText(message.message);
 }
 interface ChatConversationScreenProps {
+    photo?: string;
+    progress: number | null;
+    photoError: string;
+    choosePhoto: (file?: File) => void;
+    stop?: () => void;
+    authenticated: boolean;
     activity: string;
     onHistory: () => void;
     onMinimize: () => void;
@@ -161,16 +177,16 @@ function TrackerResultCard({ tracker, trackerUrl }: { tracker: PublicTrackerSumm
     const progress = Math.max(0, Math.min(100, Number(tracker.progressPercent || 0)));
     const assignedNames = tracker.serviceStaffAssignments.map((entry) => entry.name?.trim()).filter(Boolean);
     const teamLabel = assignedNames.length ? assignedNames.join(', ') : 'AutoSPF+ studio team';
-    const fullUrl = trackerUrl || '';
+    const fullUrl = safeTrackerUrl(trackerUrl);
 
     return (
-        <div className="w-full max-w-[92%] rounded-[26px] border !border-gray-200 bg-white text-gray-900 p-4 shadow-[0_16px_36px_rgba(15,23,42,0.10)]">
+        <div className="w-full rounded-2xl bg-[#F7F7F8] text-[#18181B] p-4">
             <div className="flex items-start gap-3">
                 <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[16px] bg-[#111111] text-white">
                     <ShieldCheck className="h-5 w-5" />
                 </div>
                 <div className="min-w-0 flex-1">
-                    <p className="text-[12px] font-bold uppercase tracking-[0.14em] text-[#0066FF]">
+                    <p className="text-[12px] font-bold uppercase tracking-[0.14em] text-[#C2410C]">
                         Live tracker verified
                     </p>
                     <h3 className="mt-1 text-[17px] font-bold leading-tight text-[#15171C]">
@@ -188,10 +204,7 @@ function TrackerResultCard({ tracker, trackerUrl }: { tracker: PublicTrackerSumm
                     <span>{tracker.bookingReference}</span>
                 </div>
                 <div className="h-2 rounded-full bg-gray-100">
-                    <div
-                        className="h-2 rounded-full bg-[#0066FF] transition-all"
-                        style={{ width: `${progress}%` }}
-                    />
+                    <div className="h-2 rounded-full bg-[#C2410C] transition-all" style={{ width: `${progress}%` }} />
                 </div>
             </div>
 
@@ -214,7 +227,7 @@ function TrackerResultCard({ tracker, trackerUrl }: { tracker: PublicTrackerSumm
                 <button
                     type="button"
                     onClick={() => window.open(fullUrl, '_blank', 'noopener,noreferrer')}
-                    className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-[15px] bg-[#0066FF] text-[13px] font-bold text-white shadow-[0_10px_24px_rgba(0,102,255,0.22)] cursor-pointer"
+                    className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-[15px] bg-[#C2410C] text-[13px] font-bold text-white cursor-pointer"
                 >
                     Open full tracker
                     <ArrowUpRight className="h-4 w-4" />
@@ -233,16 +246,16 @@ function TrackerLinkCard({
     reference?: string;
     message?: string;
 }) {
-    const url = trackerUrl || '/customer/live-tracker';
+    const url = safeTrackerUrl(trackerUrl) || '/customer/dashboard?section=tracker';
 
     return (
-        <div className="w-full max-w-[92%] rounded-[26px] border !border-gray-200 bg-white text-gray-900 p-4 shadow-[0_16px_36px_rgba(15,23,42,0.10)]">
+        <div className="w-full rounded-2xl bg-[#F7F7F8] text-[#18181B] p-4">
             <div className="flex items-start gap-3">
                 <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[16px] bg-[#111111] text-white">
                     <ShieldCheck className="h-5 w-5" />
                 </div>
                 <div className="min-w-0 flex-1">
-                    <p className="text-[12px] font-bold uppercase tracking-[0.14em] text-[#0066FF]">Live tracker</p>
+                    <p className="text-[12px] font-bold uppercase tracking-[0.14em] text-[#C2410C]">Live tracker</p>
                     <h3 className="mt-1 text-[17px] font-bold leading-tight text-[#15171C]">
                         Appointment status ready
                     </h3>
@@ -259,7 +272,7 @@ function TrackerLinkCard({
             <button
                 type="button"
                 onClick={() => window.location.assign(url)}
-                className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-[15px] bg-[#0066FF] text-[13px] font-bold text-white shadow-[0_10px_24px_rgba(0,102,255,0.22)] cursor-pointer"
+                className="mt-4 flex h-11 w-full items-center justify-center gap-2 rounded-[15px] bg-[#C2410C] text-[13px] font-bold text-white cursor-pointer"
             >
                 Open live tracker
                 <ArrowUpRight className="h-4 w-4" />
@@ -271,6 +284,13 @@ function TrackerLinkCard({
 export default function ChatConversationScreen({
     messages,
     input,
+    inputFocused,
+    photo,
+    progress,
+    photoError,
+    choosePhoto,
+    stop,
+    authenticated,
     activity,
     onHistory,
     onMinimize,
@@ -321,6 +341,15 @@ export default function ChatConversationScreen({
     onResendSetupEmail,
     onChangeRegistrationEmail,
 }: ChatConversationScreenProps) {
+    const gallery = useRef<HTMLInputElement>(null);
+    const camera = useRef<HTMLInputElement>(null);
+    const [tools, showTools] = useState(false);
+    useLayoutEffect(() => {
+        const el = inputRef.current;
+        if (!el) return;
+        el.style.height = 'auto';
+        el.style.height = Math.min(110, el.scrollHeight) + 'px';
+    }, [input, inputRef]);
     const [rating, rate] = useState(0);
     const [comment, setComment] = useState('');
     const [copied, setCopied] = useState('');
@@ -333,8 +362,13 @@ export default function ChatConversationScreen({
         handoffStatus !== 'unknown' &&
         !handoffBusy &&
         !isSending &&
-        !!input.trim() &&
+        (!!input.trim() || !!photo) &&
         registrationStep !== 'submitting';
+    const reviewing =
+        !!thread?.reviewStartedAt &&
+        !messages.some(
+            (m) => m.sender === 'sales' && Date.parse(m.createdAt || '') >= Date.parse(thread.reviewStartedAt || ''),
+        );
     const status = offline
         ? 'Reconnecting…'
         : closed
@@ -345,7 +379,7 @@ export default function ChatConversationScreen({
               ? 'Status unavailable'
               : ai
                 ? 'Virtual concierge'
-                : thread?.reviewStartedAt
+                : reviewing
                   ? 'Reviewing your concern'
                   : handoffStatus === 'booking_created'
                     ? 'Booking created'
@@ -355,7 +389,8 @@ export default function ChatConversationScreen({
                         ? 'Sales representative'
                         : 'AutoSPF+ Sales';
     const last = messages[messages.length - 1];
-    const loading = (isSending && ai && last?.sender === 'user') || registrationStep === 'submitting';
+    const loading =
+        (isSending && progress === null && ai && last?.sender === 'user') || registrationStep === 'submitting';
     const copy = async (m: ChatMessage) => {
         try {
             await navigator.clipboard.writeText(m.message);
@@ -367,10 +402,28 @@ export default function ChatConversationScreen({
     return (
         <div className="flex h-full min-h-0 flex-1 flex-col">
             <header className="support-bar">
-                <button onClick={onHistory} aria-label="Conversation history" disabled={isSending}>
+                <button onClick={onHistory} aria-label="Conversation history" disabled={isSending || handoffBusy}>
                     <History size={20} />
                 </button>
-                {agentIdentity.kind === 'human' && <ChatAgentAvatar identity={agentIdentity} size="sm" />}
+                {agentIdentity.kind === 'human' ? (
+                    <ChatAgentAvatar key={agentIdentity.displayName} identity={agentIdentity} size="sm" />
+                ) : (
+                    <ConciergeMark
+                        state={
+                            offline
+                                ? 'offline'
+                                : handoffBusy || waiting
+                                  ? 'connecting'
+                                  : loading
+                                    ? 'processing'
+                                    : stop
+                                      ? 'generating'
+                                      : inputFocused
+                                        ? 'listening'
+                                        : 'idle'
+                        }
+                    />
+                )}
                 <div className="min-w-0 flex-1">
                     <strong className="block truncate">
                         {agentIdentity.kind === 'human' ? (
@@ -388,7 +441,11 @@ export default function ChatConversationScreen({
                 <button onClick={onStartNewChat} disabled={isSending || handoffBusy} aria-label="Start new chat">
                     <Plus size={19} />
                 </button>
-                <button onClick={onExpand} aria-label={['Expand', 'Full screen', 'Compact'][size]}>
+                <button
+                    className="desktop-only"
+                    onClick={onExpand}
+                    aria-label={['Expand', 'Full screen', 'Compact'][size]}
+                >
                     {size === 2 ? <Minimize2 size={17} /> : <Maximize2 size={17} />}
                 </button>
                 <button onClick={onMinimize} aria-label="Minimize chat">
@@ -422,7 +479,7 @@ export default function ChatConversationScreen({
                     const end = !grouped(msg, messages[i + 1]);
                     const name = msg.senderName || 'AutoSPF+ Sales';
                     const receipt =
-                        mine && !ai && date && /^[a-f0-9]{24}$/i.test(msg.id)
+                        mine && date && /^[a-f0-9]{24}$/i.test(msg.id)
                             ? Date.parse(thread?.salesReadAt || '') >= +date
                                 ? 'Read'
                                 : Date.parse(thread?.salesDeliveredAt || '') >= +date
@@ -430,8 +487,8 @@ export default function ChatConversationScreen({
                                   : 'Sent'
                             : '';
                     return (
-                        <div key={msg.id}>
-                            {day && (
+                        <div key={msg.id} className={welcome ? 'intro' : ''}>
+                            {day && !welcome && (
                                 <div className="support-day">
                                     {date.toLocaleDateString(undefined, {
                                         day: 'numeric',
@@ -466,11 +523,21 @@ export default function ChatConversationScreen({
                                             {name} · Sales
                                         </div>
                                     )}
-                                    {bot && start && !welcome && (
-                                        <div className="support-meta mb-1">AutoSPF+ AI</div>
-                                    )}
-                                    <div className={'whitespace-pre-wrap ' + (mine ? 'outgoing' : '')}>
-                                        {bot ? richText(msg.message) : msg.message}
+                                    {bot && start && !welcome && <div className="support-meta mb-1">AutoSPF+ AI</div>}
+                                    <div className={'whitespace-pre-wrap ' + (mine ? 'outgoing' : 'reply')}>
+                                        {msg.meta?.type === 'vehicle_photo' && thread && (
+                                            <ChatPhoto thread={thread.conversationId} id={msg.id} />
+                                        )}
+                                        {welcome ? (
+                                            <>
+                                                <h2>{msg.message.split('\n')[0]}</h2>
+                                                {msg.message.split('\n').slice(1).join('\n').trim()}
+                                            </>
+                                        ) : bot ? (
+                                            richText(msg.message)
+                                        ) : (
+                                            msg.message
+                                        )}
                                     </div>
                                     {!!msg.actionChips?.length && ai && (
                                         <div className="support-actions">
@@ -488,23 +555,65 @@ export default function ChatConversationScreen({
                                             ))}
                                         </div>
                                     )}
-                                    {end && (
+                                    {bot && ai && i === messages.length - 1 && !isSending && (
+                                        <div className="support-actions context">
+                                            {msg.meta?.type === 'damage_advice' && (
+                                                <>
+                                                    <button onClick={() => gallery.current?.click()}>
+                                                        <ImagePlus size={16} />
+                                                        Add a photo
+                                                    </button>
+                                                    <a href="/ar-estimator">
+                                                        Damage scan &amp; AR
+                                                        <ArrowUpRight size={14} />
+                                                    </a>
+                                                </>
+                                            )}
+                                            {msg.meta?.type === 'package_options' && (
+                                                <>
+                                                    <a href="/services">View packages</a>
+                                                    <button onClick={() => onSuggestionSelect('Book an appointment')}>
+                                                        Book a visit
+                                                    </button>
+                                                </>
+                                            )}
+                                            {authenticated && msg.meta?.type === 'service_tracking' && (
+                                                <a href="/customer/dashboard?section=tracker">
+                                                    Live tracking
+                                                    <ArrowUpRight size={14} />
+                                                </a>
+                                            )}
+                                            {authenticated &&
+                                                [
+                                                    'reservation_status',
+                                                    'appointment_details',
+                                                    'service_tracking',
+                                                ].includes(msg.meta?.type || '') && (
+                                                    <a href="/customer/dashboard">
+                                                        Booking details
+                                                        <ChevronRight size={14} />
+                                                    </a>
+                                                )}
+                                            {authenticated && msg.meta?.type === 'reservation_status' && (
+                                                <a href="/customer/dashboard?section=payments">Payment history</a>
+                                            )}
+                                        </div>
+                                    )}
+                                    {!welcome && (
                                         <div className={'support-meta ' + (mine ? 'justify-end' : '')}>
-                                            {date?.toLocaleTimeString(undefined, {
-                                                hour: 'numeric',
-                                                minute: '2-digit',
-                                            })}{' '}
+                                            {end &&
+                                                date?.toLocaleTimeString(undefined, {
+                                                    hour: 'numeric',
+                                                    minute: '2-digit',
+                                                })}{' '}
                                             {receipt}
                                             {msg.delivery?.status === 'sending' && 'Sending…'}
                                             {!welcome && (
                                                 <span className="support-tools">
                                                     <button aria-label="Copy message" onClick={() => copy(msg)}>
-                                                        {copied === msg.id ? (
-                                                            <Check size={14} />
-                                                        ) : (
-                                                            <Copy size={14} />
-                                                        )}
+                                                        {copied === msg.id ? <Check size={14} /> : <Copy size={14} />}
                                                     </button>
+                                                    {bot && !stop && <ReadAloud text={msg.message} />}
                                                     {bot &&
                                                         /^[a-f0-9]{24}$/i.test(msg.id) &&
                                                         [true, false].map((helpful) => (
@@ -513,9 +622,7 @@ export default function ChatConversationScreen({
                                                                 disabled={handoffBusy}
                                                                 aria-pressed={msg.helpful === helpful}
                                                                 aria-label={helpful ? 'Helpful' : 'Not helpful'}
-                                                                onClick={() =>
-                                                                    action('vote', { id: msg.id, helpful })
-                                                                }
+                                                                onClick={() => action('vote', { id: msg.id, helpful })}
                                                             >
                                                                 {helpful ? (
                                                                     <ThumbsUp
@@ -558,21 +665,30 @@ export default function ChatConversationScreen({
                     );
                 })}
                 {ai && !leadRequired && messages.length === 1 && messages[0].meta?.type === 'concierge_welcome' && (
-                    <div className="mt-4 grid grid-cols-2 gap-2">
-                        {CHAT_SUGGESTIONS.map((item) => (
-                            <button
-                                key={item}
-                                disabled={isSending}
-                                className="chip"
-                                onClick={() => onSuggestionSelect(item)}
-                            >
-                                {item}
-                            </button>
-                        ))}
+                    <div className="home-prompts mt-5">
+                        {CHAT_SUGGESTIONS.map((item, i) => {
+                            const Icon = PROMPT_ICONS[i];
+                            return (
+                                <button
+                                    key={item}
+                                    disabled={isSending}
+                                    className="chip"
+                                    onClick={() => onSuggestionSelect(item)}
+                                >
+                                    <Icon size={20} />
+                                    {item}
+                                </button>
+                            );
+                        })}
+                    </div>
+                )}
+                {handoffBusy && contactCapturePurpose === 'handoff' && (
+                    <div role="status" className="working">
+                        Sending your request to Sales…
                     </div>
                 )}
                 {loading && (
-                    <div role="status" className="support-info">
+                    <div role="status" className="working">
                         {requestStatus === 'retrying'
                             ? 'Retrying…'
                             : registrationStep === 'submitting'
@@ -587,32 +703,52 @@ export default function ChatConversationScreen({
                 )}
                 {copied === 'error' && <p role="alert">Copy unavailable. Select the text to copy.</p>}
                 {ai && !leadRequired && showConnectToSales && !isSending && (
-                    <div className="support-actions">
+                    <div className="support-actions choices">
                         <button className="primary" disabled={handoffBusy} onClick={onHandoff}>
-                            Talk to a Sales Representative
+                            <Headset size={18} />
+                            Connect with a Sales Specialist
                         </button>
                         <button disabled={handoffBusy} onClick={() => action('continue')}>
-                            Continue with AI
+                            Continue with AI Concierge
                         </button>
                     </div>
                 )}
                 {waiting && (
-                    <div className="mt-5 rounded-2xl bg-[#1c1e22] p-4 text-sm">
-                        <strong>Your request has been sent.</strong>
-                        <p className="mt-1 text-[#bbc1cc]">
-                            Sales can review this conversation. You can leave more details while you wait.
+                    <section className="handoff-card">
+                        <strong>
+                            <Headset size={19} />
+                            Your request is with Sales
+                        </strong>
+                        <p>
+                            {thread?.staffConnected === false
+                                ? 'No specialist is connected right now. Leave a message and the team can reply here.'
+                                : 'You can keep browsing. A specialist will reply in this conversation.'}
                         </p>
                         <div className="support-actions">
-                            <button onClick={() => inputRef.current?.focus()}>Add more details</button>
-                            <button disabled={handoffBusy} onClick={() => action('cancel')}>
-                                Return to AI
+                            <button onClick={() => inputRef.current?.focus()}>
+                                <Plus size={15} />
+                                Add details
+                            </button>
+                            <button onClick={() => gallery.current?.click()}>
+                                <Camera size={16} />
+                                Photo
                             </button>
                         </div>
-                    </div>
+                        <button className="return-ai" disabled={handoffBusy} onClick={() => action('cancel')}>
+                            Return to AI
+                        </button>
+                    </section>
+                )}
+                {reviewing && agentIdentity.kind === 'human' && !closed && (
+                    <section className="handoff-card">
+                        <strong>{agentIdentity.displayName} is reviewing your inquiry</strong>
+                        <p>You can continue browsing or add details below. The reply will appear here.</p>
+                    </section>
                 )}
                 {closed && thread?.handedOffAt && !thread.hasFeedback && (
-                    <div className="mt-6 rounded-2xl bg-[#1c1e22] p-4">
-                        How was your experience?
+                    <div className="handoff-card">
+                        <strong>Your inquiry has been resolved.</strong>
+                        <p>How was your experience with {thread.assignedSalesName || 'our team'}?</p>
                         <div className="support-tools">
                             {[1, 2, 3, 4, 5].map((n) => (
                                 <button
@@ -621,7 +757,7 @@ export default function ChatConversationScreen({
                                     aria-pressed={n === rating}
                                     onClick={() => rate(n)}
                                 >
-                                    <Star color="#ff935c" size={21} fill={rating >= n ? '#ff935c' : 'none'} />
+                                    <Star color="#c2410c" size={21} fill={rating >= n ? '#c2410c' : 'none'} />
                                 </button>
                             ))}
                         </div>
@@ -673,7 +809,7 @@ export default function ChatConversationScreen({
                                     )
                                 }
                                 className="flex min-h-11 w-full items-center justify-center gap-2 rounded-[14px] px-4 text-[13px] font-semibold whitespace-nowrap text-white cursor-pointer"
-                                style={{ backgroundColor: CHAT_BLUE }}
+                                style={{ backgroundColor: '#c2410c' }}
                             >
                                 <Mail className="h-4 w-4 shrink-0" />
                                 Open Gmail
@@ -706,65 +842,63 @@ export default function ChatConversationScreen({
             </div>
 
             <AnimatePresence>
-                {leadRequired &&
-                    !isSalesHandoff &&
-                    (registrationStep === 'idle' || registrationStep === 'sent') && (
-                        <motion.div
-                            initial={{ opacity: 0, height: 0 }}
-                            animate={{ opacity: 1, height: 'auto' }}
-                            exit={{ opacity: 0, height: 0 }}
-                            className="max-h-[54%] overflow-auto shrink-0 border-t !border-gray-100 px-6 py-4"
-                        >
-                            <div className="rounded-[28px] border !border-gray-200 bg-white text-gray-900 p-5 shadow-[0_12px_32px_rgba(15,23,42,0.08)]">
-                                <p className="text-[16px] font-semibold text-[#15171C]">
-                                    {contactCapturePurpose === 'handoff'
-                                        ? 'Connect with AutoSPF+ Sales'
-                                        : 'Get a tailored SPF quote'}
-                                </p>
-                                <p className="mt-1 text-[13px] leading-relaxed text-[#6B7280]">
-                                    {contactCapturePurpose === 'handoff'
-                                        ? 'Share your name and mobile number so Sales can identify and assist you in this conversation.'
-                                        : 'Share your contact details and our studio team will follow up with the right protection package for your vehicle.'}
-                                </p>
-                                <div className="mt-3 space-y-2">
-                                    <div className="flex h-12 items-center gap-2 rounded-[14px] border !border-gray-200 bg-gray-50 px-3 transition-colors focus-within:!border-[#0066FF]">
-                                        <User className="h-4 w-4 shrink-0 text-gray-400" />
-                                        <Input
-                                            value={leadName}
-                                            onChange={(e) => onLeadNameChange(e.target.value)}
-                                            aria-label="Your name"
-                                            placeholder="Your name"
-                                            className="h-9 border-0 bg-transparent p-0 text-sm focus-visible:ring-0"
-                                        />
-                                    </div>
-                                    <div className="flex h-12 items-center gap-2 rounded-[14px] border !border-gray-200 bg-gray-50 px-3 transition-colors focus-within:!border-[#0066FF]">
-                                        <PhoneCall className="h-4 w-4 shrink-0 text-gray-400" />
-                                        <Input
-                                            value={leadPhone}
-                                            onChange={(e) => onLeadPhoneChange(e.target.value)}
-                                            type="tel"
-                                            aria-label="Phone number"
-                                            placeholder="Phone number"
-                                            className="h-9 border-0 bg-transparent p-0 text-sm focus-visible:ring-0"
-                                        />
-                                    </div>
+                {leadRequired && !isSalesHandoff && (registrationStep === 'idle' || registrationStep === 'sent') && (
+                    <motion.div
+                        initial={{ opacity: 0, height: 0 }}
+                        animate={{ opacity: 1, height: 'auto' }}
+                        exit={{ opacity: 0, height: 0 }}
+                        className="contact-capture max-h-[54%] overflow-auto shrink-0 border-t !border-gray-100 px-4 py-2"
+                    >
+                        <div className="rounded-[28px] border !border-gray-200 bg-white text-gray-900 p-5 shadow-[0_12px_32px_rgba(15,23,42,0.08)]">
+                            <p className="text-[16px] font-semibold text-[#15171C]">
+                                {contactCapturePurpose === 'handoff'
+                                    ? 'Connect with AutoSPF+ Sales'
+                                    : 'Get a tailored SPF quote'}
+                            </p>
+                            <p className="mt-1 text-[13px] leading-relaxed text-[#6B7280]">
+                                {contactCapturePurpose === 'handoff'
+                                    ? 'Share your name and mobile number so Sales can identify and assist you in this conversation.'
+                                    : 'Share your contact details and our studio team will follow up with the right protection package for your vehicle.'}
+                            </p>
+                            <div className="mt-3 space-y-2">
+                                <div className="flex h-12 items-center gap-2 rounded-[14px] border !border-gray-200 bg-gray-50 px-3 transition-colors focus-within:!border-[#C2410C]">
+                                    <User className="h-4 w-4 shrink-0 text-gray-400" />
+                                    <Input
+                                        value={leadName}
+                                        onChange={(e) => onLeadNameChange(e.target.value)}
+                                        aria-label="Your name"
+                                        placeholder="Your name"
+                                        className="h-9 border-0 bg-transparent p-0 text-sm focus-visible:ring-0"
+                                    />
                                 </div>
-                                <button
-                                    type="button"
-                                    onClick={onLeadSubmit}
-                                    disabled={handoffBusy}
-                                    className="mt-3 flex h-11 w-full items-center justify-center rounded-[14px] text-[13px] font-bold text-white shadow-[0_10px_24px_rgba(0,102,255,0.22)] disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
-                                    style={{ backgroundColor: CHAT_BLUE }}
-                                >
-                                    {contactCapturePurpose === 'handoff'
-                                        ? handoffBusy
-                                            ? 'Connecting...'
-                                            : 'Continue to Sales'
-                                        : 'Submit details'}
-                                </button>
+                                <div className="flex h-12 items-center gap-2 rounded-[14px] border !border-gray-200 bg-gray-50 px-3 transition-colors focus-within:!border-[#C2410C]">
+                                    <PhoneCall className="h-4 w-4 shrink-0 text-gray-400" />
+                                    <Input
+                                        value={leadPhone}
+                                        onChange={(e) => onLeadPhoneChange(e.target.value)}
+                                        type="tel"
+                                        aria-label="Phone number"
+                                        placeholder="Phone number"
+                                        className="h-9 border-0 bg-transparent p-0 text-sm focus-visible:ring-0"
+                                    />
+                                </div>
                             </div>
-                        </motion.div>
-                    )}
+                            <button
+                                type="button"
+                                onClick={onLeadSubmit}
+                                disabled={handoffBusy}
+                                className="mt-3 flex h-11 w-full items-center justify-center rounded-[14px] text-[13px] font-bold text-white disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+                                style={{ backgroundColor: '#c2410c' }}
+                            >
+                                {contactCapturePurpose === 'handoff'
+                                    ? handoffBusy
+                                        ? 'Connecting...'
+                                        : 'Continue to Sales'
+                                    : 'Submit details'}
+                            </button>
+                        </div>
+                    </motion.div>
+                )}
             </AnimatePresence>
 
             {leadRequired && (
@@ -806,19 +940,95 @@ export default function ChatConversationScreen({
                                 Connect to Sales
                             </button>
                         )}
+                        <input
+                            hidden
+                            ref={gallery}
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp"
+                            onChange={(e) => {
+                                if (e.target.files?.[0]) choosePhoto(e.target.files[0]);
+                                e.target.value = '';
+                                showTools(false);
+                            }}
+                        />
+                        <input
+                            hidden
+                            ref={camera}
+                            type="file"
+                            accept="image/*"
+                            capture="environment"
+                            onChange={(e) => {
+                                if (e.target.files?.[0]) choosePhoto(e.target.files[0]);
+                                e.target.value = '';
+                                showTools(false);
+                            }}
+                        />
+                        {tools && (
+                            <div className="support-actions photos">
+                                <button onClick={() => gallery.current?.click()}>
+                                    <ImagePlus size={17} />
+                                    Choose photo
+                                </button>
+                                <button className="camera" onClick={() => camera.current?.click()}>
+                                    <Camera size={17} />
+                                    Camera
+                                </button>
+                            </div>
+                        )}
+                        {photo && (
+                            <div className="photo-preview">
+                                <img src={photo} alt="Selected photo" />
+                                <span>
+                                    {progress === null
+                                        ? 'Vehicle photo'
+                                        : progress === 100
+                                          ? 'Saving photo…'
+                                          : 'Uploading ' + progress + '%'}
+                                </span>
+                                <button
+                                    aria-label="Remove photo"
+                                    disabled={progress !== null}
+                                    onClick={() => choosePhoto()}
+                                >
+                                    <X size={18} />
+                                </button>
+                            </div>
+                        )}
+                        {!!photoError && (
+                            <div className="photo-error" role="alert">
+                                {photoError}
+                                {photo && (
+                                    <button onClick={onSend} disabled={!canSend}>
+                                        Retry
+                                    </button>
+                                )}
+                            </div>
+                        )}
                         <div className="support-input">
+                            <button
+                                type="button"
+                                disabled={isSending || handoffBusy || !!photo || leadRequired}
+                                aria-expanded={tools}
+                                aria-label="Attach photo"
+                                onClick={() => showTools(!tools)}
+                            >
+                                <Plus size={21} />
+                            </button>
                             <textarea
                                 ref={inputRef}
                                 value={input}
                                 onChange={(e) => onInputChange(e.target.value)}
                                 onFocus={onInputFocus}
                                 onBlur={onInputBlur}
-                                placeholder={chatInputPlaceholder}
+                                placeholder={photo ? 'Add a caption…' : chatInputPlaceholder}
                                 aria-label="Message"
                                 maxLength={4000}
                                 rows={1}
                                 disabled={
-                                    handoffBusy || registrationStep === 'submitting' || handoffStatus === 'unknown'
+                                    progress !== null ||
+                                    handoffBusy ||
+                                    registrationStep === 'submitting' ||
+                                    handoffStatus === 'unknown'
                                 }
                                 onKeyDown={(e) => {
                                     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -827,14 +1037,23 @@ export default function ChatConversationScreen({
                                     }
                                 }}
                             />
-                            <button
-                                className={canSend ? 'primary' : ''}
-                                disabled={!canSend}
-                                aria-label="Send message"
-                                onClick={onSend}
-                            >
-                                <ArrowUp size={21} />
-                            </button>
+                            {!isSending && !input && !photo && !handoffBusy && !leadRequired && (
+                                <Dictate onText={onInputChange} />
+                            )}
+                            {stop ? (
+                                <button className="send-control primary" aria-label="Stop generating" onClick={stop}>
+                                    <Square size={14} fill="currentColor" />
+                                </button>
+                            ) : (
+                                <button
+                                    className={'send-control ' + (canSend ? 'primary' : '')}
+                                    disabled={!canSend}
+                                    aria-label="Send message"
+                                    onClick={onSend}
+                                >
+                                    <ArrowUp size={21} />
+                                </button>
+                            )}
                         </div>
                         <div className="support-info">
                             {ai

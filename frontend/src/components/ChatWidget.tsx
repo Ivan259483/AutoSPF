@@ -327,7 +327,7 @@ const windowVariants: Variants = {
         opacity: 1,
         scale: 1,
         y: 0,
-        transition: { type: 'spring', stiffness: 380, damping: 32 },
+        transition: { duration: 0.18, ease:'easeOut' },
     },
     exit: { opacity: 0, scale: 0.96, y: 12, transition: { duration: 0.16 } },
 };
@@ -372,6 +372,51 @@ export default function ChatWidget({
     const [away,setAway]=useState(false);
     const [notice,setNotice]=useState('');
     const [activity,setActivity]=useState('');
+    const [suggestions,setSuggestions]=useState<{vehicle?:string;hasActiveVisit?:boolean}>({});
+    const [draftPhoto,attach]=useState<{file:File;url:string;id:string}|null>(null);
+    const [progress,upload]=useState<number|null>(null);
+    const [photoError,showPhotoError]=useState('');
+    const nextPrompt=useRef('');
+    const generation=useRef<{controller:AbortController;conversationId:string;clientMessageId:string}|null>(null);
+    const [generating,generate]=useState(false);
+    const stop=async()=>{
+        const current=generation.current;
+        if(!current)return;
+        current.controller.abort();
+        try {
+            const {data}=await api.post('/chat/message/stop',{conversationId:current.conversationId,clientMessageId:current.clientMessageId,guestKey:getChatGuestKey()});
+            setNotice(data.stopped?'Generation stopped.':'Reply already finished.');
+        }catch{setNotice('Connection lost. Check your history for the reply.')}
+        finally {refresh(n=>n+1)}
+    };
+    const choosePhoto=(file?:File)=>{
+        if(file&&(!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>5*1024*1024)){
+            showPhotoError('Use a JPEG, PNG or WebP photo up to 5 MB.');return;
+        }
+        showPhotoError('');
+        attach(file?{file,url:URL.createObjectURL(file),id:createMessageId('photo')}:null);
+    };
+    useEffect(()=>()=>{if(draftPhoto)URL.revokeObjectURL(draftPhoto.url)},[draftPhoto]);
+    const sendPhoto=async()=>{
+        if(!draftPhoto||!activeConversationId||sendGuardRef.current)return;
+        sendGuardRef.current=true;
+        forceNextAutoScrollRef.current=true;
+        upload(0);showPhotoError('');setIsSending(true);
+        try{
+            const form=new FormData();
+            form.set('guestKey',getChatGuestKey());form.set('photo',draftPhoto.file);
+            form.set('clientMessageId',draftPhoto.id);form.set('caption',input.trim());
+            const {data}=await api.post('/chat/conversations/'+activeConversationId+'/photos',form,{
+                headers:{'Content-Type':'multipart/form-data'},
+                onUploadProgress:({loaded,total})=>{if(total)upload(Math.round(100*loaded/total))}
+            });
+            setMessages(current=>current.some(m=>m.id===data.message.id)?current:[...current,...mapApiMessages([data.message])]);
+            choosePhoto();setInput('');setNotice('');
+            if(handoffStatus==='ai_handling')setNotice('Photo saved. Connect to Sales for a specialist review.');
+            refresh(n=>n+1);
+        }catch{showPhotoError('Photo not sent. Check the file and connection, then retry.')}
+        finally{upload(null);setIsSending(false);sendGuardRef.current=false}
+    };
     const sales=['needs_sales','in_conversation','waiting_customer','booking_created'].includes(handoffStatus);
     const {typing,signal,offline}=useConciergeSync(activeConversationId,false,(event)=>{
         if (!isOpen || screen!=='chat') { if(event==='sales')setUnread(n=>n+1); return; }
@@ -419,6 +464,8 @@ export default function ChatWidget({
         }
 
         shouldAutoScrollRef.current = true;
+        setAway(false);
+        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) behavior='auto';
         forceNextAutoScrollRef.current = false;
         if (autoScrollLockTimeoutRef.current) {
             window.clearTimeout(autoScrollLockTimeoutRef.current);
@@ -433,6 +480,19 @@ export default function ChatWidget({
             behavior,
         });
     }, [updateAutoScrollIntent]);
+
+    // Keep the tail in view through composer growth, keyboard changes and expansion.
+    // A reader who has scrolled up keeps their position.
+    useEffect(() => {
+        const node = messagesScrollRef.current;
+        if (!node || !isOpen || screen !== 'chat') return;
+        const observer = new ResizeObserver(() => {
+            if (shouldAutoScrollRef.current) scrollChatToBottom('auto');
+            else updateAutoScrollIntent();
+        });
+        observer.observe(node);
+        return () => observer.disconnect();
+    }, [screen, isOpen, scrollChatToBottom, updateAutoScrollIntent]);
 
     const containChatScrollGesture = useCallback((event: React.WheelEvent | React.TouchEvent) => {
         event.stopPropagation();
@@ -455,7 +515,26 @@ export default function ChatWidget({
         {kind:'human' as const,displayName:agentName,initials:getInitials(agentName),avatarUrl:resolvePayloadAvatar(agent)} :
         {kind:'bot' as const,displayName:handoffStatus==='ai_handling'?'AutoSPF+ AI':'AutoSPF+ Sales',initials:'A+',avatarUrl:''};
 
+    useEffect(()=>{
+        if(!authed || !isOpen || screen!=='home')return;
+        const request=new AbortController();
+        api.get('/chat/welcome-actions',{signal:request.signal}).then(r=>setSuggestions(r.data)).catch(()=>setSuggestions({}));
+        return ()=>request.abort();
+    },[authed,isOpen,screen]);
+    useEffect(()=>{
+        if(!isOpen)return;
+        const viewport=window.visualViewport;
+        const panel=document.querySelector<HTMLElement>('.concierge-panel');
+        const resize=()=>{
+            panel?.style.setProperty('--chat-height',(viewport?.height||window.innerHeight)+'px');
+            panel?.style.setProperty('--chat-top',(viewport?.offsetTop||0)+'px');
+        };
+        resize(); viewport?.addEventListener('resize',resize);viewport?.addEventListener('scroll',resize);
+        return ()=>{viewport?.removeEventListener('resize',resize);viewport?.removeEventListener('scroll',resize)};
+    },[isOpen]);
     const resetThreadLocalState = () => {
+        choosePhoto();
+        setInput('');
         setRegistrationStep('idle');
         setRegistrationDraft(emptyRegistrationDraft());
         setRegistrationEmailSent('');
@@ -519,7 +598,7 @@ export default function ChatWidget({
             setScreen('chat');
             setIsOpen(true);
         } catch (error) {
-            console.warn('[ChatWidget] Unable to open conversation:', error);
+            console.warn('[ChatWidget] Unable to open conversation', (error as Error).name);
             toast.error('Unable to open this conversation.');
         } finally {
             setIsSending(false);
@@ -558,7 +637,7 @@ export default function ChatWidget({
             setScreen('chat');
             setIsOpen(true);
         } catch (error) {
-            console.warn('[ChatWidget] Unable to create conversation:', error);
+            nextPrompt.current='';
             toast.error('Unable to start a new conversation.');
         } finally {
             setIsSending(false);
@@ -611,7 +690,7 @@ export default function ChatWidget({
                 }
             })
             .catch((error) => {
-                console.warn('[ChatWidget] Unable to load conversations:', error);
+                console.warn('[ChatWidget] Unable to load conversations', (error as Error).name);
             });
 
         return () => {
@@ -620,7 +699,7 @@ export default function ChatWidget({
     }, [isOpen]);
 
     useEffect(() => {
-        if (!isOpen || typeof window === 'undefined') return undefined;
+        if (!isOpen || typeof window === 'undefined' || (size!==2 && window.innerWidth>620)) return undefined;
 
         const body = document.body;
         const html = document.documentElement;
@@ -675,7 +754,7 @@ export default function ChatWidget({
             bodyScrollLockRef.current = null;
             window.scrollTo({ top: snapshot.scrollY, behavior: 'auto' });
         };
-    }, [isOpen]);
+    }, [isOpen,size]);
 
     useEffect(() => {
         return () => {
@@ -697,7 +776,7 @@ export default function ChatWidget({
 
         const frameId = window.requestAnimationFrame(() => {
             if (shouldAutoScrollRef.current || forceNextAutoScrollRef.current) {
-                scrollChatToBottom('smooth');
+                scrollChatToBottom(isSending || messages[messages.length-1]?.meta?.type==='vehicle_photo' ? 'auto' : 'smooth');
             }
         });
 
@@ -707,8 +786,9 @@ export default function ChatWidget({
     useEffect(() => {
         if (isOpen) {
             setUnread(0);
-            if (screen === 'chat') {
-                setTimeout(() => inputRef.current?.focus(), 300);
+            if (screen === 'chat' && window.matchMedia('(pointer:fine)').matches) {
+                const frame = requestAnimationFrame(() => inputRef.current?.focus({preventScroll:true}));
+                return () => cancelAnimationFrame(frame);
             }
         }
     }, [isOpen, screen]);
@@ -1256,7 +1336,11 @@ export default function ChatWidget({
         const assistantId = `assistant-${clientMessageId}`;
 
         try {
+            const controller=new AbortController();
+            generation.current={controller,conversationId,clientMessageId};
+            generate(true);setNotice('');
             const data = await sendChatMessage({
+                signal:controller.signal,
                 conversationId,
                 message: content,
                 clientMessageId,
@@ -1333,12 +1417,19 @@ export default function ChatWidget({
             if (applyActions && shouldOfferSalesHandoff(content, data)) {
                 setShowConnectToSales(true);
             }
-            if(data?.actionChips?.length)setMessages(current=>current.map(m=>m.id===assistantId?{...m,actionChips:data.actionChips}:m));
+            setMessages(current => current.map(m => m.id === assistantId
+                ? { ...m, meta: {type:data.metadata?.type}, actionChips:data.actionChips }
+                : m));
             setActivity('');setRequestStatus('success');
         } catch (error) {
             removeAssistantMessage(assistantId);
-            setActivity('');setRequestStatus('failed');
+            setActivity('');
+            if(generation.current?.controller.signal.aborted){setRequestStatus('idle');return}
+            setRequestStatus('failed');
             throw error;
+        } finally {
+            generation.current=null;
+            generate(false);
         }
     };
 
@@ -1440,7 +1531,7 @@ export default function ChatWidget({
             return;
         }
 
-        if (TRACKER_INTENT_REGEX.test(trimmed)) {
+        if (!authed && TRACKER_INTENT_REGEX.test(trimmed)) {
             await beginTrackerLookup(trimmed);
             return;
         }
@@ -1516,6 +1607,13 @@ export default function ChatWidget({
         }
     };
 
+    // Consume a welcome selection exactly once, after its new thread is active.
+    useEffect(()=>{
+        if(screen==='chat' && activeConversationId && !isSending && nextPrompt.current){
+            const text=nextPrompt.current;nextPrompt.current='';
+            void handleSend(text);
+        }
+    });
     const handleRetryMessage = async (messageId: string) => {
         if (sendGuardRef.current) return;
         const failedMessage = messages.find(
@@ -1704,7 +1802,7 @@ export default function ChatWidget({
         handoffStatus === 'unknown' || handoffStatus === 'resolved' || handoffStatus === 'converted'
             ? 'This conversation is resolved'
             : sales
-                ? 'Message...'
+                ? 'Type your message…'
         : registrationStep === 'firstName' ? 'First name'
             : registrationStep === 'lastName' ? 'Last name'
                 : registrationStep === 'email' ? 'Email address'
@@ -1715,10 +1813,10 @@ export default function ChatWidget({
                                     : trackerStep === 'phoneLookup' ? 'Registered mobile number'
                                         : trackerStep === 'fallbackReference' ? 'Appointment reference'
                                             : trackerStep === 'fallbackPhone' ? 'Registered phone number'
-                                        : 'Message...';
+                                        : 'Type your message…';
 
     return (
-        <div className={className || 'fixed bottom-3 right-3 left-3 sm:left-auto sm:bottom-4 sm:right-6 z-[60] flex flex-col items-end gap-3'}>
+        <div className={className || 'fixed bottom-3 right-3 left-3 sm:left-auto sm:bottom-4 sm:right-6 z-[5020] flex flex-col items-end gap-3'}>
             <AnimatePresence>
                 {isOpen && (
                     <motion.div
@@ -1735,6 +1833,8 @@ export default function ChatWidget({
                     >
                         {screen === 'home' && (
                             <ChatHomeScreen
+                                busy={isSending} vehicle={suggestions.vehicle} active={suggestions.hasActiveVisit}
+                                prompt={text=>{if(isSending||nextPrompt.current)return;nextPrompt.current=text;handleAskQuestion()}}
                                 onResume={latestThread?()=>void openConversation(latestThread.conversationId,'home'):undefined}
                                 preview={latestThread?.lastMessagePreview}
                                 onClose={() => setIsOpen(false)}
@@ -1751,12 +1851,14 @@ export default function ChatWidget({
                                 onClose={() => setIsOpen(false)}
                                 onSelectConversation={(id) => void openConversation(id, 'messages')}
                                 onAskQuestion={handleAskQuestion}
-                                onOpenHome={() => setScreen('home')}
+                                onOpenHome={() => setScreen(activeConversationId&&messages.length?'chat':'home')}
                             />
                         )}
 
                         {screen === 'chat' && (
                             <ChatConversationScreen
+                                photo={draftPhoto?.url} photoError={photoError} progress={progress}
+                                choosePhoto={choosePhoto} stop={generating?stop:undefined} authenticated={authed}
                                 key={activeConversationId} activity={activity} onHistory={()=>setScreen('messages')} onMinimize={()=>setIsOpen(false)}
                                 cancelLead={()=>{setContactCapturePurpose(null);setLeadRequired(false);setPendingMessage(null)}}
                                 action={action} notice={notice} hasOlder={hasOlder}
@@ -1791,7 +1893,7 @@ export default function ChatWidget({
                                 onInputChange={value=>{setInput(value);if(sales)signal(value)}}
                                 onInputFocus={() => setInputFocused(true)}
                                 onInputBlur={() => setInputFocused(false)}
-                                onSend={() => void handleSend()}
+                                onSend={() => void (draftPhoto?sendPhoto():handleSend())}
                                 onSuggestionSelect={(message) => void handleSend(message)}
                                 onRetryMessage={(messageId) => void handleRetryMessage(messageId)}
                                 onLeadNameChange={setLeadName}
@@ -1808,7 +1910,7 @@ export default function ChatWidget({
             </AnimatePresence>
 
             <motion.button
-                onClick={handleOpenWidget}
+                data-chat-launcher={isOpen?"open":"closed"} onClick={handleOpenWidget}
                 whileTap={{ scale: 0.95 }}
                 className={chatLauncherClass} style={isOpen && size===2?{display:'none'}:undefined}
                 aria-label={isOpen ? 'Close chat' : 'Open chat'}

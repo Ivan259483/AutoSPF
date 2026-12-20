@@ -2,6 +2,7 @@ import React from 'react';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import ChatScreen from '@/components/ChatOverlay';
+export { ErrorBoundary } from 'expo-router';
 
 /**
  * Opaque router-owned AI assistant screen.
@@ -23,8 +24,13 @@ export default function AiChatRoute() {
 
   return (
     <>
-      <StatusBar style="light" />
-      <ChatScreen key={conversationId} initialId={conversationId} onClose={handleClose} />
+      <StatusBar style="dark" />
+      <ChatScreen
+        key={conversationId}
+        initialId={conversationId}
+        onClose={handleClose}
+        navigate={(destination) => router.push(destination)}
+      />
     </>
   );
 }

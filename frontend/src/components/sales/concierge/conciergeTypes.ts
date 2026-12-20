@@ -22,6 +22,7 @@ export type ConciergeMessageContext = {
 export type MessageSender = 'customer' | 'ai' | 'sales' | 'system';
 
 export type ConciergeMessage = {
+  photo?: boolean;
   id: string;
   sender: MessageSender;
   text: string;

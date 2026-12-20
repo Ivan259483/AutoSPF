@@ -1,4 +1,5 @@
 import React from 'react';
+import { Alert } from 'react-native';
 import { afterEach, beforeEach, expect, jest, test } from '@jest/globals';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { setUpTests } from 'react-native-reanimated';
@@ -11,11 +12,17 @@ setUpTests();
 jest.mock('@react-native-async-storage/async-storage', () =>
   jest.requireActual('@react-native-async-storage/async-storage/jest/async-storage-mock'),
 );
+jest.mock('@/components/ConciergeMedia', () => ({
+  ...jest.requireActual('@/components/ConciergeMedia'),
+  preparePhoto: jest.fn(async () => 'file:///private-test.jpg'),
+}));
 jest.mock('@/context/AuthContext', () => ({ useAuth: () => ({}) }));
 jest.mock('@/services/api/chatbotService', () => ({
   chatbotService: {
     startSession: jest.fn(),
     sendMessageStream: jest.fn(),
+    stopReply: jest.fn(),
+    sendPhoto: jest.fn(),
     sendMessage: jest.fn(),
     lifecycle: jest.fn(),
     list: jest.fn(),
@@ -311,7 +318,77 @@ test('a pending or failed Sales message cannot inherit a receipt from a server c
   await fireEvent.press(screen.getByLabelText('Send message'));
   expect(screen.getByText(/Sending…/)).toBeTruthy();
   expect(screen.queryByText(/ · Read/)).toBeNull();
-  await act(async () => { pending.reject(new Error('offline')); });
+  await act(async () => {
+    pending.reject(new Error('offline'));
+  });
   expect(screen.getByText('Message not sent · Retry')).toBeTruthy();
   expect(screen.queryByText(/ · Read| · Sent|Sending…/)).toBeNull();
+});
+
+test('stopping a stream cancels only that request without fallback or a late reply', async () => {
+  service.subscribe.mockResolvedValue({ close: jest.fn(), signal: jest.fn() });
+  service.stopReply.mockResolvedValue(true);
+  service.sendMessageStream.mockImplementationOnce(
+    (message, context, { signal, onStart }) =>
+      new Promise((resolve, reject) => {
+        onStart({});
+        signal.addEventListener('abort', () => reject(new Error('Cancelled')));
+      }),
+  );
+  service.getSalesConversation.mockResolvedValue({ status: 'ai_handling', messages: [user] });
+  service.startSession.mockResolvedValue({
+    conversationId: 'private-chat',
+    status: 'ai_handling',
+    messages: [welcome],
+  });
+  await render(<ChatScreen onClose={jest.fn()} />);
+  await fireEvent.press(await screen.findByText(price));
+  const stream = service.sendMessageStream.mock.calls[0][2];
+  await fireEvent.press(await screen.findByLabelText('Stop generating'));
+  expect(stream.signal.aborted).toBe(true);
+  expect(service.stopReply).toHaveBeenCalledWith('private-chat', stream.clientMessageId);
+  expect(service.sendMessage).not.toHaveBeenCalled();
+  expect(await screen.findByText('Generation stopped.')).toBeTruthy();
+  expect(screen.queryByText('Message not sent · Retry')).toBeNull();
+});
+
+test('photo retry preserves the caption and submission ID without invoking AI', async () => {
+  const dialog = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  try {
+    service.subscribe.mockResolvedValue({ close: jest.fn(), signal: jest.fn() });
+    service.startSession.mockResolvedValue({
+      conversationId: 'photo-thread',
+      status: 'ai_handling',
+      messages: [welcome],
+    });
+    service.sendPhoto.mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce(undefined);
+    service.getSalesConversation.mockResolvedValue({
+      status: 'ai_handling',
+      messages: [
+        welcome,
+        { id: 'uploaded', sender: 'user', message: 'Front door', metadata: { type: 'vehicle_photo' } },
+      ],
+    });
+    await render(<ChatScreen onClose={jest.fn()} />);
+    await screen.findByText(price);
+    await fireEvent.press(screen.getByLabelText('Attach photo'));
+    const gallery = dialog.mock.calls.at(-1)[2].find((option) => option.text === 'Gallery');
+    await act(async () => gallery.onPress());
+    await fireEvent.changeText(input(), 'Front door');
+    await fireEvent.press(screen.getByLabelText('Send message'));
+    await press('Retry');
+    const args = [
+      'photo-thread',
+      'file:///private-test.jpg',
+      'Front door',
+      service.sendPhoto.mock.calls[0][3],
+      expect.any(Function),
+    ];
+    expect(service.sendPhoto).toHaveBeenNthCalledWith(1, ...args);
+    expect(service.sendPhoto).toHaveBeenNthCalledWith(2, ...args);
+    expect(service.sendMessageStream).not.toHaveBeenCalled();
+    expect(screen.getByText('View vehicle photo')).toBeTruthy();
+  } finally {
+    dialog.mockRestore();
+  }
 });

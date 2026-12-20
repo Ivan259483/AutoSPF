@@ -1,3 +1,4 @@
+import {ChatPhoto} from '../../chat/ChatPhoto';
 import ConciergeTools from './ConciergeTools';
 import { conciergeApi } from './conciergeApi';
 import { toast } from 'sonner';
@@ -74,7 +75,7 @@ const RESOLUTION_REASONS: { value: ResolutionReason; label: string }[] = [
   { value: 'other', label: 'Other' },
 ];
 
-function MessageBubble({ message }: { message: ConciergeMessage }) {
+function MessageBubble({ message,thread }: { message: ConciergeMessage; thread?:string }) {
   if (message.sender === 'system') {
     return (
       <div className="flex justify-center py-1">
@@ -108,6 +109,7 @@ function MessageBubble({ message }: { message: ConciergeMessage }) {
         <div
           className={`whitespace-pre-wrap rounded-2xl px-4 py-3 text-sm leading-6 ${customer ? 'rounded-tl-md bg-slate-100 text-slate-700 ring-1 ring-inset ring-slate-200/60' : 'rounded-tr-md bg-slate-900 text-white shadow-sm'}`}
         >
+          {message.photo && (thread ? <ChatPhoto thread={thread} id={message.id} staff/> : <small className="block">Photo visible to the assigned specialist</small>)}
           {message.text}
           <span
             className={`ml-3 inline-block text-[10px] ${customer ? 'text-slate-400' : 'text-blue-100'}`}
@@ -357,7 +359,7 @@ export default function ConversationPanel({
                   {day && day !== new Date(all[i - 1]?.createdAt || '').toLocaleDateString() && (
                     <p className="mb-4 text-center text-xs text-slate-500">{day}</p>
                   )}
-                  <MessageBubble message={message} />
+                  <MessageBubble message={message} thread={currentUserId && currentUserId===conversation.assignedSalesId?conversation.id:undefined} />
                 </div>
               );
             })

@@ -1,3 +1,4 @@
+import { ChatBoundary } from './components/chat/ConciergeIdentity';
 import { lazy, Suspense, useEffect, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import Navbar from "@/components/Navbar";
@@ -52,7 +53,7 @@ function DeferredPublicChat() {
 
     return (
         <Suspense fallback={<ChatLauncher onClick={() => undefined} />}>
-            <ChatWidget initialOpen />
+            <ChatBoundary><ChatWidget initialOpen /></ChatBoundary>
         </Suspense>
     );
 }

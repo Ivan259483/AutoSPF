@@ -19,6 +19,7 @@ type ApiConversationStatus =
 type ApiMessage = {
   id?: string;
   _id?: string;
+  metadata?: { type?:string };
   sender?: 'user' | 'assistant' | 'sales' | 'system';
   senderType?: 'customer' | 'ai' | 'sales' | 'system';
   senderName?: string;
@@ -154,6 +155,7 @@ export const mapConciergeMessage = (message: ApiMessage): ConciergeMessage => ({
   senderName: message.senderName,
   createdAt: message.createdAt,
   text: message.message,
+  photo:message.metadata?.type==='vehicle_photo',
   sentAt: formatMessageTime(message.createdAt),
 });
 
