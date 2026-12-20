@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { X } from 'lucide-react';
 import ChatBottomNav from './ChatBottomNav';
 import ChatConversationPreview from './ChatConversationPreview';
@@ -13,6 +14,7 @@ import {
 
 interface ChatMessagesScreenProps {
     conversations: ChatConversationThread[];
+    onMore?: () => void;
     registrationStep: RegistrationStep;
     onClose: () => void;
     onSelectConversation: (conversationId: string) => void;
@@ -22,14 +24,22 @@ interface ChatMessagesScreenProps {
 
 export default function ChatMessagesScreen({
     conversations,
+    onMore,
     registrationStep,
     onClose,
     onSelectConversation,
     onAskQuestion,
     onOpenHome,
 }: ChatMessagesScreenProps) {
+    const [query, setQuery] = useState('');
+    const visible = conversations.filter((c) =>
+        [c.title, c.lastMessagePreview, c.assignedSalesName]
+            .join(' ')
+            .toLowerCase()
+            .includes(query.trim().toLowerCase()),
+    );
     return (
-        <div className="flex min-h-0 flex-1 flex-col bg-white">
+        <div className="history flex min-h-0 flex-1 flex-col">
             <header className={chatScreenHeaderClass}>
                 <button
                     type="button"
@@ -39,18 +49,27 @@ export default function ChatMessagesScreen({
                 >
                     <X className="h-5 w-5" strokeWidth={2.1} />
                 </button>
-                <h2 className="text-center text-[18px] font-semibold text-[#15171C]">
-                    Messages
-                </h2>
+                <h2 className="text-center text-[18px] font-semibold text-[#15171C]">Messages</h2>
             </header>
+            <input
+                className="mx-4 my-3 rounded-xl bg-white/5 px-4 py-3"
+                value={query}
+                aria-label="Search conversations"
+                placeholder="Search conversations"
+                onChange={(e) => setQuery(e.target.value)}
+            />
+            {!visible.length && query && <p className="px-5">No matches</p>}
 
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
                 {conversations.length > 0 ? (
                     <div className="shrink-0">
-                        {conversations.map((thread) => (
+                        {visible.map((thread) => (
                             <ChatConversationPreview
                                 key={thread.conversationId}
-                                preview={getThreadPreview(thread, registrationStep)}
+                                preview={
+                                    (thread.unreadForCustomer ? 'New · ' : '') +
+                                    getThreadPreview(thread, registrationStep)
+                                }
                                 relativeTime={formatRelativeTime(thread.lastMessageAt)}
                                 agent={resolveChatAgentIdentity(thread)}
                                 onClick={() => onSelectConversation(thread.conversationId)}
@@ -66,6 +85,11 @@ export default function ChatMessagesScreen({
                     </div>
                 )}
 
+                {onMore && (
+                    <button className="p-3 text-sm" onClick={onMore}>
+                        Older conversations
+                    </button>
+                )}
                 <div className="mt-auto flex flex-col items-center px-5 pb-6 pt-4">
                     <p className="mb-4 max-w-[260px] text-center text-[12px] leading-relaxed text-[#9CA3AF]">
                         Each question opens a new support thread so your context stays clean and focused.

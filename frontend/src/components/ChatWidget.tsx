@@ -1,3 +1,5 @@
+import {useConciergeSync} from '@/hooks/useConciergeSync';
+import './chat/concierge.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { toast } from 'sonner';
@@ -21,7 +23,7 @@ import {
 } from '@/lib/chat-threads';
 import {
     type ChatConversationThread,
-    type ChatAgentProfile,
+    getInitials,
     type ChatMessage,
     type ChatScreen,
     type PublicTrackerSummary,
@@ -29,7 +31,7 @@ import {
     type SalesHandoffStatus,
     getLastHumanResponder,
     resolveChatAgentAvatarUrl,
-    resolveChatAgentIdentity,
+
 } from '@/components/chat/chat-utils';
 import { LauncherBubbleIcon } from '@/components/chat/ChatIcons';
 import ChatHomeScreen from '@/components/chat/ChatHomeScreen';
@@ -65,7 +67,7 @@ const TRACKER_LINK_REPLY = 'Got it! Tap below to view your live tracker 👇\nLo
 const TRACKER_PHONE_LOOKUP_PROMPT = 'No worries — just share your registered mobile number and our team will look it up for you! 🙌';
 const TRACKER_PHONE_LOOKUP_REPLY = 'Thanks! Please log in to your dashboard or let our studio\nteam assist you directly via the option below. 🙌';
 const TRACKER_INVALID_REFERENCE_REPLY = 'That does not look like an AutoSPF+ Appointment Reference Number yet. Please send it in this format: ASPF-XXXXXX-XXXX.';
-const TRACKER_REPLY_DELAY_MS = 1200;
+
 const CHAT_AUTO_SCROLL_THRESHOLD_PX = 96;
 type ChatScrollLockSnapshot = {
     scrollY: number;
@@ -89,14 +91,14 @@ const normalizeHandoffStatus = (status?: string): SalesHandoffStatus => {
     if (status === 'open') return 'ai_handling';
     if (status === 'closed') return 'resolved';
     if (
-        status === 'needs_sales' ||
+        status === 'ai_handling' || status === 'waiting_customer' || status === 'booking_created' || status === 'needs_sales' ||
         status === 'in_conversation' ||
         status === 'resolved' ||
         status === 'converted'
     ) {
         return status;
     }
-    return 'ai_handling';
+    return 'unknown';
 };
 
 const shouldOfferSalesHandoff = (message: string, payload: any) => {
@@ -108,14 +110,10 @@ const shouldOfferSalesHandoff = (message: string, payload: any) => {
     );
 };
 
-const historyOffersSalesHandoff = (messages: ChatMessage[]) =>
-    [...messages]
-        .reverse()
-        .some(
-            (message) =>
-                message.sender === 'assistant' &&
-                Boolean(message.meta?.salesHandoffOffer?.eligible),
-        );
+const historyOffersSalesHandoff = (messages: ChatMessage[],dismissed?:string) => {
+    const latest = [...messages].reverse().find(m=>m.sender==='assistant');
+    return !!latest?.meta?.salesHandoffOffer?.eligible && (!dismissed || Date.parse(latest.createdAt||'')>Date.parse(dismissed));
+};
 
 interface RegistrationDraft {
     firstName: string;
@@ -140,7 +138,7 @@ const emptyRegistrationDraft = (): RegistrationDraft => ({
 const createMessageId = (prefix: string) =>
     `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
-const wait = (ms: number) => new Promise(resolve => window.setTimeout(resolve, ms));
+
 
 interface SendMessageOptions {
     applyActions?: boolean;
@@ -250,7 +248,8 @@ const mapApiMessages = (rows: any[] = []): ChatMessage[] =>
         senderAvatarUrl: resolvePayloadAvatar(m, m.senderProfile, m.senderId, m.metadata),
         message: m.message,
         createdAt: m.createdAt,
-        meta: m.metadata,
+        meta: {...m.metadata,salesHandoffOffer:m.handoffOffer || m.metadata?.salesHandoffOffer},
+        helpful:m.helpful,actionChips:m.actionChips,clientMessageId:m.clientMessageId,
     }));
 
 const mergeThreadIdentity = (
@@ -267,7 +266,7 @@ const mergeThreadIdentity = (
         thread.assignedSalesId;
 
     return {
-        ...thread,
+        ...thread, ...conversation,
         status: conversation.status
             ? normalizeHandoffStatus(conversation.status)
             : thread.status,
@@ -366,8 +365,18 @@ export default function ChatWidget({
     const [handoffBusy, setHandoffBusy] = useState(false);
     const [detectedServiceInterest, setDetectedServiceInterest] = useState('');
     const [contactCapturePurpose, setContactCapturePurpose] = useState<'quote' | 'handoff' | null>(null);
-    const [defaultSalesAgent, setDefaultSalesAgent] = useState<ChatAgentProfile | null>(null);
-
+    const [size,setSize]=useState(0);
+    const [moreThreads,setMoreThreads]=useState(false);
+    const [hasOlder,setOlder]=useState(false);
+    const [revision,refresh]=useState(0);
+    const [away,setAway]=useState(false);
+    const [notice,setNotice]=useState('');
+    const [activity,setActivity]=useState('');
+    const sales=['needs_sales','in_conversation','waiting_customer','booking_created'].includes(handoffStatus);
+    const {typing,signal,offline}=useConciergeSync(activeConversationId,false,(event)=>{
+        if (!isOpen || screen!=='chat') { if(event==='sales')setUnread(n=>n+1); return; }
+        if (event!=='summary') refresh(n=>n+1);
+    },!!activeConversationId);
     const messagesScrollRef = useRef<HTMLDivElement | null>(null);
     const endRef = useRef<HTMLDivElement | null>(null);
     const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -383,6 +392,7 @@ export default function ChatWidget({
 
         const distanceFromBottom = node.scrollHeight - node.scrollTop - node.clientHeight;
         shouldAutoScrollRef.current = distanceFromBottom <= CHAT_AUTO_SCROLL_THRESHOLD_PX;
+        setAway(!shouldAutoScrollRef.current);
     }, []);
 
     const handleMessagesScroll = useCallback(() => {
@@ -428,13 +438,7 @@ export default function ChatWidget({
         event.stopPropagation();
     }, []);
 
-    const latestThread = useMemo(
-        () =>
-            conversations.find((thread) => resolveChatAgentIdentity(thread).kind === 'human') ||
-            conversations[0] ||
-            null,
-        [conversations]
-    );
+    const latestThread=conversations[0];
     const authed = typeof isAuthenticated === 'boolean'
         ? isAuthenticated
         : typeof window !== 'undefined' && !!localStorage.getItem('autospf_token');
@@ -444,61 +448,12 @@ export default function ChatWidget({
         [conversations, activeConversationId]
     );
 
-    const defaultSalesThread = useMemo<ChatConversationThread | null>(
-        () =>
-            defaultSalesAgent
-                ? {
-                    conversationId: 'default-sales-agent',
-                    title: defaultSalesAgent.name || defaultSalesAgent.fullName || 'Sales Team',
-                    mode: 'sales',
-                    currentAssignedProfile: defaultSalesAgent,
-                }
-                : null,
-        [defaultSalesAgent]
-    );
 
-    const withDefaultSalesAgent = useCallback((
-        thread: ChatConversationThread | null
-    ): ChatConversationThread | null => {
-        if (!thread || !defaultSalesAgent) return thread;
-        const hasConversationAgent =
-            Boolean(thread.assignedSalesUser) ||
-            Boolean(thread.assignedStaff) ||
-            Boolean(thread.lastHumanResponder) ||
-            Boolean(thread.currentAssignedProfile) ||
-            Boolean(thread.assignedSalesId) ||
-            Boolean(thread.assignedSalesName);
-        if (hasConversationAgent) return thread;
-        return {
-            ...thread,
-            currentAssignedProfile: defaultSalesAgent,
-        };
-    }, [defaultSalesAgent]);
-
-    const latestAgentIdentity = useMemo(
-        () => resolveChatAgentIdentity(
-            withDefaultSalesAgent(latestThread) || defaultSalesThread
-        ),
-        [defaultSalesThread, latestThread, withDefaultSalesAgent]
-    );
-
-    const activeAgentIdentity = useMemo(
-        () => resolveChatAgentIdentity(
-            activeThread
-                ? withDefaultSalesAgent({ ...activeThread, status: handoffStatus })
-                : activeConversationId
-                    ? {
-                        conversationId: activeConversationId,
-                        title: defaultSalesAgent?.name || defaultSalesAgent?.fullName || 'AutoSPF+ Concierge',
-                        mode: 'concierge',
-                        status: handoffStatus,
-                        ...(defaultSalesAgent ? { currentAssignedProfile: defaultSalesAgent } : {}),
-                    }
-                    : defaultSalesThread,
-            messages
-        ),
-        [activeConversationId, activeThread, defaultSalesAgent, defaultSalesThread, handoffStatus, messages, withDefaultSalesAgent]
-    );
+    const agent=activeThread?.assignedSalesUser;
+    const agentName=agent?.name || activeThread?.assignedSalesName;
+    const activeAgentIdentity = sales && handoffStatus!=='needs_sales' && agentName ?
+        {kind:'human' as const,displayName:agentName,initials:getInitials(agentName),avatarUrl:resolvePayloadAvatar(agent)} :
+        {kind:'bot' as const,displayName:handoffStatus==='ai_handling'?'AutoSPF+ AI':'AutoSPF+ Sales',initials:'A+',avatarUrl:''};
 
     const resetThreadLocalState = () => {
         setRegistrationStep('idle');
@@ -514,46 +469,19 @@ export default function ChatWidget({
         setContactCapturePurpose(null);
     };
 
-    const loadConversationsList = async () => {
+    const loadConversationsList = async (before?:string) => {
         const guestKey = getChatGuestKey();
         const legacySessionId = getLegacyChatSessionId();
         const res = await api.get('/chat/conversations', {
             params: {
                 guestKey,
-                ...(legacySessionId ? { legacySessionId } : {}),
+                before,...(legacySessionId && !before ? { legacySessionId } : {}),
             },
         });
         const list = (res.data?.conversations || []) as ChatConversationThread[];
-        setDefaultSalesAgent(res.data?.defaultSalesAgent || null);
-        setConversations(list);
-
-        const identityHydrated = await Promise.all(
-            list.map(async (thread) => {
-                if (!thread.status || thread.status === 'ai_handling') return thread;
-                try {
-                    const detail = await api.get(
-                        `/chat/conversations/${thread.conversationId}/messages`,
-                        {
-                            params: { guestKey },
-                            meta: {
-                                suppressErrorToast: true,
-                                suppressExpectedErrorLog: true,
-                            },
-                        } as any,
-                    );
-                    const hydratedMessages = mapApiMessages(detail.data?.messages || []);
-                    return mergeThreadIdentity(
-                        thread,
-                        detail.data?.conversation,
-                        hydratedMessages
-                    );
-                } catch {
-                    return thread;
-                }
-            })
-        );
-        setConversations(identityHydrated);
-        return identityHydrated;
+        setMoreThreads(!!res.data.hasMore);
+        setConversations(current=>before?[...current,...list.filter(row=>!current.some(t=>t.conversationId===row.conversationId))]:list);
+        return list;
     };
 
     const openConversation = async (
@@ -570,13 +498,13 @@ export default function ChatWidget({
             });
             const hydrated = mapApiMessages(res.data?.messages || []);
             const conversation = res.data?.conversation || {};
-            if (res.data?.defaultSalesAgent) {
-                setDefaultSalesAgent(res.data.defaultSalesAgent);
-            }
+
             setActiveConversationId(conversationId);
+            setConversations(current=>current.some(item=>item.conversationId===conversationId)?current:[conversation,...current]);
             setStoredActiveConversationId(conversationId);
-            setMessages(hydrated);
+            setMessages(hydrated); setOlder(Boolean(res.data.hasOlder));
             setHandoffStatus(normalizeHandoffStatus(conversation.status));
+            setNotice('');setAway(false);
             setConversations((current) =>
                 current.map((thread) =>
                     thread.conversationId === conversationId
@@ -584,7 +512,7 @@ export default function ChatWidget({
                         : thread
                 )
             );
-            setShowConnectToSales(historyOffersSalesHandoff(hydrated));
+            setShowConnectToSales(historyOffersSalesHandoff(hydrated,conversation.offerDismissedAt));
             setDetectedServiceInterest(res.data?.session?.lastServiceInterest || '');
             syncRegistrationFromBackend({ session: res.data?.session });
             setChatReturnTo(returnTo);
@@ -610,9 +538,7 @@ export default function ChatWidget({
             });
             const conversation = res.data?.conversation as ChatConversationThread;
             const hydrated = mapApiMessages(res.data?.messages || []);
-            if (res.data?.defaultSalesAgent) {
-                setDefaultSalesAgent(res.data.defaultSalesAgent);
-            }
+
             if (!conversation?.conversationId) {
                 throw new Error('Missing conversationId');
             }
@@ -622,9 +548,10 @@ export default function ChatWidget({
             ]);
             setActiveConversationId(conversation.conversationId);
             setStoredActiveConversationId(conversation.conversationId);
-            setMessages(hydrated);
+            setMessages(hydrated); setOlder(Boolean(res.data.hasOlder));
             setHandoffStatus(normalizeHandoffStatus(conversation.status));
-            setShowConnectToSales(historyOffersSalesHandoff(hydrated));
+            setNotice('');setAway(false);
+            setShowConnectToSales(historyOffersSalesHandoff(hydrated,conversation.offerDismissedAt));
             setDetectedServiceInterest(res.data?.session?.lastServiceInterest || '');
             syncRegistrationFromBackend({ session: res.data?.session });
             setChatReturnTo(returnTo);
@@ -651,15 +578,15 @@ export default function ChatWidget({
 
     const handleOpenWidget = () => {
         setIsOpen(prev => {
-            if (!prev) {
-                setScreen('home');
-            }
+            if(!prev) setUnread(0);
             return !prev;
         });
     };
 
     useEffect(() => {
-        const stored = localStorage.getItem('autospf_chat_lead');
+        const requested=new URLSearchParams(window.location.search).get('conversation');
+        if(requested && /^[a-z0-9_-]{1,180}$/i.test(requested)) {setIsOpen(true);void openConversation(requested);}
+        const stored = authed ? null : localStorage.getItem('autospf_chat_lead');
         if (stored) {
             try {
                 const p = JSON.parse(stored);
@@ -842,8 +769,8 @@ export default function ChatWidget({
     }, [registrationStep, activeConversationId]);
 
     useEffect(() => {
-        const isSalesThread = handoffStatus !== 'ai_handling';
-        if (!isOpen || screen !== 'chat' || !activeConversationId || !isSalesThread) {
+        const isSalesThread = handoffStatus !== 'ai_handling' || (revision>0 && trackerStep==='idle' && registrationStep!=='submitting');
+        if (!isOpen || screen !== 'chat' || !activeConversationId || !isSalesThread || handoffBusy) {
             return undefined;
         }
 
@@ -863,7 +790,14 @@ export default function ChatWidget({
                 if (cancelled) return;
                 const nextStatus = normalizeHandoffStatus(res.data?.conversation?.status);
                 const hydrated = mapApiMessages(res.data?.messages || []);
-                setMessages(hydrated);
+                setMessages(current=>{
+                    const first=current.findIndex(m=>m.id===hydrated[0]?.id);
+                    const previous=first>0?current.slice(0,first).filter(m=>/^[a-f0-9]{24}$/i.test(m.id)):[];
+                    const failed=current.filter(m=>m.delivery?.status==='failed' && !hydrated.some(saved=>saved.clientMessageId===m.id));
+                    return [...previous,...hydrated,...failed];
+                });
+                setShowConnectToSales(nextStatus==='ai_handling' && historyOffersSalesHandoff(hydrated,res.data.conversation.offerDismissedAt));
+                if(nextStatus!=='ai_handling'){setLeadRequired(false);setContactCapturePurpose(null)}
                 setHandoffStatus(nextStatus);
                 setConversations((current) =>
                     current.map((thread) =>
@@ -876,10 +810,10 @@ export default function ChatWidget({
                             : thread,
                     ),
                 );
-                if (res.data?.conversation?.unreadForCustomer) {
+                if (res.data?.conversation?.unreadForCustomer && hydrated.length) {
                     await api.patch(
                         `/chat/conversations/${activeConversationId}/read`,
-                        { guestKey: getChatGuestKey() },
+                        { guestKey: getChatGuestKey(), messageId:hydrated[hydrated.length-1]?.id, deliveredOnly:document.hidden || !shouldAutoScrollRef.current },
                         { meta: { suppressErrorToast: true } } as any,
                     );
                 }
@@ -891,12 +825,15 @@ export default function ChatWidget({
         };
 
         void poll();
-        const intervalId = window.setInterval(() => void poll(), 5_000);
+        const visible=()=>{if(!document.hidden) void poll()};
+        document.addEventListener('visibilitychange',visible);
+        const intervalId = window.setInterval(visible, offline?5000:45000);
         return () => {
             cancelled = true;
+            document.removeEventListener('visibilitychange',visible);
             window.clearInterval(intervalId);
         };
-    }, [activeConversationId, handoffStatus, isOpen, isSending, screen]);
+    }, [activeConversationId, handoffStatus, isOpen, isSending, screen, revision,offline,away,trackerStep,registrationStep,handoffBusy]);
 
     const appendMessage = (msg: ChatMessage) =>
         setMessages(prev => [...prev, { ...msg, createdAt: msg.createdAt ?? new Date().toISOString() }]);
@@ -1007,13 +944,7 @@ export default function ChatWidget({
     };
 
     const appendTrackerAssistant = async (message: string, meta?: ChatMessage['meta']) => {
-        setIsSending(true);
-        try {
-            await wait(TRACKER_REPLY_DELAY_MS);
-            appendAssistant(message, meta);
-        } finally {
-            setIsSending(false);
-        }
+        appendAssistant(message,meta);
     };
 
     const beginRegistration = async (options?: { includeUserMessage?: boolean; triggerMessage?: string }) => {
@@ -1164,7 +1095,7 @@ export default function ChatWidget({
         setIsSending(true);
         try {
             const conversationId = await ensureActiveConversationId();
-            const res = await api.post('/chat/tracker/verify', {
+            const res = await api.post('/chat/tracker/verify', {guestKey:getChatGuestKey(),
                 conversationId,
                 sessionId: conversationId,
                 bookingReference,
@@ -1298,9 +1229,7 @@ export default function ChatWidget({
         });
         const conversation = res.data?.conversation as ChatConversationThread;
         const hydrated = mapApiMessages(res.data?.messages || []);
-        if (res.data?.defaultSalesAgent) {
-            setDefaultSalesAgent(res.data.defaultSalesAgent);
-        }
+
         if (!conversation?.conversationId) {
             throw new Error('Missing conversationId');
         }
@@ -1310,7 +1239,7 @@ export default function ChatWidget({
         ]);
         setActiveConversationId(conversation.conversationId);
         setStoredActiveConversationId(conversation.conversationId);
-        setMessages(hydrated);
+        setMessages(hydrated); setOlder(Boolean(res.data.hasOlder));
         setHandoffStatus(normalizeHandoffStatus(conversation.status));
         setShowConnectToSales(false);
         setDetectedServiceInterest(res.data?.session?.lastServiceInterest || '');
@@ -1331,6 +1260,7 @@ export default function ChatWidget({
                 conversationId,
                 message: content,
                 clientMessageId,
+                onActivity:setActivity,
                 onStart: () => {
                     streamStarted = true;
                 },
@@ -1403,10 +1333,11 @@ export default function ChatWidget({
             if (applyActions && shouldOfferSalesHandoff(content, data)) {
                 setShowConnectToSales(true);
             }
-            setRequestStatus('success');
+            if(data?.actionChips?.length)setMessages(current=>current.map(m=>m.id===assistantId?{...m,actionChips:data.actionChips}:m));
+            setActivity('');setRequestStatus('success');
         } catch (error) {
             removeAssistantMessage(assistantId);
-            setRequestStatus('failed');
+            setActivity('');setRequestStatus('failed');
             throw error;
         }
     };
@@ -1414,7 +1345,7 @@ export default function ChatWidget({
     const handleSendInternal = async (overrideText?: string) => {
         const trimmed = (overrideText ?? input).trim();
         if (!trimmed) return;
-        if (handoffStatus === 'resolved' || handoffStatus === 'converted') {
+        if (handoffStatus === 'unknown' || handoffStatus === 'resolved' || handoffStatus === 'converted') {
             toast.info('This Sales conversation is resolved. Start a new conversation for more help.');
             return;
         }
@@ -1425,16 +1356,17 @@ export default function ChatWidget({
             openChat(chatReturnTo);
         }
 
+        setShowConnectToSales(false);
         const optimisticMessageId = createMessageId('user');
         appendMessage({
             id: optimisticMessageId,
             sender: 'user',
             message: trimmed,
-            delivery: { status: 'sent' },
+            delivery: { status: sales?'sending':'sent' },
         });
         setInput('');
 
-        if (handoffStatus === 'needs_sales' || handoffStatus === 'in_conversation') {
+        if (sales) {
             setIsSending(true);
             try {
                 const conversationId = await ensureActiveConversationId();
@@ -1442,7 +1374,7 @@ export default function ChatWidget({
                     `/chat/conversations/${conversationId}/messages`,
                     {
                         guestKey: getChatGuestKey(),
-                        senderType: 'customer',
+                        senderType: 'customer',clientMessageId:optimisticMessageId,
                         message: trimmed,
                     },
                     { meta: { suppressErrorToast: true } } as any,
@@ -1472,7 +1404,7 @@ export default function ChatWidget({
                     ),
                 );
             } catch (error) {
-                setMessages((current) => current.filter((message) => message.id !== optimisticMessageId));
+                updateMessageDelivery(optimisticMessageId,{status:'failed',retryable:true});
                 toast.error('Unable to send your message to Sales.');
             } finally {
                 setIsSending(false);
@@ -1597,7 +1529,10 @@ export default function ChatWidget({
         setIsSending(true);
         updateMessageDelivery(messageId, { status: 'sending' });
         try {
-            await sendMessage(failedMessage.message, { clientMessageId: messageId });
+            if(sales){
+                await api.post('/chat/conversations/'+activeConversationId+'/messages',{guestKey:getChatGuestKey(),clientMessageId:messageId,message:failedMessage.message});
+                refresh(n=>n+1);
+            }else await sendMessage(failedMessage.message, { clientMessageId: messageId });
             updateMessageDelivery(messageId, { status: 'sent' });
         } catch (error) {
             const chatError =
@@ -1644,7 +1579,7 @@ export default function ChatWidget({
             if (res.data?.success) {
                 const nextStatus = normalizeHandoffStatus(res.data?.conversation?.status);
                 const hydrated = mapApiMessages(res.data?.messages || []);
-                setMessages(hydrated);
+                setMessages(hydrated); setOlder(Boolean(res.data.hasOlder));
                 setHandoffStatus(nextStatus);
                 setShowConnectToSales(false);
                 setLeadRequired(false);
@@ -1702,7 +1637,7 @@ export default function ChatWidget({
 
         try {
             const conversationId = await ensureActiveConversationId();
-            const res = await api.post('/chat/lead', {
+            const res = await api.post('/chat/lead', {guestKey:getChatGuestKey(),
                 conversationId,
                 sessionId: conversationId,
                 name,
@@ -1740,10 +1675,35 @@ export default function ChatWidget({
         );
     };
 
+    const action=async (name:string,body:Record<string,unknown>={})=>{
+        if(handoffBusy||!activeConversationId) return;
+        setHandoffBusy(true);
+        setNotice('');
+        const base='/chat/conversations/'+activeConversationId;
+        const payload={...body,guestKey:getChatGuestKey()};
+        try {
+            if(name==='older'){
+                const node=messagesScrollRef.current;
+                const height=node?.scrollHeight||0;
+                const res=await api.get(base+'/messages',{params:{guestKey:getChatGuestKey(),before:messages[0].id}});
+                setMessages(current=>[...mapApiMessages(res.data.messages),...current]);
+                setOlder(res.data.hasOlder);
+                requestAnimationFrame(()=>{if(node)node.scrollTop+=node.scrollHeight-height});
+            } else {
+                if(name==='vote') await api.patch(base+'/messages/'+body.id+'/vote',payload);
+                else await api.post(base+'/actions/'+name,payload);
+                if(name!=='vote')setShowConnectToSales(false);
+                if(name==='feedback')setNotice('Thank you for your feedback.');
+                refresh(n=>n+1);
+            }
+        }catch{setNotice('Unable to update this conversation. Please try again.');refresh(n=>n+1)}
+        finally{setHandoffBusy(false)}
+    };
+
     const chatInputPlaceholder =
-        handoffStatus === 'resolved' || handoffStatus === 'converted'
+        handoffStatus === 'unknown' || handoffStatus === 'resolved' || handoffStatus === 'converted'
             ? 'This conversation is resolved'
-            : handoffStatus === 'needs_sales' || handoffStatus === 'in_conversation'
+            : sales
                 ? 'Message...'
         : registrationStep === 'firstName' ? 'First name'
             : registrationStep === 'lastName' ? 'Last name'
@@ -1770,11 +1730,13 @@ export default function ChatWidget({
                         exit="exit"
                         onWheelCapture={containChatScrollGesture}
                         onTouchMoveCapture={containChatScrollGesture}
-                        className={`${chatWindowClass} h-[min(560px,calc(100dvh_-_48px))] max-h-[560px] w-[calc(100vw_-_24px)] sm:h-[min(560px,calc(100dvh_-_120px))] sm:w-[min(380px,calc(100vw_-_32px))] sm:max-w-[380px]`}
+                        className={`${chatWindowClass} concierge-panel size-${size}`}
+                        role="dialog" aria-label="AutoSPF+ Concierge" onKeyDown={e=>{if(e.key==='Escape')setIsOpen(false)}}
                     >
                         {screen === 'home' && (
                             <ChatHomeScreen
-                                recentAgent={latestAgentIdentity}
+                                onResume={latestThread?()=>void openConversation(latestThread.conversationId,'home'):undefined}
+                                preview={latestThread?.lastMessagePreview}
                                 onClose={() => setIsOpen(false)}
                                 onAskQuestion={handleAskQuestion}
                                 onOpenMessages={() => setScreen('messages')}
@@ -1784,6 +1746,7 @@ export default function ChatWidget({
                         {screen === 'messages' && (
                             <ChatMessagesScreen
                                 conversations={conversations}
+                                onMore={moreThreads ? ()=>void loadConversationsList(conversations[conversations.length-1]?.conversationId).catch(()=>toast.error('Unable to load older conversations')) : undefined}
                                 registrationStep={registrationStep}
                                 onClose={() => setIsOpen(false)}
                                 onSelectConversation={(id) => void openConversation(id, 'messages')}
@@ -1794,6 +1757,12 @@ export default function ChatWidget({
 
                         {screen === 'chat' && (
                             <ChatConversationScreen
+                                key={activeConversationId} activity={activity} onHistory={()=>setScreen('messages')} onMinimize={()=>setIsOpen(false)}
+                                cancelLead={()=>{setContactCapturePurpose(null);setLeadRequired(false);setPendingMessage(null)}}
+                                action={action} notice={notice} hasOlder={hasOlder}
+                                onExpand={()=>setSize(n=>(n+1)%3)} size={size} thread={activeThread}
+                                away={away} jump={()=>{shouldAutoScrollRef.current=true;scrollChatToBottom()}}
+                                typing={typing} offline={offline}
                                 messages={messages}
                                 input={input}
                                 inputFocused={inputFocused}
@@ -1818,8 +1787,8 @@ export default function ChatWidget({
                                 onMessagesScroll={handleMessagesScroll}
                                 onMessagesUserScroll={handleMessagesUserScroll}
                                 onBack={() => setScreen(chatReturnTo)}
-                                onClose={() => setIsOpen(false)}
-                                onInputChange={setInput}
+                                onClose={() => {setScreen('home');setIsOpen(false);setSize(0)}}
+                                onInputChange={value=>{setInput(value);if(sales)signal(value)}}
                                 onInputFocus={() => setInputFocused(true)}
                                 onInputBlur={() => setInputFocused(false)}
                                 onSend={() => void handleSend()}
@@ -1841,7 +1810,7 @@ export default function ChatWidget({
             <motion.button
                 onClick={handleOpenWidget}
                 whileTap={{ scale: 0.95 }}
-                className={chatLauncherClass}
+                className={chatLauncherClass} style={isOpen && size===2?{display:'none'}:undefined}
                 aria-label={isOpen ? 'Close chat' : 'Open chat'}
             >
                 <AnimatePresence mode="wait" initial={false}>

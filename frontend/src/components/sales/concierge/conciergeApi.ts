@@ -27,6 +27,20 @@ type ApiMessage = {
 };
 
 type ApiConversation = {
+  reviewStartedAt?: string;
+  recentBookings?: {
+    bookingReference?: string;
+    invoiceId?: string;
+    status?: string;
+    paymentStatus?: string;
+    bookingDate?: string;
+  }[];
+  generatedSummary?: string;
+  unreadCount?: number;
+  feedback?: { rating?: number; comment?: string };
+  customerReadAt?: string;
+  customerDeliveredAt?: string;
+
   conversationId: string;
   customerId?: string | null;
   customerName?: string;
@@ -74,6 +88,7 @@ type ConversationDetailResponse = {
   success: boolean;
   conversation: ApiConversation;
   messages: ApiMessage[];
+  hasOlder?: boolean;
 };
 
 const STATUS_LABELS: Record<ApiConversationStatus, ConversationStatus> = {
@@ -83,7 +98,7 @@ const STATUS_LABELS: Record<ApiConversationStatus, ConversationStatus> = {
   waiting_customer: 'Waiting for Customer',
   booking_created: 'Booking Created',
   resolved: 'Resolved',
-  converted: 'Booking Created',
+  converted: 'Resolved',
 };
 
 const statusToApi = (status: ConversationStatus): ApiConversationStatus => {
@@ -136,6 +151,8 @@ const mapMessageSender = (message: ApiMessage): MessageSender => {
 export const mapConciergeMessage = (message: ApiMessage): ConciergeMessage => ({
   id: message.id || message._id || `message-${Date.now()}-${Math.random()}`,
   sender: mapMessageSender(message),
+  senderName: message.senderName,
+  createdAt: message.createdAt,
   text: message.message,
   sentAt: formatMessageTime(message.createdAt),
 });
@@ -163,25 +180,18 @@ export const mapConciergeConversation = (
       : `GUEST-${conversation.conversationId.slice(0, 8).toUpperCase()}`,
     customerName,
     initials: getInitials(customerName),
-    phone:
-      formatPhilippinePhoneDisplay(conversation.customerPhone) ||
-      'Not provided',
+    phone: formatPhilippinePhoneDisplay(conversation.customerPhone) || 'Not provided',
     email: conversation.customerEmail || 'Not provided',
     vehicle: conversation.vehicleLabel || 'Not provided',
     plate: conversation.plateNumber || '',
     serviceInterest: conversation.serviceInterest || 'General inquiry',
-    selectedServiceId: conversation.selectedServiceId
-      ? String(conversation.selectedServiceId)
-      : '',
+    selectedServiceId: conversation.selectedServiceId ? String(conversation.selectedServiceId) : '',
     selectedServiceName: conversation.selectedServiceName || '',
     selectedVehicleType: conversation.selectedVehicleType || '',
     offeredSchedule: conversation.offeredSchedule || [],
     status: STATUS_LABELS[conversation.status] || 'Needs Sales',
     source: 'AI Chatbot',
-    lastMessagePreview:
-      conversation.lastMessagePreview ||
-      conversation.lastMessage ||
-      'No messages yet',
+    lastMessagePreview: conversation.lastMessagePreview || conversation.lastMessage || 'No messages yet',
     time: lastActivity,
     lastActivityLabel: `Last activity ${lastActivity.toLowerCase()}`,
     lastCustomerActivityLabel:
@@ -217,14 +227,27 @@ export const mapConciergeConversation = (
         : 'Just now',
       text: note.text,
     })),
-    messages: messages.map(mapConciergeMessage),
-    assignedSalesId: conversation.assignedSalesId
-      ? String(conversation.assignedSalesId)
-      : null,
+    reviewStartedAt: conversation.reviewStartedAt,
+    recentBookings: conversation.recentBookings,
+    generatedSummary: conversation.generatedSummary,
+    feedback: conversation.feedback,
+    unreadCount: conversation.unreadCount,
+    messages: messages.map((message) => {
+      const result = mapConciergeMessage(message);
+      if (result.sender === 'sales' && message.createdAt) {
+        const time = Date.parse(message.createdAt);
+        result.receipt =
+          Date.parse(conversation.customerReadAt || '') >= time
+            ? 'Read'
+            : Date.parse(conversation.customerDeliveredAt || '') >= time
+              ? 'Delivered'
+              : 'Sent';
+      }
+      return result;
+    }),
+    assignedSalesId: conversation.assignedSalesId ? String(conversation.assignedSalesId) : null,
     assignedSalesName: conversation.assignedSalesName || '',
-    linkedBookingId: conversation.linkedBookingId
-      ? String(conversation.linkedBookingId)
-      : null,
+    linkedBookingId: conversation.linkedBookingId ? String(conversation.linkedBookingId) : null,
     linkedBookingReference: conversation.linkedBookingReference || '',
     resolutionReason: conversation.resolutionReason || '',
     resolvedAt: conversation.resolvedAt,
@@ -233,27 +256,24 @@ export const mapConciergeConversation = (
 
 export const conciergeApi = {
   async list(search = ''): Promise<ConciergeConversation[]> {
-    const response = await api.get<ConversationListResponse>(
-      '/chat/sales/conversations',
-      {
-        params: search.trim() ? { search: search.trim() } : undefined,
-        meta: { suppressErrorToast: true },
-      } as any,
-    );
+    const response = await api.get<ConversationListResponse>('/chat/sales/conversations', {
+      params: search.trim() ? { search: search.trim() } : undefined,
+      meta: { suppressErrorToast: true },
+    } as any);
     return (response.data.conversations || []).map((conversation) =>
       mapConciergeConversation(conversation),
     );
   },
 
-  async detail(conversationId: string): Promise<ConciergeConversation> {
+  async detail(conversationId: string, before?: string): Promise<ConciergeConversation> {
     const response = await api.get<ConversationDetailResponse>(
       `/chat/sales/conversations/${conversationId}`,
-      { meta: { suppressErrorToast: true } } as any,
+      { params: { before }, meta: { suppressErrorToast: true } } as any,
     );
-    return mapConciergeConversation(
-      response.data.conversation,
-      response.data.messages || [],
-    );
+    return {
+      hasOlder: response.data.hasOlder,
+      ...mapConciergeConversation(response.data.conversation, response.data.messages || []),
+    };
   },
 
   async remove(conversationId: string): Promise<void> {
@@ -265,6 +285,7 @@ export const conciergeApi = {
   async send(
     conversationId: string,
     message: string,
+    clientMessageId: string,
     context?: {
       selectedServiceId?: string;
       selectedVehicleType?: string;
@@ -273,6 +294,7 @@ export const conciergeApi = {
   ): Promise<ConciergeConversation> {
     await api.post(`/chat/sales/conversations/${conversationId}/messages`, {
       senderType: 'sales',
+      clientMessageId,
       message,
       ...(context ? { context } : {}),
     });
@@ -291,29 +313,26 @@ export const conciergeApi = {
     return this.detail(conversationId);
   },
 
+  async review(id: string) {
+    await api.post('/chat/sales/conversations/' + id + '/review');
+  },
   async assign(conversationId: string): Promise<ConciergeConversation> {
     await api.patch(`/chat/sales/conversations/${conversationId}/assign`);
     return this.detail(conversationId);
   },
 
-  async markRead(conversationId: string): Promise<void> {
-    await api.patch(`/chat/sales/conversations/${conversationId}/read`);
+  async markRead(conversationId: string, messageId: string, deliveredOnly = false): Promise<void> {
+    await api.patch(`/chat/sales/conversations/${conversationId}/read`, { messageId, deliveredOnly });
   },
 
-  async linkBooking(
-    conversationId: string,
-    bookingId: string,
-  ): Promise<ConciergeConversation> {
+  async linkBooking(conversationId: string, bookingId: string): Promise<ConciergeConversation> {
     await api.post(`/chat/sales/conversations/${conversationId}/booking`, {
       bookingId,
     });
     return this.detail(conversationId);
   },
 
-  async addNote(
-    conversationId: string,
-    text: string,
-  ): Promise<ConciergeConversation> {
+  async addNote(conversationId: string, text: string): Promise<ConciergeConversation> {
     await api.post(`/chat/sales/conversations/${conversationId}/notes`, {
       text,
     });

@@ -31,6 +31,9 @@ export type ChatAgentImageValue =
     };
 
 export interface ChatMessage {
+    helpful?: boolean;
+    actionChips?: string[];
+    clientMessageId?: string;
     id: string;
     sender: 'user' | 'assistant' | 'sales' | 'system';
     senderId?: string;
@@ -100,6 +103,13 @@ export interface ChatAgentIdentity {
 }
 
 export interface ChatConversationThread {
+    reviewStartedAt?:string;
+    salesReadAt?: string;
+    salesDeliveredAt?: string;
+    hasFeedback?: boolean;
+    unreadForCustomer?: boolean;
+    handedOffAt?: string;
+    offerDismissedAt?: string;
     conversationId: string;
     title: string;
     mode: string;
@@ -124,6 +134,7 @@ export interface ChatConversationThread {
 export type SalesHandoffStatus =
     | 'ai_handling'
     | 'needs_sales'
+    | 'booking_created' | 'waiting_customer' | 'unknown'
     | 'in_conversation'
     | 'resolved'
     | 'converted';

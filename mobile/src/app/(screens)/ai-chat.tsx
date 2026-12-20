@@ -1,5 +1,5 @@
 import React from 'react';
-import { useRouter } from 'expo-router';
+import { useRouter, useLocalSearchParams } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import ChatScreen from '@/components/ChatOverlay';
 
@@ -10,6 +10,7 @@ import ChatScreen from '@/components/ChatOverlay';
  * underlying tab screen from bleeding through at different vertical offsets.
  */
 export default function AiChatRoute() {
+  const { conversationId } = useLocalSearchParams<{ conversationId?: string }>();
   const router = useRouter();
 
   const handleClose = () => {
@@ -23,7 +24,7 @@ export default function AiChatRoute() {
   return (
     <>
       <StatusBar style="light" />
-      <ChatScreen onClose={handleClose} />
+      <ChatScreen key={conversationId} initialId={conversationId} onClose={handleClose} />
     </>
   );
 }

@@ -1,5 +1,5 @@
 const HUMAN_HELP_PATTERN =
-  /\b(talk|speak|connect|chat)\b[\s\S]{0,40}\b(human|person|agent|representative|sales|staff|specialist)\b|\b(human\s+help|human|live\s+agent|representative|sales|sales\s+(team|rep|representative)|makausap|kausapin)\b/i;
+  /\b(talk|speak|connect|chat)\b[\s\S]{0,40}\b(human|person|agent|representative|sales|staff|specialist)\b|\b(totoong\s+tao|makipag[- ]?usap\s+sa\s+(?:tao|staff|agent)|nakausap.{0,25}staff|ayoko.{0,28}(?:ai|bot)|hindi mo (?:ako )?naiintindihan|manager|someone.{0,30}personally|frustrat(?:ed|ing)|not (?:helpful|understanding)|human\s+help|human|live\s+agent|representative|sales|sales\s+(team|rep|representative)|makausap|kausapin)\b/i;
 
 const BOOKING_ASSISTANCE_PATTERN =
   /\b(help|assist|assistance|guide|support)\b[\s\S]{0,50}\b(book|booking|appointment|reserve|reservation|schedule)\b|\b(book|booking|appointment|reservation|schedule)\b[\s\S]{0,35}\b(help|assist|assistance|for\s+me|ako|please|po)\b|\b(pa[\s-]?(book|schedule)|tulungan[\s\S]{0,30}(mag[\s-]?book|booking))\b/i;

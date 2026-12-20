@@ -78,7 +78,7 @@ function CalendarView() {
 
 // ── Main Sales Dashboard Page ─────────────────────────────────────────────────
 export default function SalesDashboard() {
-  const [activeView, setActiveView] = useState<SalesView>('dashboard');
+  const [activeView, setActiveView] = useState<SalesView>(()=>new URLSearchParams(window.location.search).has('conversation')?'concierge-inbox':'dashboard');
   const [collapsed, setCollapsed] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < 768 : false));
   const [posPreloadOrderId, setPosPreloadOrderId] = useState<string | null>(null);
   const [approvalsPreloadOrderId, setApprovalsPreloadOrderId] = useState<string | null>(null);

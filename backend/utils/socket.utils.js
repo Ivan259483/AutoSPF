@@ -1,3 +1,5 @@
+import ChatConversation from '../models/chatConversation.model.js';
+import {requireCustomerThread} from '../services/chatLifecycle.service.js';
 import { Server as SocketIOServer } from 'socket.io';
 import jwt from 'jsonwebtoken';
 import { config } from '../config/environment.js';
@@ -139,8 +141,7 @@ const WATCHED_COLLECTIONS = new Set([
   'services',
   'shopavailabilities',
   'scheduledclosures',
-  'chatconversations',
-  'chatmessages',
+
   // Internal-only security streams. These are never forwarded to clients.
   'users',
   'systemstates',
@@ -319,14 +320,41 @@ export const initSocket = (httpServer) => {
       socket.join(REALTIME_LIMITED_ROOM);
     }
 
-    const sessionId =
-      socket.handshake.auth?.sessionId || socket.handshake.query?.sessionId;
-    if (
-      typeof sessionId === 'string' &&
-      /^[A-Za-z0-9_-]{8,180}$/.test(sessionId)
-    ) {
-      socket.join(`chat:${sessionId}`);
+    const staff = isBookingManagerRole(socket.user?.role);
+    if (staff) socket.join('support:staff:all');
+    let lastTyping = 0;
+    let resetAt=0;
+    let count=0;
+    function allowed(){
+      if(Date.now()>resetAt){resetAt=Date.now()+60000;count=0}
+      if(++count<=60)return true;
+      socket.emit('system:error',{code:'RATE_LIMITED',message:'Too many chat requests. Please try again shortly.'});
+      return false;
     }
+    socket.on('chat:subscribe', async (data,ack) => {
+      if(!allowed())return;
+      const id=data?.conversationId;
+      if(typeof id!=='string'||!/^[a-zA-Z0-9_-]{1,180}$/.test(id)) return;
+      try {
+        const thread=staff ? await ChatConversation.exists({conversationId:id,handedOffAt:{$ne:null}})
+          : await requireCustomerThread(id,socket.user,data.guestKey);
+        if(!thread) throw new Error();
+        await socket.join('support:'+id);
+        if(typeof ack==='function') ack(true);
+      } catch { if(typeof ack==='function') ack(false); }
+    });
+    socket.on('chat:unsubscribe', id=>{if(typeof id==='string' && !id.includes(':')) socket.leave('support:'+id);});
+    socket.on('chat:typing', async data=>{
+      const id=data?.conversationId;
+      if(typeof id!=='string'||!socket.rooms.has('support:'+id)||Date.now()-lastTyping<500) return;
+      lastTyping=Date.now();
+      try {
+        const row = staff ? await ChatConversation.findOne({conversationId:id,assignedSalesId:socket.user.id}).lean()
+          : await requireCustomerThread(id,socket.user,data.guestKey);
+        if(!['in_conversation','booking_created','waiting_customer','needs_sales'].includes(row?.status)) return;
+        socket.to('support:'+id).emit('chat:typing',{conversationId:id,sender:staff?'sales':'user',active:data.active!==false});
+      } catch { /* stale subscription; no content is broadcast */ }
+    });
     if (socket.user?.id) {
       socket.join(`user:${socket.user.id}`);
       socket.join(`role:${migrateLegacyUserRole(socket.user.role)}`);
@@ -344,10 +372,11 @@ export const initSocket = (httpServer) => {
     // Room names are client-controlled. Authorize each supported room so an
     // anonymous or pre-2FA socket cannot subscribe to staff/customer events.
     socket.on('join_room', (room) => {
-      if (isSocketRoomAuthorized(socket.user, room)) socket.join(room);
+      if (typeof room==='string' && !room.startsWith('chat:') && isSocketRoomAuthorized(socket.user, room)) socket.join(room);
     });
 
     socket.on('chat:message', async (payload) => {
+      if(!allowed())return;
       try {
         await runTrackedSystemMutation(async (state) => {
           if (!socket.user) await assertRegistrationEnabled(state);
@@ -362,6 +391,7 @@ export const initSocket = (httpServer) => {
     });
 
     socket.on('chat:message:stream', async (payload) => {
+      if(!allowed())return;
       try {
         await runTrackedSystemMutation(async (state) => {
           if (!socket.user) await assertRegistrationEnabled(state);

@@ -11,6 +11,7 @@ const chatMessageSchema = new mongoose.Schema(
       type: String,
       index: true,
     },
+    helpful: Boolean,
     clientMessageId: {
       type: String,
       trim: true,

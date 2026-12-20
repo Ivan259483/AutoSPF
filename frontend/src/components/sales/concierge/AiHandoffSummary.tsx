@@ -20,21 +20,22 @@ function parseSummary(summary: string): Entry[] {
     });
 }
 
-export default function AiHandoffSummary({
-  conversation,
-}: {
-  conversation: ConciergeConversation;
-}) {
+export default function AiHandoffSummary({ conversation }: { conversation: ConciergeConversation }) {
+  if (conversation.generatedSummary)
+    return (
+      <section className="rounded-xl bg-slate-950 p-4 text-slate-100">
+        <h3 className="mb-2 text-sm font-semibold text-orange-300">AI handoff summary</h3>
+        <p className="whitespace-pre-wrap text-[13px] leading-5">{conversation.generatedSummary}</p>
+        <p className="mt-2 text-xs text-slate-300">Verify details against the conversation.</p>
+      </section>
+    );
   const entries = parseSummary(conversation.aiSummary);
   const find = (...labels: string[]) =>
     entries.find((entry) => labels.includes(normalize(entry.label)))?.value;
-  const unstructured =
-    entries.length === 1 && !entries[0].label ? entries[0].value : '';
+  const unstructured = entries.length === 1 && !entries[0].label ? entries[0].value : '';
   const missing = [
     conversation.phone === 'Not provided' ? 'Phone/contact' : '',
-    conversation.vehicle === 'Not provided'
-      ? 'Vehicle make, model, and year'
-      : '',
+    conversation.vehicle === 'Not provided' ? 'Vehicle make, model, and year' : '',
     !conversation.plate ? 'Plate number' : '',
   ]
     .filter(Boolean)
@@ -54,24 +55,16 @@ export default function AiHandoffSummary({
       label: 'Interested service',
       value:
         find('service', 'service interest') ||
-        (conversation.serviceInterest === 'General inquiry'
-          ? ''
-          : conversation.serviceInterest),
+        (conversation.serviceInterest === 'General inquiry' ? '' : conversation.serviceInterest),
     },
     {
       label: 'Vehicle information',
-      value:
-        conversation.vehicle === 'Not provided' ? '' : conversation.vehicle,
+      value: conversation.vehicle === 'Not provided' ? '' : conversation.vehicle,
     },
     { label: 'Plate number', value: conversation.plate },
     {
       label: 'Preferred schedule',
-      value: find(
-        'preferred schedule',
-        'schedule',
-        'preferred date',
-        'availability',
-      ),
+      value: find('preferred schedule', 'schedule', 'preferred date', 'availability'),
     },
     {
       label: 'Pricing question',
@@ -115,9 +108,7 @@ export default function AiHandoffSummary({
     'recommended action',
     'next action',
   ]);
-  const additional = entries.filter(
-    (entry) => entry.label && !knownLabels.has(normalize(entry.label)),
-  );
+  const additional = entries.filter((entry) => entry.label && !knownLabels.has(normalize(entry.label)));
 
   return (
     <section
@@ -127,15 +118,13 @@ export default function AiHandoffSummary({
       <div className="flex items-center gap-2 text-blue-600">
         <Sparkles size={14} />
         <h3 className="text-[10px] font-bold uppercase tracking-[0.14em]">
-          AI Handoff Summary
+          {conversation.generatedSummary ? 'AI handoff summary' : 'Handoff details'}
         </h3>
       </div>
       <dl className="mt-3 divide-y divide-slate-100 overflow-hidden rounded-lg border border-slate-200 bg-white">
         {fields.map((field) => (
           <div key={field.label} className="px-3 py-2.5">
-            <dt className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
-              {field.label}
-            </dt>
+            <dt className="text-[10px] font-bold uppercase tracking-wide text-slate-400">{field.label}</dt>
             <dd
               className={`mt-1 text-xs font-semibold leading-5 ${field.value ? 'text-slate-700' : 'text-slate-400'}`}
             >
@@ -145,9 +134,7 @@ export default function AiHandoffSummary({
         ))}
         {additional.map((entry) => (
           <div key={`${entry.label}-${entry.value}`} className="px-3 py-2.5">
-            <dt className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
-              {entry.label}
-            </dt>
+            <dt className="text-[10px] font-bold uppercase tracking-wide text-slate-400">{entry.label}</dt>
             <dd className="mt-1 text-xs font-semibold leading-5 text-slate-700">
               {entry.value || 'Not provided'}
             </dd>

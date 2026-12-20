@@ -1,4 +1,9 @@
-import crypto from 'crypto';
+import {
+  conflict,
+  displayName,
+  lifecycleEvent,
+  messagePage,
+} from './chatLifecycle.service.js';
 import mongoose from 'mongoose';
 import ChatConversation from '../models/chatConversation.model.js';
 import ChatMessage from '../models/chatMessage.model.js';
@@ -116,10 +121,7 @@ export const assertAiMessageAllowed = async (conversationId) => {
   if (!conversation) return null;
 
   const status = normalizeConversationStatus(conversation.status);
-  if (
-    SALES_HANDOFF_ACTIVE_STATUSES.includes(status) ||
-    conversation.handedOffAt
-  ) {
+  if (status !== 'ai_handling' || conversation.handedOffAt) {
     throw createSalesHandoffError();
   }
   return conversation;
@@ -188,49 +190,6 @@ const buildAiSummary = ({ session, latestCustomerMessage = '' }) => {
   return parts.join(' | ').slice(0, 1000);
 };
 
-const ensureSystemMessage = async ({ conversationId, type, message }) => {
-  const existing = await ChatMessage.findOne({
-    conversationId,
-    sender: 'system',
-    'metadata.type': type,
-  }).lean();
-  if (existing) {
-    if (existing.message !== message) {
-      await ChatMessage.updateOne({ _id: existing._id }, { $set: { message } });
-      return { ...existing, message };
-    }
-    return existing;
-  }
-
-  const deterministicId = new mongoose.Types.ObjectId(
-    crypto
-      .createHash('sha256')
-      .update(`${conversationId}:${type}`)
-      .digest('hex')
-      .slice(0, 24),
-  );
-  try {
-    return await ChatMessage.findOneAndUpdate(
-      { _id: deterministicId },
-      {
-        $set: { message },
-        $setOnInsert: {
-          sessionId: conversationId,
-          conversationId,
-          sender: 'system',
-          metadata: { type },
-        },
-      },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
-    ).lean();
-  } catch (error) {
-    if (error?.code === 11000) {
-      return ChatMessage.findById(deterministicId).lean();
-    }
-    throw error;
-  }
-};
-
 const getLatestCustomerMessage = async (conversationId) =>
   ChatMessage.findOne({
     $or: [{ conversationId }, { sessionId: conversationId }],
@@ -264,6 +223,11 @@ const createCustomerMessageIfMissing = async ({
 
 export const serializeSalesConversation = (conversation = {}) => ({
   conversationId: conversation.conversationId,
+  generatedSummary: conversation.generatedSummary,
+  feedback: conversation.feedback,
+  assignmentHistory: conversation.assignmentHistory,
+  customerReadAt: conversation.customerReadAt,
+  customerDeliveredAt: conversation.customerDeliveredAt,
   customerId: conversation.userId || null,
   customerName: conversation.customerName || 'Guest',
   customerEmail: conversation.customerEmail || '',
@@ -291,6 +255,8 @@ export const serializeSalesConversation = (conversation = {}) => ({
   lastMessageAt: conversation.lastMessageAt,
   lastCustomerMessageAt: conversation.lastCustomerMessageAt || null,
   unreadForSales: Boolean(conversation.unreadForSales),
+  unreadCount: conversation.unreadForSales ? conversation.unreadCount || 1 : 0,
+  reviewStartedAt: conversation.reviewStartedAt,
   unreadForCustomer: Boolean(conversation.unreadForCustomer),
   aiSummary: conversation.aiSummary || '',
   linkedBookingId: conversation.linkedBookingId || null,
@@ -314,9 +280,9 @@ export const serializeSalesConversation = (conversation = {}) => ({
 
 const serializeChatAgentProfile = (user, fallback = {}) => {
   const id = clean(user?._id || user?.id || fallback.id);
-  const name = clean(user?.name || fallback.name) || 'Sales Team';
+  const name = displayName(clean(user?.name || fallback.name));
   const role = clean(user?.role || fallback.role) || 'sales';
-  const email = clean(user?.email || fallback.email);
+
   const profileImage = resolveChatAgentImage(user);
 
   return {
@@ -324,7 +290,7 @@ const serializeChatAgentProfile = (user, fallback = {}) => {
     name,
     fullName: name,
     role,
-    ...(email ? { email } : {}),
+
     ...(profileImage
       ? {
           avatar: profileImage,
@@ -409,6 +375,21 @@ export const serializeChatConversationPayload = async (
     : null;
 
   const serializedMessages = serializeChatMessages(messages).map((message) => {
+    if (conversationSerializer === serializeConversation && message.metadata) {
+      const {
+        type,
+        selectedServiceName,
+        selectedVehicleType,
+        offeredSchedule,
+      } = message.metadata;
+      message.metadata = {
+        type,
+        selectedServiceName,
+        selectedVehicleType,
+        offeredSchedule,
+      };
+    }
+    if (message.senderName?.includes('@')) message.senderName = '';
     if (message.sender !== 'sales') return message;
     const senderId = clean(message.senderId);
     const senderProfile = serializeChatAgentProfile(usersById.get(senderId), {
@@ -417,7 +398,7 @@ export const serializeChatConversationPayload = async (
     });
     return {
       ...message,
-      senderName: senderProfile.name,
+      senderName: displayName(message.senderName || senderProfile.name),
       senderProfile,
       ...(senderProfile.profileImage
         ? {
@@ -613,6 +594,8 @@ export const promoteConversationToSales = async ({
     id = conversation.conversationId;
   }
 
+  if (clean(body.initialMessage || body.lastMessage).length > 4000)
+    throw createHttpError(400, 'INVALID_MESSAGE', 'Message too long.');
   const currentStatus = normalizeConversationStatus(conversation.status);
   if (['resolved', 'converted'].includes(currentStatus)) {
     throw createHttpError(
@@ -622,6 +605,17 @@ export const promoteConversationToSales = async ({
     );
   }
 
+  if (currentStatus === 'unknown') throw conflict();
+  if (currentStatus !== 'ai_handling') {
+    return {
+      ...(await getCustomerConversationMessages({
+        conversationId: id,
+        userId,
+        guestKey,
+      })),
+      firstHandoff: false,
+    };
+  }
   const session = await ChatSession.findOne({ sessionId: id }).lean();
   const rawSnapshot = await getCustomerSnapshot({ userId, session, body });
   const snapshot = userId ? rawSnapshot : requireGuestContact(rawSnapshot);
@@ -655,11 +649,11 @@ export const promoteConversationToSales = async ({
   });
   const latestCustomer =
     customerMessage || (await getLatestCustomerMessage(id));
-  const handoffMessage = await ensureSystemMessage({
-    conversationId: id,
-    type: 'sales_handoff',
-    message: HANDOFF_SYSTEM_MESSAGE,
-  });
+  const handoffMessage = await lifecycleEvent(
+    id,
+    'sales_handoff',
+    HANDOFF_SYSTEM_MESSAGE,
+  );
   const now = new Date();
   const lastMessage = clean(
     latestCustomer?.message ||
@@ -669,11 +663,14 @@ export const promoteConversationToSales = async ({
   const firstHandoff = !conversation.handedOffAt;
 
   const updated = await ChatConversation.findOneAndUpdate(
-    { conversationId: id },
+    { conversationId: id, status: conversation.status },
     {
+      $inc: { lifecycleVersion: 1 },
+      $push: { assignmentHistory: { action: 'request', by: userId, at: now } },
+      $unset: { generatedSummary: 1 },
       $set: {
         ...(userId ? { userId } : {}),
-        ...(guestKey ? { guestKey } : {}),
+        ...(!userId && guestKey ? { guestKey } : {}),
         customerName: snapshot.customerName,
         customerEmail: snapshot.customerEmail,
         customerPhone: encryptPhone(snapshot.customerPhone),
@@ -696,14 +693,14 @@ export const promoteConversationToSales = async ({
             conversation.serviceInterest,
         ),
         status: 'needs_sales',
+        unreadCount: 1,
         handedOffAt: conversation.handedOffAt || now,
         unreadForSales: true,
         lastMessage,
         lastMessagePreview: buildConversationPreview(
           lastMessage || handoffMessage.message,
         ),
-        lastMessageAt:
-          latestCustomer?.createdAt || handoffMessage.createdAt || now,
+        lastMessageAt: handoffMessage.createdAt || now,
         lastCustomerMessageAt: latestCustomer?.createdAt || now,
         aiSummary: buildAiSummary({
           session,
@@ -714,21 +711,22 @@ export const promoteConversationToSales = async ({
     { new: true, runValidators: true },
   ).lean();
 
-  const messages = await ChatMessage.find({
-    $or: [{ conversationId: id }, { sessionId: id }],
-  })
-    .sort({ createdAt: 1 })
-    .limit(200)
-    .lean();
-  const payload = await serializeChatConversationPayload(updated, messages);
-
+  if (!updated) throw conflict();
+  const { messages, hasOlder } = await messagePage(id);
+  const payload = await serializeCustomerChatConversationPayload(
+    updated,
+    messages,
+  );
   return {
     ...payload,
+    hasOlder,
     firstHandoff,
+    conversation: { ...payload.conversation, ...snapshot },
   };
 };
 
 export const getCustomerConversationMessages = async ({
+  before,
   conversationId,
   userId,
   guestKey,
@@ -746,17 +744,15 @@ export const getCustomerConversationMessages = async ({
     );
   }
 
-  const messages = await ChatMessage.find({
-    $or: [{ conversationId }, { sessionId: conversationId }],
-  })
-    .sort({ createdAt: 1 })
-    .limit(200)
-    .lean();
-
-  return serializeChatConversationPayload(conversation, messages);
+  const { messages, hasOlder } = await messagePage(conversationId, before);
+  return {
+    ...(await serializeCustomerChatConversationPayload(conversation, messages)),
+    hasOlder,
+  };
 };
 
 export const sendCustomerConversationMessage = async ({
+  clientMessageId,
   conversationId,
   userId,
   guestKey,
@@ -809,7 +805,43 @@ export const sendCustomerConversationMessage = async ({
     );
   }
 
+  if (
+    text.length > 4000 ||
+    (clientMessageId != null &&
+      (typeof clientMessageId !== 'string' ||
+        !/^[a-zA-Z0-9_.:-]{1,128}$/.test(clientMessageId)))
+  ) {
+    throw createHttpError(
+      400,
+      'INVALID_MESSAGE',
+      'Invalid message or client ID.',
+    );
+  }
+  if (clientMessageId) {
+    const prior = await ChatMessage.findOne({
+      sessionId: conversationId,
+      sender: 'user',
+      clientMessageId,
+    }).lean();
+    if (prior) {
+      if (
+        text !== prior.message ||
+        String(prior.senderId || '') !== String(userId || '')
+      )
+        throw conflict();
+      const payload = await serializeCustomerChatConversationPayload(
+        conversation,
+        [prior],
+      );
+      return {
+        conversation: payload.conversation,
+        message: payload.messages[0],
+        duplicate: true,
+      };
+    }
+  }
   const created = await ChatMessage.create({
+    clientMessageId,
     sessionId: conversationId,
     conversationId,
     userId: userId || undefined,
@@ -822,6 +854,7 @@ export const sendCustomerConversationMessage = async ({
   const updated = await ChatConversation.findOneAndUpdate(
     { conversationId },
     {
+      $inc: { unreadCount: 1 },
       $set: {
         status: status === 'waiting_customer' ? 'in_conversation' : status,
         unreadForSales: true,
@@ -834,7 +867,7 @@ export const sendCustomerConversationMessage = async ({
     { new: true, runValidators: true },
   ).lean();
 
-  const payload = await serializeChatConversationPayload(updated, [
+  const payload = await serializeCustomerChatConversationPayload(updated, [
     created.toObject(),
   ]);
   return {
@@ -863,10 +896,16 @@ export const markCustomerConversationRead = async ({
 
   const updated = await ChatConversation.findOneAndUpdate(
     { conversationId },
-    { $set: { unreadForCustomer: false } },
+    {
+      $set: {
+        unreadForCustomer: false,
+        customerReadAt: new Date(),
+        customerDeliveredAt: new Date(),
+      },
+    },
     { new: true, runValidators: true },
   ).lean();
-  const payload = await serializeChatConversationPayload(updated);
+  const payload = await serializeCustomerChatConversationPayload(updated);
   return payload.conversation;
 };
 
@@ -948,7 +987,7 @@ export const listSalesConversations = async ({ status, search } = {}) => {
   return serializeChatConversationList(filteredRows);
 };
 
-export const getSalesConversation = async (conversationId) => {
+export const getSalesConversation = async (conversationId, before) => {
   const conversation = await ChatConversation.findOne({
     conversationId: clean(conversationId),
     ...salesConversationFilter(),
@@ -960,13 +999,24 @@ export const getSalesConversation = async (conversationId) => {
       'Conversation not found',
     );
   }
-  const messages = await ChatMessage.find({
-    $or: [{ conversationId }, { sessionId: conversationId }],
-  })
-    .sort({ createdAt: 1 })
-    .limit(200)
-    .lean();
-  return serializeChatConversationPayload(conversation, messages);
+  const { messages, hasOlder } = await messagePage(conversationId, before);
+  const payload = await serializeChatConversationPayload(
+    conversation,
+    messages,
+  );
+  if (!before && conversation.userId) {
+    payload.conversation.recentBookings = await Order.find({
+      customer: conversation.userId,
+    })
+      .select('bookingDate bookingReference status invoiceId paymentStatus')
+      .sort({ createdAt: -1 })
+      .limit(4)
+      .lean();
+  }
+  return {
+    ...payload,
+    hasOlder,
+  };
 };
 
 export const deleteSalesConversation = async (conversationId) => {
@@ -1001,10 +1051,7 @@ export const deleteSalesConversation = async (conversationId) => {
     }),
     ChatSession.deleteMany({ sessionId: id }),
     Notification.deleteMany({
-      $or: [
-        { 'metadata.conversationId': id },
-        { 'metadata.sessionId': id },
-      ],
+      $or: [{ 'metadata.conversationId': id }, { 'metadata.sessionId': id }],
     }),
   ]);
 
@@ -1018,6 +1065,7 @@ export const deleteSalesConversation = async (conversationId) => {
 };
 
 export const sendSalesConversationMessage = async ({
+  clientMessageId,
   conversationId,
   salesUser,
   message,
@@ -1108,96 +1156,49 @@ export const sendSalesConversationMessage = async ({
       `This conversation is assigned to ${conversation.assignedSalesName || 'another Sales agent'}.`,
     );
   }
-  const claimedConversation = await ChatConversation.findOneAndUpdate(
-    {
-      conversationId,
-      $and: [salesConversationFilter(), salesOwnershipFilter(salesUser)],
-    },
-    {
-      $set: {
-        assignedSalesId: salesUser.id,
-        assignedSalesName:
-          salesUser.name || salesUser.email || 'AutoSPF+ Sales',
-      },
-    },
-    { new: true, runValidators: true },
-  ).lean();
-  if (!claimedConversation) {
-    const owner = await ChatConversation.findOne({ conversationId })
-      .select('assignedSalesName')
-      .lean();
+  const joinedNow = !assignedSalesId;
+  if (
+    text.length > 4000 ||
+    (clientMessageId != null &&
+      (typeof clientMessageId !== 'string' ||
+        !/^[a-zA-Z0-9_.:-]{1,128}$/.test(clientMessageId)))
+  ) {
     throw createHttpError(
-      409,
-      'CHAT_CONVERSATION_ASSIGNED',
-      `This conversation is assigned to ${owner?.assignedSalesName || 'another Sales agent'}.`,
+      400,
+      'INVALID_MESSAGE',
+      'Invalid message or client ID.',
     );
   }
-  conversation.assignedSalesId = claimedConversation.assignedSalesId;
-  conversation.assignedSalesName = claimedConversation.assignedSalesName;
-
-  const joinedAt = new Date();
-  const unjoinedFilter = [
-    { salesJoinedAt: { $exists: false } },
-    { salesJoinedAt: null },
-  ];
-  let joinedConversation = null;
-  if (!conversation.salesJoinedAt && !conversation.assignedSalesId) {
-    joinedConversation = await ChatConversation.findOneAndUpdate(
-      {
-        conversationId,
-        ...salesConversationFilter(),
-        status: { $nin: ['resolved', 'closed', 'converted'] },
-        $and: [
-          { $or: unjoinedFilter },
-          {
-            $or: [
-              { assignedSalesId: { $exists: false } },
-              { assignedSalesId: null },
-            ],
-          },
-        ],
-      },
-      {
-        $set: {
-          status: 'in_conversation',
-          salesJoinedAt: joinedAt,
-          assignedSalesId: salesUser.id,
-          assignedSalesName:
-            salesUser.name || salesUser.email || 'AutoSPF+ Sales',
-        },
-      },
-      { new: true, runValidators: true },
-    ).lean();
+  if (clientMessageId) {
+    const prior = await ChatMessage.findOne({
+      sessionId: conversationId,
+      sender: 'sales',
+      clientMessageId,
+    }).lean();
+    if (prior) {
+      if (
+        text !== prior.message ||
+        String(prior.senderId || '') !== String(salesUser.id)
+      )
+        throw conflict();
+      const payload = await serializeChatConversationPayload(conversation, [
+        prior,
+      ]);
+      return {
+        conversation: payload.conversation,
+        message: payload.messages[0],
+        duplicate: true,
+      };
+    }
   }
-  if (!conversation.salesJoinedAt && !joinedConversation) {
-    joinedConversation = await ChatConversation.findOneAndUpdate(
-      {
-        conversationId,
-        ...salesConversationFilter(),
-        status: { $nin: ['resolved', 'closed', 'converted'] },
-        $or: unjoinedFilter,
-      },
-      {
-        $set: {
-          status: 'in_conversation',
-          salesJoinedAt: joinedAt,
-        },
-      },
-      { new: true, runValidators: true },
-    ).lean();
-  }
-  const joinedNow = Boolean(joinedConversation);
-  await ensureSystemMessage({
-    conversationId,
-    type: 'sales_joined',
-    message: SALES_JOINED_SYSTEM_MESSAGE,
-  });
+  if (joinedNow) await assignSalesConversation({ conversationId, salesUser });
   const created = await ChatMessage.create({
+    clientMessageId,
     sessionId: conversationId,
     conversationId,
     sender: 'sales',
     senderId: salesUser.id,
-    senderName: salesUser.name || salesUser.email || 'AutoSPF+ Sales',
+    senderName: displayName(salesUser.name),
     message: text,
     ...(Object.keys(structuredContext).length
       ? { metadata: { type: 'sales_context', ...structuredContext } }
@@ -1207,6 +1208,7 @@ export const sendSalesConversationMessage = async ({
   const updated = await ChatConversation.findOneAndUpdate(
     {
       conversationId,
+      assignedSalesId: salesUser.id,
       status: { $nin: ['resolved', 'closed', 'converted'] },
     },
     {
@@ -1214,7 +1216,7 @@ export const sendSalesConversationMessage = async ({
         status:
           status === 'booking_created' ? 'booking_created' : 'in_conversation',
         unreadForCustomer: true,
-        unreadForSales: false,
+        reviewStartedAt: null,
         lastMessage: text,
         lastMessagePreview: buildConversationPreview(text),
         lastMessageAt: now,
@@ -1265,6 +1267,8 @@ export const updateSalesConversationStatus = async ({
       'Invalid Sales conversation status',
     );
   }
+  if (nextStatus === 'needs_sales')
+    throw conflict('Use transfer to change representatives.');
   const validReasons = [
     'booking_created',
     'question_answered',
@@ -1285,14 +1289,28 @@ export const updateSalesConversationStatus = async ({
   const updated = await ChatConversation.findOneAndUpdate(
     {
       conversationId,
+      assignedSalesId: salesUser.id,
+      status: {
+        $in:
+          nextStatus === 'in_conversation'
+            ? [
+                'in_conversation',
+                'waiting_customer',
+                'booking_created',
+                'resolved',
+                'closed',
+              ]
+            : ['in_conversation', 'waiting_customer', 'booking_created'],
+      },
       $and: [salesConversationFilter(), salesOwnershipFilter(salesUser)],
     },
     {
       $set: {
         status: nextStatus,
+        reviewStartedAt: null,
+        unreadForCustomer: true,
         assignedSalesId: salesUser?.id,
-        assignedSalesName:
-          salesUser?.name || salesUser?.email || 'AutoSPF+ Sales',
+        assignedSalesName: displayName(salesUser?.name),
         ...(nextStatus === 'resolved'
           ? {
               resolutionReason,
@@ -1336,10 +1354,23 @@ export const updateSalesConversationStatus = async ({
       conversationId,
       sender: 'system',
       senderId: salesUser?.id,
-      senderName: salesUser?.name || salesUser?.email || 'AutoSPF+ Sales',
+      senderName: displayName(salesUser?.name),
       message: `Conversation resolved · ${resolutionReason.replaceAll('_', ' ')}`,
       metadata: { type: 'conversation_resolved', reason: resolutionReason },
     });
+  } else {
+    const label =
+      nextStatus === 'waiting_customer'
+        ? ' is waiting for your reply.'
+        : nextStatus === 'in_conversation'
+          ? ' resumed the conversation.'
+          : ' updated the conversation.';
+    await lifecycleEvent(
+      conversationId,
+      nextStatus,
+      displayName(salesUser.name) + label,
+      salesUser,
+    );
   }
   const payload = await serializeChatConversationPayload(updated);
   return payload.conversation;
@@ -1349,42 +1380,59 @@ export const assignSalesConversation = async ({
   conversationId,
   salesUser,
 }) => {
+  const now = new Date();
   const updated = await ChatConversation.findOneAndUpdate(
-    {
-      conversationId,
-      $and: [salesConversationFilter(), salesOwnershipFilter(salesUser)],
-    },
+    { conversationId, status: 'needs_sales', assignedSalesId: null },
     {
       $set: {
         assignedSalesId: salesUser.id,
-        assignedSalesName:
-          salesUser.name || salesUser.email || 'AutoSPF+ Sales',
+        assignedSalesName: displayName(salesUser.name),
+        status: 'in_conversation',
+        salesJoinedAt: now,
+        unreadForCustomer: true,
+        lastMessageAt: now,
       },
+      $push: {
+        assignmentHistory: {
+          action: 'accept',
+          by: salesUser.id,
+          to: salesUser.id,
+          at: now,
+        },
+      },
+      $inc: { lifecycleVersion: 1 },
     },
     { new: true, runValidators: true },
   ).lean();
   if (!updated) {
-    const existing = await ChatConversation.findOne({
+    const current = await ChatConversation.findOne({
       conversationId,
       ...salesConversationFilter(),
-    })
-      .select('assignedSalesName')
-      .lean();
-    if (existing) {
+    }).lean();
+    if (!current)
+      throw createHttpError(
+        404,
+        'CHAT_CONVERSATION_NOT_FOUND',
+        'Conversation not found',
+      );
+    if (
+      String(current.assignedSalesId) !== salesUser.id ||
+      ['closed', 'resolved', 'converted'].includes(current.status)
+    )
       throw createHttpError(
         409,
         'CHAT_CONVERSATION_ASSIGNED',
-        `This conversation is already assigned to ${existing.assignedSalesName || 'another Sales agent'}.`,
+        'This conversation is no longer available.',
       );
-    }
-    throw createHttpError(
-      404,
-      'CHAT_CONVERSATION_NOT_FOUND',
-      'Conversation not found',
-    );
+    return (await serializeChatConversationPayload(current)).conversation;
   }
-  const payload = await serializeChatConversationPayload(updated);
-  return payload.conversation;
+  await lifecycleEvent(
+    conversationId,
+    'sales_joined',
+    SALES_JOINED_SYSTEM_MESSAGE,
+    salesUser,
+  );
+  return (await serializeChatConversationPayload(updated)).conversation;
 };
 
 export const linkSalesConversationBooking = async ({
@@ -1472,8 +1520,7 @@ export const linkSalesConversationBooking = async ({
         linkedBookingId: booking._id,
         linkedBookingReference: reference,
         assignedSalesId: salesUser?.id,
-        assignedSalesName:
-          salesUser?.name || salesUser?.email || 'AutoSPF+ Sales',
+        assignedSalesName: displayName(salesUser?.name),
         unreadForCustomer: true,
         unreadForSales: false,
         lastMessage: bookingMessage,
@@ -1495,7 +1542,7 @@ export const linkSalesConversationBooking = async ({
     conversationId,
     sender: 'system',
     senderId: salesUser?.id,
-    senderName: salesUser?.name || salesUser?.email || 'AutoSPF+ Sales',
+    senderName: displayName(salesUser?.name),
     message: bookingMessage,
     metadata: {
       type: 'booking_created',
@@ -1507,10 +1554,21 @@ export const linkSalesConversationBooking = async ({
   return payload.conversation;
 };
 
-export const markSalesConversationRead = async (conversationId) => {
+export const markSalesConversationRead = async (conversationId, salesUser) => {
   const updated = await ChatConversation.findOneAndUpdate(
-    { conversationId, ...salesConversationFilter() },
-    { $set: { unreadForSales: false } },
+    {
+      conversationId,
+      assignedSalesId: salesUser.id,
+      ...salesConversationFilter(),
+    },
+    {
+      $set: {
+        unreadForSales: false,
+        salesReadAt: new Date(),
+        unreadCount: 0,
+        salesDeliveredAt: new Date(),
+      },
+    },
     { new: true, runValidators: true },
   ).lean();
   if (!updated) {

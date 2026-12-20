@@ -72,7 +72,11 @@ function formatAccountLabel(value: string | null | undefined, fallback: string):
     .join(' ');
 }
 
+function isConcierge(n:SalesNotif){
+  return n.type==='chat' && n.metadata?.kind==='concierge';
+}
 function parseSalesNotifDisplay(n: SalesNotif) {
+  if(isConcierge(n))return {customer:'Sales Concierge',amount:'',ref:'',service:n.message,isBalance:false,cta:'Open conversation',label:'Chat'};
   const msg = String(n.message || '');
   const isBalance = isBalancePickupNotification(n);
   const kind = n.metadata?.kind;
@@ -160,7 +164,7 @@ export default function SalesTopbar({
     try {
       const res = await NotificationService.getNotifications();
       if (res?.success && Array.isArray(res.data)) {
-        const bookingOnly = (res.data as SalesNotif[]).filter(isSalesBellNotification);
+        const bookingOnly = (res.data as SalesNotif[]).filter(n=>isSalesBellNotification(n)||isConcierge(n));
         setNotifications(bookingOnly);
         if (typeof res.unreadCount === 'number') {
           setUnreadCount(
@@ -214,7 +218,7 @@ export default function SalesTopbar({
     const socket = getSharedSocket();
     const handleLiveBookingNotif = (payload: SalesNotif & { _id?: string }) => {
       const id = String(payload?.id || payload?._id || '');
-      if (!id || !isSalesBellNotification(payload)) return;
+      if (!id || !(isSalesBellNotification(payload)||isConcierge(payload))) return;
 
       setNotifications((prev) => {
         if (prev.some((n) => notifId(n) === id)) return prev;
@@ -271,6 +275,11 @@ export default function SalesTopbar({
     if (!n.isRead) {
       await NotificationService.markAsRead(id);
       await fetchNotifications();
+    }
+    if(isConcierge(n)) {
+      const conversation=(n.metadata as {conversationId?:string})?.conversationId;
+      if(conversation)window.location.assign('/sales/dashboard?conversation='+encodeURIComponent(conversation));
+      return;
     }
     if (!isSalesBellNotification(n)) return;
 

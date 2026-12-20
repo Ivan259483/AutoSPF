@@ -17,7 +17,7 @@ export const CANONICAL_CHAT_STATUSES = Object.freeze([
 export const normalizeConversationStatus = (status = 'ai_handling') => {
   if (status === 'open') return 'ai_handling';
   if (status === 'closed') return 'resolved';
-  return CANONICAL_CHAT_STATUSES.includes(status) ? status : 'ai_handling';
+  return CANONICAL_CHAT_STATUSES.includes(status) ? status : 'unknown';
 };
 
 export const NEW_THREAD_WELCOME_COPY = Object.freeze({
@@ -95,27 +95,14 @@ export const findConversationForAccess = async ({
   const id = String(conversationId || '').trim();
   if (!id) return null;
 
-  if (userId) {
-    return ChatConversation.findOne({
-      conversationId: id,
-      $or: [
-        { userId },
-        ...(guestKey
-          ? [
-              {
-                guestKey,
-                $or: [{ userId: { $exists: false } }, { userId: null }],
-              },
-            ]
-          : []),
-      ],
-    }).lean();
-  }
+  if (userId)
+    return ChatConversation.findOne({ conversationId: id, userId }).lean();
 
-  if (guestKey) {
+  if (typeof guestKey === 'string' && guestKey.trim()) {
     return ChatConversation.findOne({
       conversationId: id,
       guestKey,
+      userId: null,
     }).lean();
   }
 
@@ -126,29 +113,34 @@ export const listConversationsForCustomer = async ({
   userId,
   guestKey,
   limit = 30,
+  before,
 } = {}) => {
   const filter = userId
-    ? {
-        $or: [
-          { userId },
-          ...(guestKey
-            ? [
-                {
-                  guestKey,
-                  $or: [{ userId: { $exists: false } }, { userId: null }],
-                },
-              ]
-            : []),
-        ],
-      }
-    : guestKey
-      ? { guestKey }
+    ? { userId }
+    : typeof guestKey === 'string' && guestKey.trim()
+      ? { guestKey, userId: null }
       : null;
 
   if (!filter) return [];
 
+  if (before) {
+    const anchor = await ChatConversation.findOne({
+      ...filter,
+      conversationId: String(before),
+    })
+      .select('lastMessageAt')
+      .lean();
+    if (!anchor) return [];
+    const time = anchor.lastMessageAt || null;
+    filter.$or = [
+      { lastMessageAt: time, _id: { $lt: anchor._id } },
+      ...(time
+        ? [{ lastMessageAt: { $lt: time } }, { lastMessageAt: null }]
+        : []),
+    ];
+  }
   return ChatConversation.find(filter)
-    .sort({ lastMessageAt: -1, updatedAt: -1 })
+    .sort({ lastMessageAt: -1, _id: -1 })
     .limit(limit)
     .lean();
 };
@@ -165,7 +157,14 @@ export const adoptLegacySessionAsConversation = async ({
   const existing = await ChatConversation.findOne({
     conversationId: sessionId,
   }).lean();
-  if (existing) return existing;
+  if (existing)
+    return findConversationForAccess({
+      conversationId: sessionId,
+      userId,
+      guestKey,
+    });
+  if (!userId || !(await ChatSession.exists({ sessionId, userId })))
+    return null;
 
   const hasMessages = await ChatMessage.exists({ sessionId });
   const hasSession = await ChatSession.exists({ sessionId });
@@ -182,7 +181,7 @@ export const adoptLegacySessionAsConversation = async ({
   const conversation = await ChatConversation.create({
     conversationId: sessionId,
     userId: userId || undefined,
-    guestKey: guestKey || undefined,
+    guestKey: userId ? undefined : guestKey || undefined,
     title: 'AutoSPF+ Concierge',
     mode: 'concierge',
     status: 'ai_handling',
@@ -236,7 +235,7 @@ export const createFreshConversation = async ({
     ChatConversation.create({
       conversationId,
       userId: userId || undefined,
-      guestKey: guestKey || undefined,
+      guestKey: userId ? undefined : guestKey || undefined,
       title,
       mode,
       status: 'ai_handling',
@@ -317,6 +316,15 @@ export const maybeTitleConversationFromFirstUserMessage = async (
 
 export const serializeConversation = (conversation = {}) => ({
   conversationId: conversation.conversationId,
+  lifecycleVersion: conversation.lifecycleVersion || 0,
+  unreadForCustomer: Boolean(conversation.unreadForCustomer),
+  offerDismissedAt: conversation.offerDismissedAt,
+  handedOffAt: conversation.handedOffAt,
+  salesJoinedAt: conversation.salesJoinedAt,
+  salesReadAt: conversation.salesReadAt,
+  reviewStartedAt: conversation.reviewStartedAt,
+  salesDeliveredAt: conversation.salesDeliveredAt,
+  hasFeedback: Boolean(conversation.feedback?.rating),
   title: conversation.title || 'AutoSPF+ Concierge',
   mode: conversation.mode || 'concierge',
   status: normalizeConversationStatus(conversation.status),
@@ -341,5 +349,9 @@ export const serializeChatMessages = (messages = []) =>
     senderName: m.senderName || '',
     message: m.message,
     createdAt: m.createdAt,
+    clientMessageId: m.clientMessageId,
+    helpful: m.helpful,
+    actionChips: m.metadata?.clientResponse?.actionChips,
+    handoffOffer: m.metadata?.clientResponse?.handoffOffer,
     metadata: m.metadata,
   }));

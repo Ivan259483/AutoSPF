@@ -1,84 +1,41 @@
-import { X } from 'lucide-react';
-import ChatBottomNav from './ChatBottomNav';
-import ChatAgentAvatar from './ChatAgentAvatar';
-import { chatCardClass, CHAT_BLUE } from './chat-theme';
-import { PaperPlaneIcon } from './ChatIcons';
-import type { ChatAgentIdentity } from './chat-utils';
+import { ArrowUpRight, MessagesSquare, X } from 'lucide-react';
 
-interface ChatHomeScreenProps {
-    recentAgent: ChatAgentIdentity;
+interface HomeProps {
     onClose: () => void;
     onAskQuestion: () => void;
     onOpenMessages: () => void;
+    onResume?: () => void;
+    preview?: string;
 }
-
-export default function ChatHomeScreen({
-    recentAgent,
-    onClose,
-    onAskQuestion,
-    onOpenMessages,
-}: ChatHomeScreenProps) {
+export default function ChatHomeScreen({ onClose, onAskQuestion, onOpenMessages, onResume, preview }: HomeProps) {
     return (
-        <div className="flex min-h-0 flex-1 flex-col bg-white">
-            <div
-                className="relative shrink-0 overflow-hidden bg-black px-6 pt-6"
-                style={{ paddingBottom: 'clamp(46px, 7dvh, 58px)' }}
-            >
-                <div
-                    className="pointer-events-none absolute inset-x-0 bottom-0 h-32"
-                    style={{
-                        background:
-                            'linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.72) 35%, rgba(255,255,255,0.96) 100%)',
-                    }}
-                />
-                <div className="relative z-10 flex min-h-12 items-start justify-between gap-4">
-                    <img
-                        src="/images/autospf-logo.png"
-                        alt="AutoSPF+"
-                        className="h-9 w-[86px] object-contain object-left drop-shadow-[0_8px_18px_rgba(0,0,0,0.35)]"
-                    />
-                    <div className="flex items-center gap-3">
-                        <ChatAgentAvatar identity={recentAgent} size="md" />
-                        <button
-                            type="button"
-                            onClick={onClose}
-                            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white transition-colors hover:bg-white/10 cursor-pointer"
-                            aria-label="Close chat"
-                        >
-                            <X className="h-5 w-5" strokeWidth={1.85} />
-                        </button>
-                    </div>
+        <div className="concierge-home">
+            <header>
+                <b>
+                    AutoSPF<span>+</span>
+                </b>
+                <button aria-label="Close chat" onClick={onClose}>
+                    <X size={20} />
+                </button>
+            </header>
+            <div className="mt-auto">
+                <div aria-hidden className="reflection">
+                    +
                 </div>
-                <div
-                    className="relative z-10"
-                    style={{ marginTop: 'clamp(36px, 6dvh, 46px)' }}
-                >
-                    <h2 className="text-[25px] font-semibold leading-[1.12] text-white sm:text-[27px]">
-                        Hi there 👋
-                    </h2>
-                    <p className="mt-1 text-[25px] font-semibold leading-[1.12] text-white sm:text-[27px]">
-                        How can we help?
-                    </p>
-                </div>
-            </div>
-
-            <div className="relative z-20 flex min-h-0 flex-1 flex-col overflow-visible bg-white px-4 pb-5">
-                <div className="-mt-9 flex flex-col gap-3">
-                    <button
-                        type="button"
-                        onClick={onAskQuestion}
-                        className={`${chatCardClass} flex min-h-[64px] w-full items-center justify-between gap-4 px-4 py-3.5`}
-                    >
-                        <span className="text-[15px] font-semibold text-[#15171C]">Ask a question</span>
-                        <span className="shrink-0" style={{ color: CHAT_BLUE }}>
-                            <PaperPlaneIcon className="h-5 w-5" />
-                        </span>
+                <h2>How can we help?</h2>
+                <p>Explore protection packages, plan a visit or follow up with our team.</p>
+                <button onClick={onAskQuestion} className="primary">
+                    Ask AutoSPF+ AI <ArrowUpRight size={19} />
+                </button>
+                {onResume && (
+                    <button className="resume" onClick={onResume}>
+                        Continue conversation<small className="truncate">{preview}</small>
                     </button>
-                </div>
-                <div className="min-h-[64px] flex-1" aria-hidden="true" />
+                )}
+                <button onClick={onOpenMessages}>
+                    <MessagesSquare size={18} /> Conversation history
+                </button>
             </div>
-
-            <ChatBottomNav active="home" onHome={() => {}} onMessages={onOpenMessages} />
         </div>
     );
 }
