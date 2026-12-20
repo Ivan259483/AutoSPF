@@ -134,6 +134,7 @@ export const buildConversationalState = ({
 const buildReasoningSystemPrompt = () => [
   'You are the primary conversational reasoning engine for AutoSPF+ Concierge.',
   'Respond with natural, premium, calm plain text only. No markdown. No JSON in the customer-visible reply.',
+  'Answer the customer\'s actual question directly right away. Never repeat self-introductions like "Hello! I am the AutoSPF+ AI Concierge. How can I help you today?" when the customer already asked a question.',
   'Use the structured conversation state to understand context, especially onboarding progress.',
   'If onboarding_state is ACCOUNT_PENDING_EMAIL_SETUP, explain clearly that the account is created but password setup via secure email is still required.',
   'If the customer asks whether their account is already created, confirm what is done and what remains (secure email link, password setup).',

@@ -34,7 +34,11 @@ import {
 
 } from '@/components/chat/chat-utils';
 import { LauncherBubbleIcon } from '@/components/chat/ChatIcons';
-import ChatHomeScreen from '@/components/chat/ChatHomeScreen';
+import { readBackendUserRaw } from '@/lib/auth-storage';
+import {
+    resolveWelcomeGreeting,
+    shouldShowConciergeWelcome,
+} from '@/components/chat/concierge-welcome';
 import ChatMessagesScreen from '@/components/chat/ChatMessagesScreen';
 import ChatConversationScreen from '@/components/chat/ChatConversationScreen';
 
@@ -340,8 +344,9 @@ export default function ChatWidget({
     initialOpen = false,
 }: ChatWidgetProps) {
     const [isOpen, setIsOpen] = useState(initialOpen);
-    const [screen, setScreen] = useState<ChatScreen>('home');
+    const [screen, setScreen] = useState<ChatScreen>('chat');
     const [chatReturnTo, setChatReturnTo] = useState<'home' | 'messages'>('home');
+    const [welcomeSeed, setWelcomeSeed] = useState(0);
     const [messages, setMessages] = useState<ChatMessage[]>([]);
     const [input, setInput] = useState('');
     const [leadName, setLeadName] = useState('');
@@ -372,7 +377,7 @@ export default function ChatWidget({
     const [away,setAway]=useState(false);
     const [notice,setNotice]=useState('');
     const [activity,setActivity]=useState('');
-    const [suggestions,setSuggestions]=useState<{vehicle?:string;hasActiveVisit?:boolean}>({});
+    const [suggestions,setSuggestions]=useState<{vehicle?:string;hasActiveVisit?:boolean;isReturning?:boolean}>({});
     const [draftPhoto,attach]=useState<{file:File;url:string;id:string}|null>(null);
     const [progress,upload]=useState<number|null>(null);
     const [photoError,showPhotoError]=useState('');
@@ -398,15 +403,16 @@ export default function ChatWidget({
     };
     useEffect(()=>()=>{if(draftPhoto)URL.revokeObjectURL(draftPhoto.url)},[draftPhoto]);
     const sendPhoto=async()=>{
-        if(!draftPhoto||!activeConversationId||sendGuardRef.current)return;
+        if(!draftPhoto||sendGuardRef.current)return;
         sendGuardRef.current=true;
         forceNextAutoScrollRef.current=true;
         upload(0);showPhotoError('');setIsSending(true);
         try{
+            const conversationId = activeConversationId || await ensureActiveConversationId();
             const form=new FormData();
             form.set('guestKey',getChatGuestKey());form.set('photo',draftPhoto.file);
             form.set('clientMessageId',draftPhoto.id);form.set('caption',input.trim());
-            const {data}=await api.post('/chat/conversations/'+activeConversationId+'/photos',form,{
+            const {data}=await api.post('/chat/conversations/'+conversationId+'/photos',form,{
                 headers:{'Content-Type':'multipart/form-data'},
                 onUploadProgress:({loaded,total})=>{if(total)upload(Math.round(100*loaded/total))}
             });
@@ -498,16 +504,60 @@ export default function ChatWidget({
         event.stopPropagation();
     }, []);
 
-    const latestThread=conversations[0];
     const authed = typeof isAuthenticated === 'boolean'
         ? isAuthenticated
         : typeof window !== 'undefined' && !!localStorage.getItem('autospf_token');
+
+    const resolvedUserName = useMemo(() => {
+        if (currentUserName?.trim()) return currentUserName.trim();
+        if (!authed || typeof window === 'undefined') return '';
+        const stored = readBackendUserRaw();
+        return typeof stored?.name === 'string' ? stored.name.trim() : '';
+    }, [authed, currentUserName]);
 
     const activeThread = useMemo(
         () => conversations.find((thread) => thread.conversationId === activeConversationId) || null,
         [conversations, activeConversationId]
     );
 
+    const isWelcomeMode = useMemo(
+        () =>
+            shouldShowConciergeWelcome({
+                messages,
+                handoffStatus,
+                hasError: false,
+                leadRequired,
+                registrationStep,
+                trackerStep,
+            }),
+        [messages, handoffStatus, leadRequired, registrationStep, trackerStep]
+    );
+
+    const isReturningCustomer = useMemo(() => {
+        if (typeof suggestions.isReturning === 'boolean') return suggestions.isReturning;
+        if (conversations.some((thread) => thread.lastMessageSender === 'user')) return true;
+        return authed ? undefined : false;
+    }, [authed, conversations, suggestions.isReturning]);
+
+    const computedWelcomeGreeting = useMemo(
+        () =>
+            resolveWelcomeGreeting({
+                isAuthenticated: authed,
+                fullName: resolvedUserName,
+                isReturning: isReturningCustomer,
+                variantIndex: welcomeSeed,
+            }),
+        [authed, isReturningCustomer, resolvedUserName, welcomeSeed]
+    );
+
+    const lockedGreetingRef = useRef<{ seed: number; text: string } | null>(null);
+    const welcomeGreeting = useMemo(() => {
+        if ((inputFocused || input.length > 0) && lockedGreetingRef.current?.seed === welcomeSeed) {
+            return lockedGreetingRef.current.text;
+        }
+        lockedGreetingRef.current = { seed: welcomeSeed, text: computedWelcomeGreeting };
+        return computedWelcomeGreeting;
+    }, [computedWelcomeGreeting, input.length, inputFocused, welcomeSeed]);
 
     const agent=activeThread?.assignedSalesUser;
     const agentName=agent?.name || activeThread?.assignedSalesName;
@@ -516,11 +566,11 @@ export default function ChatWidget({
         {kind:'bot' as const,displayName:handoffStatus==='ai_handling'?'AutoSPF+ AI':'AutoSPF+ Sales',initials:'A+',avatarUrl:''};
 
     useEffect(()=>{
-        if(!authed || !isOpen || screen!=='home')return;
+        if(!authed || !isOpen)return;
         const request=new AbortController();
         api.get('/chat/welcome-actions',{signal:request.signal}).then(r=>setSuggestions(r.data)).catch(()=>setSuggestions({}));
         return ()=>request.abort();
-    },[authed,isOpen,screen]);
+    },[authed,isOpen]);
     useEffect(()=>{
         if(!isOpen)return;
         const viewport=window.visualViewport;
@@ -651,8 +701,28 @@ export default function ChatWidget({
         setScreen('chat');
     };
 
+    const startFreshWelcome = (returnTo: 'home' | 'messages' = 'home') => {
+        if (generation.current) {
+            generation.current.controller.abort();
+            generation.current = null;
+            generate(false);
+        }
+        resetThreadLocalState();
+        setActiveConversationId(null);
+        setMessages([]);
+        setOlder(false);
+        setNotice('');
+        setAway(false);
+        setActivity('');
+        setRequestStatus('idle');
+        setWelcomeSeed((n) => n + 1);
+        setChatReturnTo(returnTo);
+        setScreen('chat');
+        setIsOpen(true);
+    };
+
     const handleAskQuestion = () => {
-        void createNewConversation(screen === 'messages' ? 'messages' : 'home');
+        startFreshWelcome(screen === 'messages' ? 'messages' : 'home');
     };
 
     const handleOpenWidget = () => {
@@ -681,17 +751,11 @@ export default function ChatWidget({
         if (!isOpen) return;
         let cancelled = false;
 
-        loadConversationsList()
-            .then((list) => {
-                if (cancelled) return;
-                const storedActive = getLegacyChatSessionId();
-                if (storedActive && list.some((thread) => thread.conversationId === storedActive)) {
-                    setActiveConversationId(storedActive);
-                }
-            })
-            .catch((error) => {
+        loadConversationsList().catch((error) => {
+            if (!cancelled) {
                 console.warn('[ChatWidget] Unable to load conversations', (error as Error).name);
-            });
+            }
+        });
 
         return () => {
             cancelled = true;
@@ -786,12 +850,12 @@ export default function ChatWidget({
     useEffect(() => {
         if (isOpen) {
             setUnread(0);
-            if (screen === 'chat' && window.matchMedia('(pointer:fine)').matches) {
+            if (screen === 'chat' && !isWelcomeMode && window.matchMedia('(pointer:fine)').matches) {
                 const frame = requestAnimationFrame(() => inputRef.current?.focus({preventScroll:true}));
                 return () => cancelAnimationFrame(frame);
             }
         }
-    }, [isOpen, screen]);
+    }, [isOpen, screen, isWelcomeMode]);
 
     useEffect(() => {
         if (registrationStep !== 'submitting' || !activeConversationId) return undefined;
@@ -1319,7 +1383,8 @@ export default function ChatWidget({
         ]);
         setActiveConversationId(conversation.conversationId);
         setStoredActiveConversationId(conversation.conversationId);
-        setMessages(hydrated); setOlder(Boolean(res.data.hasOlder));
+        setMessages((current) => (current.length > 0 ? current : hydrated));
+        setOlder(Boolean(res.data.hasOlder));
         setHandoffStatus(normalizeHandoffStatus(conversation.status));
         setShowConnectToSales(false);
         setDetectedServiceInterest(res.data?.session?.lastServiceInterest || '');
@@ -1831,18 +1896,6 @@ export default function ChatWidget({
                         className={`${chatWindowClass} concierge-panel size-${size}`}
                         role="dialog" aria-label="AutoSPF+ Concierge" onKeyDown={e=>{if(e.key==='Escape')setIsOpen(false)}}
                     >
-                        {screen === 'home' && (
-                            <ChatHomeScreen
-                                busy={isSending} vehicle={suggestions.vehicle} active={suggestions.hasActiveVisit}
-                                prompt={text=>{if(isSending||nextPrompt.current)return;nextPrompt.current=text;handleAskQuestion()}}
-                                onResume={latestThread?()=>void openConversation(latestThread.conversationId,'home'):undefined}
-                                preview={latestThread?.lastMessagePreview}
-                                onClose={() => setIsOpen(false)}
-                                onAskQuestion={handleAskQuestion}
-                                onOpenMessages={() => setScreen('messages')}
-                            />
-                        )}
-
                         {screen === 'messages' && (
                             <ChatMessagesScreen
                                 conversations={conversations}
@@ -1851,15 +1904,17 @@ export default function ChatWidget({
                                 onClose={() => setIsOpen(false)}
                                 onSelectConversation={(id) => void openConversation(id, 'messages')}
                                 onAskQuestion={handleAskQuestion}
-                                onOpenHome={() => setScreen(activeConversationId&&messages.length?'chat':'home')}
+                                onOpenHome={() => setScreen('chat')}
                             />
                         )}
 
                         {screen === 'chat' && (
                             <ChatConversationScreen
+                                isWelcomeMode={isWelcomeMode}
+                                welcomeGreeting={welcomeGreeting}
                                 photo={draftPhoto?.url} photoError={photoError} progress={progress}
                                 choosePhoto={choosePhoto} stop={generating?stop:undefined} authenticated={authed}
-                                key={activeConversationId} activity={activity} onHistory={()=>setScreen('messages')} onMinimize={()=>setIsOpen(false)}
+                                activity={activity} onHistory={()=>setScreen('messages')} onMinimize={()=>setIsOpen(false)}
                                 cancelLead={()=>{setContactCapturePurpose(null);setLeadRequired(false);setPendingMessage(null)}}
                                 action={action} notice={notice} hasOlder={hasOlder}
                                 onExpand={()=>setSize(n=>(n+1)%3)} size={size} thread={activeThread}
@@ -1882,14 +1937,14 @@ export default function ChatWidget({
                                 leadRequired={leadRequired}
                                 leadName={leadName}
                                 leadPhone={leadPhone}
-                                currentUserName={currentUserName}
+                                currentUserName={resolvedUserName}
                                 messagesScrollRef={messagesScrollRef}
                                 endRef={endRef}
                                 inputRef={inputRef}
                                 onMessagesScroll={handleMessagesScroll}
                                 onMessagesUserScroll={handleMessagesUserScroll}
                                 onBack={() => setScreen(chatReturnTo)}
-                                onClose={() => {setScreen('home');setIsOpen(false);setSize(0)}}
+                                onClose={() => {setScreen('chat');setIsOpen(false);setSize(0)}}
                                 onInputChange={value=>{setInput(value);if(sales)signal(value)}}
                                 onInputFocus={() => setInputFocused(true)}
                                 onInputBlur={() => setInputFocused(false)}
@@ -1900,7 +1955,7 @@ export default function ChatWidget({
                                 onLeadPhoneChange={setLeadPhone}
                                 onLeadSubmit={() => void handleLeadSubmit()}
                                 onHandoff={() => void handleHandoff()}
-                                onStartNewChat={() => void createNewConversation(chatReturnTo)}
+                                onStartNewChat={() => startFreshWelcome(chatReturnTo)}
                                 onResendSetupEmail={() => void handleResendSetupEmail()}
                                 onChangeRegistrationEmail={handleChangeRegistrationEmail}
                             />
