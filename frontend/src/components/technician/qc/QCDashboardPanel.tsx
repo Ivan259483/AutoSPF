@@ -579,7 +579,7 @@ export default function QCDashboardPanel() {
     let targetView = String(actionTarget.view || '').trim();
     let stage = String(actionTarget.stage || metadata.stage || '').trim();
     let action = String(actionTarget.action || notification.actionType || '').trim();
-    let slot = String(metadata.slot || '').trim();
+    const slot = String(metadata.slot || '').trim();
     let evidenceId = String(metadata.evidenceId || '').trim();
     let qcId = String(metadata.qcId || '').trim();
     const link = notification.action?.link || notification.link;

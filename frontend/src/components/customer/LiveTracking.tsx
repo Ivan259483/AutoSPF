@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
     CheckCircle,
@@ -80,7 +80,9 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({ activeBooking: initi
                         const userData = userDoc.data() as User;
                         setDetailerName(userData.name || userData.displayName || 'Specialist');
                     }
-                } catch {}
+                } catch (error) {
+                    console.warn('LiveTracking: Could not load the assigned specialist', error);
+                }
             } else if (typeof activeBooking.assignedDetailer === 'object') {
                 const detailer = activeBooking.assignedDetailer as User;
                 setDetailerName(detailer.name || detailer.displayName || 'Specialist');
@@ -157,17 +159,9 @@ export const LiveTracking: React.FC<LiveTrackingProps> = ({ activeBooking: initi
         paid: 6, ready: 6, released: 7,
     };
 
-    const { currentStepIndex, displaySteps, progressValue } = useMemo(() => {
-        const status = activeBooking.status || 'pending';
-        const stepIdx = STATUS_TO_STEP[status] ?? 0;
-        const progress = Math.round(((stepIdx + 1) / CUSTOMER_PIPELINE.length) * 100);
-
-        return {
-            currentStepIndex: stepIdx,
-            displaySteps: CUSTOMER_PIPELINE,
-            progressValue: progress,
-        };
-    }, [activeBooking.status]);
+    const currentStepIndex = STATUS_TO_STEP[activeBooking.status || 'pending'] ?? 0;
+    const displaySteps = CUSTOMER_PIPELINE;
+    const progressValue = Math.round(((currentStepIndex + 1) / displaySteps.length) * 100);
 
     const CurrentIcon = displaySteps[currentStepIndex]?.icon || Wrench;
 

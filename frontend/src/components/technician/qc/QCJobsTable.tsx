@@ -383,8 +383,6 @@ export default function QCJobsTable(p: Props) {
               onApprove={p.onApprove}
               onReturn={p.onReturn}
               onOpenLiveTracker={() => p.onOpenLiveTracker(p.selectedJobId!)}
-              refreshToken={p.data?.generatedAt}
-              scope={p.scope}
             />
           ) : (
             <QCEmpty title="Select a job to review">

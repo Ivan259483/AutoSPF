@@ -370,7 +370,7 @@ function AppRoutes() {
 }
 
 // Only show the floating ChatWidget on public pages — not inside any dashboard
-function _ConditionalChatWidget() {
+function ConditionalChatWidget() {
     const { pathname } = useLocation();
     const { user } = useAuth();
     const isDashboardRoute = /^\/(customer|detailer|admin|sales|inventory|ops)/.test(pathname);
@@ -388,7 +388,7 @@ function _ConditionalChatWidget() {
     );
 }
 
-function _AuthenticatedToaster() {
+function AuthenticatedToaster() {
     const { pathname } = useLocation();
     if (/^\/sales(?:\/|$)/.test(pathname)) return null;
     return <Toaster position="top-center" />;
@@ -399,13 +399,13 @@ const AuthenticatedApp = () => (
         <LanguageProvider>
             <AuthProvider>
                 <TooltipProvider>
-                    <_AuthenticatedToaster />
+                    <AuthenticatedToaster />
                     <WorkspaceFonts />
                     <IconifyLoader />
                     <SystemStatusGate />
                     <AppRoutes />
                     {/* ChatWidget: public site only — dashboards have their own chat */}
-                    <_ConditionalChatWidget />
+                    <ConditionalChatWidget />
                 </TooltipProvider>
             </AuthProvider>
         </LanguageProvider>

@@ -1,0 +1,107 @@
+.records {
+  container: booking-records / inline-size;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 10px 12px;
+}
+
+.card {
+  container: booking-card / inline-size;
+  position: relative;
+  isolation: isolate;
+  flex: 1 1 100%;
+  min-width: 0;
+  width: 100%;
+  overflow-wrap: anywhere;
+  border: 1px solid #dce2eb;
+  border-radius: 16px;
+  background: linear-gradient(110deg, white, #fffcfa);
+  box-shadow: 0 2px 8px rgb(16 24 40 / 4%);
+  --record-text: #152036;
+  color: var(--record-text);
+  --stripe: rgb(239 105 64 / 17%);
+  --muted: #526078;
+  --rule: rgb(82 96 120 / 16%);
+  --hover: rgb(82 96 120 / 8%);
+}
+
+.completed {
+  border-color: #233e64;
+  background: linear-gradient(115deg, #111f37, #1a3257);
+  --record-text: #fff;
+  --stripe: rgb(151 201 255 / 18%);
+  --muted: #c5d2e6;
+  --rule: rgb(197 210 230 / 20%);
+  --hover: rgb(255 255 255 / 10%);
+}
+
+.card::before {
+  content: '';
+  pointer-events: none;
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 auto auto;
+  width: min(42%, 180px);
+  height: 115px;
+  border-top-right-radius: inherit;
+  background: repeating-linear-gradient(117deg, var(--stripe) 0 1px, transparent 1px 10px);
+  mask-image: radial-gradient(ellipse at top right, black, transparent 72%);
+}
+
+@container booking-records (min-width: 660px) {
+  .card { flex: 48 1 0; }
+  .completed { flex-grow: 52; }
+}
+
+.summary {
+  display: grid;
+  align-items: center;
+  gap: 12px;
+  padding: 15px 16px 12px;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 10px;
+  border-top: 1px solid var(--rule);
+  padding-top: 10px;
+}
+
+@container booking-records (min-width: 1150px) {
+  .summary { grid-template-columns: minmax(0, 1fr) auto; padding-bottom: 16px; }
+  .actions { border: none; padding: 0; justify-content: flex-end; }
+}
+
+@container booking-card (min-width: 560px) {
+  .card:only-child .summary { grid-template-columns: minmax(0, 1fr) auto; padding-bottom: 16px; }
+  .card:only-child .actions { border: none; padding: 0; justify-content: flex-end; }
+}
+
+.card button {
+  cursor: pointer;
+  min-height: 36px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 18px;
+  transition: background-color 180ms, color 180ms, box-shadow 180ms;
+}
+
+.card button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+.completed button:focus-visible { outline-color: #99d5ff; }
+.card button:disabled { cursor: default; }
+.card .quiet:hover { background: var(--hover); }
+
+@media (any-pointer: coarse) {
+  .card button { min-height: 44px; min-width: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card button { transition: none; }
+}

@@ -10,7 +10,7 @@ const PROFILE_IMAGE_FIELDS = [
     'photo',
 ] as const;
 
-export function resolveProfileImage(...sources: Array<Record<string, unknown> | null | undefined>): string {
+export function resolveProfileImage(...sources: Array<Partial<Record<typeof PROFILE_IMAGE_FIELDS[number], unknown>> | null | undefined>): string {
     for (const field of PROFILE_IMAGE_FIELDS) {
         for (const source of sources) {
             const value = source?.[field];

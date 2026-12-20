@@ -4,6 +4,7 @@ import { requireVehiclePricing } from '../services/vehicleIntelligence.service.j
 import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
 import Order from '../models/order.model.js';
+import { dashboardCards, notifyDashboard, resolveReplacement } from '../services/dashboardCards.service.js';
 import Product from '../models/product.model.js';
 import Service from '../models/service.model.js';
 import Vehicle from '../models/vehicle.model.js';
@@ -150,6 +151,7 @@ async function runReservationDecisionTransaction(work) {
 export async function persistBookingWithReservationPayment({
   orderPayload,
   reservationPayment,
+  replacesRejection,
 }) {
   const persist = async (session) => {
     const order = new Order(orderPayload);
@@ -164,6 +166,7 @@ export async function persistBookingWithReservationPayment({
             session,
           })
         : null;
+      if (payment && replacesRejection) await resolveReplacement(replacesRejection, order, session);
       return { order, payment };
     } catch (error) {
       if (!session && orderWasSaved) {
@@ -1150,21 +1153,31 @@ export const getAllOrders = async (req, res, next) => {
     const sort = getBookingListSort({ sortBy, sortOrder });
     const shouldIncludeTotal = parseBoolQuery(includeTotal);
 
-    const ordersPromise = Order.find(query)
-      .select(ORDER_LIST_SELECT_FIELDS)
-      .sort(sort)
-      .skip(parsedSkip)
-      .limit(parsedLimit + 1)
-      .lean();
-
-    const [fetchedOrders, total] = await Promise.all([
-      ordersPromise,
-      shouldIncludeTotal ? Order.countDocuments(query) : Promise.resolve(undefined),
+    const withCards = isCustomerRole(req.user.role) && req.query.dashboardCards === 'true';
+    const [pageData, total] = await Promise.all([
+      timeOperation({ req, res, kind: 'db', name: 'bookings.aggregatepage' }, async () => {
+        const fetchedOrders = await Order.find(query)
+          .select(withCards ? ORDER_LIST_SELECT_FIELDS + ' +dashboardVisibility' : ORDER_LIST_SELECT_FIELDS)
+          .sort(sort)
+          .skip(parsedSkip)
+          .limit(parsedLimit + 1)
+          .lean();
+        const hasNextPage = fetchedOrders.length > parsedLimit;
+        const orders = hasNextPage ? fetchedOrders.slice(0, parsedLimit) : fetchedOrders;
+        const cards = withCards ? await dashboardCards(orders, hasNextPage && req.user.id) : null;
+        const extra = cards?.extraIds.length ? await Order.find({
+          _id: { $in: cards.extraIds }, customer: req.user.id, archived: { $ne: true },
+        }).select(ORDER_LIST_SELECT_FIELDS).lean() : [];
+        // Hydrate receipts and related fields once across the page boundary.
+        const hydrated = await attachLatestReceiptRecords(extra.length ? [...orders, ...extra] : orders);
+        return { hasNextPage, pageLength: orders.length, cards, hydrated };
+      }),
+      shouldIncludeTotal
+        ? timeOperation({ req, res, kind: 'db', name: 'bookings.counttotal' }, () => Order.countDocuments(query))
+        : undefined,
     ]);
 
-    const hasNextPage = fetchedOrders.length > parsedLimit;
-    const orders = hasNextPage ? fetchedOrders.slice(0, parsedLimit) : fetchedOrders;
-    const ordersWithReceipts = await attachLatestReceiptRecords(orders);
+    const { hasNextPage, pageLength, cards, hydrated } = pageData;
 
     const pagination = {
       page: resolvedPage,
@@ -1179,11 +1192,18 @@ export const getAllOrders = async (req, res, next) => {
       pagination.totalPages = Math.ceil((total || 0) / parsedLimit);
     }
 
-    res.json({
+    if (cards) res.setHeader('Cache-Control', 'private, no-store');
+    const payload = await timeOperation({ req, res, kind: 'cpu', name: 'bookings.formatresponse' }, () => ({
       success: true,
-      data: ordersWithReceipts.map((o) => formatBookingListDto(o)),
+      ...(cards ? { dashboardCards: {
+        rejection: cards.rejection, completion: cards.completion,
+        additional: hydrated.slice(pageLength).map(formatBookingListDto), serverTime: new Date(),
+      } } : {}),
+      data: hydrated.slice(0, pageLength).map(formatBookingListDto),
       pagination,
-    });
+    }));
+    // Express sends headers during json(), so this last measurement stays in res.locals.
+    await timeOperation({ req, res, kind: 'serialization', name: 'bookings.response' }, () => res.json(payload));
   } catch (error) {
     next(error);
   }
@@ -2329,6 +2349,7 @@ export const createOrder = async (req, res, next) => {
     const { order } = resolvedPaymentProof
       ? await persistBookingWithReservationPayment({
           orderPayload,
+          replacesRejection: isCustomerRole(req.user.role) ? req.body.replacesRejection : undefined,
           reservationPayment: {
             amount: submittedReservationAmount,
             proofImage: storedPaymentProof,
@@ -2339,6 +2360,7 @@ export const createOrder = async (req, res, next) => {
         })
       : { order: await Order.create(orderPayload) };
     reservedSlot = null;
+    if (req.body.replacesRejection) notifyDashboard(resolvedCustomerId);
     emitOrderCapacityChange(null, order, 'appointment_created');
 
     if (resolvedPaymentProof) {

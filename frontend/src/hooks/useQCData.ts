@@ -1,3 +1,4 @@
+import type { QCOperationalState } from '@/lib/qc-workspace';
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { getSharedSocket } from './useRealtimeSync';
 import api from '@/lib/api';
@@ -56,6 +57,8 @@ export interface QCJob {
   submittedAt: string;
   elapsed: string;
   elapsedMinutes: number;
+  waitingTimeAvailable?: boolean;
+  operational?: QCOperationalState;
   status: 'pending-review' | 'in-review' | 'approved' | 'needs-fix' | 'resubmitted';
   aiFlag: boolean;
   priority: string;
@@ -425,6 +428,7 @@ async function runCoalescedChecklistSave(
   }
 
   const execute = async (): Promise<boolean> => {
+    let saved = false;
     try {
       await patchQcChecklist(id, items, quiet);
 
@@ -436,20 +440,17 @@ async function runCoalescedChecklistSave(
       } else {
         scheduleQuietChecklistJobsRefresh(fetchJobs);
       }
-      return true;
-    } catch (err: any) {
-      if (!quiet) {
-        toast.error('Failed to save checklist');
-      }
-      return false;
+      saved = true;
+    } catch {
+      if (!quiet) toast.error('Failed to save checklist');
     } finally {
       queue!.inFlight = null;
-      const pending = queue!.pending;
-      queue!.pending = null;
-      if (pending) {
-        return runCoalescedChecklistSave(pending.id, pending.items, pending.opts, fetchJobs);
-      }
     }
+    const pending = queue!.pending;
+    queue!.pending = null;
+    return pending
+      ? runCoalescedChecklistSave(pending.id, pending.items, pending.opts, fetchJobs)
+      : saved;
   };
 
   queue.inFlight = execute();
@@ -1067,7 +1068,9 @@ export function useQCData({
           let file = payload.file;
           try {
             file = await compressImageForTrackerUpload(file);
-          } catch {}
+          } catch (error) {
+            console.warn('Tracker image compression failed, uploading the original file', error);
+          }
 
           const form = new FormData();
           form.append('stage', payload.stage);

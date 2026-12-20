@@ -6,6 +6,10 @@ declare global {
       'model-viewer': import('react').DetailedHTMLProps<import('react').HTMLAttributes<HTMLElement>, HTMLElement> & {
         src?: string;
         alt?: string;
+        ar?: boolean;
+        'ar-modes'?: string;
+        'ar-button-style'?: string;
+        poster?: string;
         exposure?: string;
         loading?: string;
         'camera-controls'?: boolean;

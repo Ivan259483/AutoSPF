@@ -955,8 +955,7 @@ function BookingCard({ booking, onApprove, onReject, idx }: {
       if (axios.isCancel(e) || detailLoadGenRef.current !== myGen) return;
       setDetailError('Failed to load booking proof.');
     } finally {
-      if (detailLoadGenRef.current !== myGen) return;
-      setDetailLoading(false);
+      if (detailLoadGenRef.current === myGen) setDetailLoading(false);
     }
   }, [id]);
 

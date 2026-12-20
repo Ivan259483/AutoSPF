@@ -15,6 +15,7 @@ const { initSocket } = await import('../utils/socket.utils.js');
 const socketEvents = [];
 let socketServer;
 const { default: Order } = await import('../models/order.model.js');
+const { default: SystemState, SYSTEM_STATE_KEY } = await import('../models/systemState.model.js');
 const { default: User } = await import('../models/user.model.js');
 const qcRoutes = (await import('../routes/qc.routes.js')).default;
 const {
@@ -118,6 +119,8 @@ before(async () => {
 beforeEach(async () => {
   socketEvents.length = 0;
   await mongoose.connection.db.dropDatabase();
+  // Protected startup requires an existing lifecycle record before authentication.
+  await SystemState.create({ key: SYSTEM_STATE_KEY, mode: 'development' });
 });
 
 after(async () => {

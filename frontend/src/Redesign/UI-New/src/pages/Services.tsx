@@ -72,6 +72,7 @@ function ServiceCard({
 }) {
     const { t } = useLanguage();
     const Icon = service.icon;
+    const popular = "popular" in service && service.popular;
 
     return (
         <div
@@ -81,14 +82,14 @@ function ServiceCard({
             )}
             style={{ transitionDelay: `${index * 100}ms` }}
         >
-            {service.popular && (
+            {popular && (
                 <div className="absolute top-0 left-0 right-0 py-1 text-center text-xs font-bold tracking-wide text-primary-foreground bg-gradient-gold">
                     {t("services.popular")}
                 </div>
             )}
 
             {/* Top gradient */}
-            <div className={cn("h-24 bg-gradient-to-br relative", service.gradient, service.popular ? "mt-7" : "")}>
+            <div className={cn("h-24 bg-gradient-to-br relative", service.gradient, popular ? "mt-7" : "")}>
                 <div className="absolute inset-0 flex items-center justify-center">
                     <div className="w-14 h-14 rounded-2xl bg-background/60 backdrop-blur-sm border border-gold/20 flex items-center justify-center group-hover:border-gold/50 transition-all duration-300">
                         <Icon className="w-6 h-6 text-primary" />

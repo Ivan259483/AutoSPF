@@ -8,7 +8,7 @@ import { getDashboardPathForRole } from "@/lib/roles";
 
 type LinkStatus = "validating" | "valid" | "invalid";
 
-const PASSWORD_SPECIAL_RE = /[!@#$%^&*()_+\-=\[\]{}|;:,.<>?]/;
+const PASSWORD_SPECIAL_RE = /[!@#$%^&*()_+\-=[\]{}|;:,.<>?]/;
 
 function passwordRules(password: string) {
     return {

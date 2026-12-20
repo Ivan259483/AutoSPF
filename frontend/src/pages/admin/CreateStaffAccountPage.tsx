@@ -15,7 +15,7 @@ import { USER_ROLE_OPTIONS } from '@/lib/roles';
 
 // Staff roles only — customer is excluded per spec
 const STAFF_ROLE_OPTIONS = USER_ROLE_OPTIONS.filter(
-  (r) => r.value !== 'customer'
+  (r) => r.group === 'Staff'
 );
 
 function CreateStaffAccountForm() {

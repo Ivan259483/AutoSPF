@@ -351,7 +351,6 @@ export const fil = {
         ruleSpecial: "Special character",
         sendingCode: "Ipinapadala ang verification code…",
         hidePasswords: "Itago ang mga password",
-        showPasswords: "Ipakita ang mga password",
         otpEmailMissing: "Walang email. Isara ang dialog at subukan muli.",
         otpVerifiedWelcome: "Na-verify ang email. Maligayang pagdating sa AutoSPF+!",
         otpInvalidExpired: "Hindi wasto o expired na ang code. Subukan muli.",

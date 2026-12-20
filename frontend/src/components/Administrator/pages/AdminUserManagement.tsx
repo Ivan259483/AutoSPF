@@ -591,7 +591,7 @@ type CreatedStaffResult = {
   } | null;
 };
 
-const CREATE_USER_PASSWORD_SPECIAL_RE = /[!@#$%^&*()_+\-=\[\]{}|;:,.<>?]/;
+const CREATE_USER_PASSWORD_SPECIAL_RE = /[!@#$%^&*()_+\-=[\]{}|;:,.<>?]/;
 
 function getCreateUserPasswordRules(password: string) {
   return {

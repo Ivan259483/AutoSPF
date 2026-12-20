@@ -236,7 +236,7 @@ export default function AdminDashboard() {
                     window.clearTimeout(bookingsDebounceRef.current);
                 }
                 bookingsDebounceRef.current = window.setTimeout(() => {
-                    fetchBookingsRef.current && fetchBookingsRef.current();
+                    fetchBookingsRef.current?.();
                     bookingsDebounceRef.current = null;
                 }, 300);
             }
@@ -244,7 +244,7 @@ export default function AdminDashboard() {
                 window.clearTimeout(loadDataDebounceRef.current);
             }
             loadDataDebounceRef.current = window.setTimeout(() => {
-                loadDataRef.current && loadDataRef.current();
+                loadDataRef.current?.();
                 loadDataDebounceRef.current = null;
             }, 500);
         }, [])
@@ -907,7 +907,7 @@ export default function AdminDashboard() {
                 // STEP 4: Save to localStorage for future offline use
                 try {
                     const currentBackup = localStorage.getItem('archived_sales_backup');
-                    let backupOrders: any[] = currentBackup ? JSON.parse(currentBackup) : [];
+                    const backupOrders: any[] = currentBackup ? JSON.parse(currentBackup) : [];
 
                     // Merge new orders into backup
                     allOrders.forEach(order => {
@@ -957,8 +957,6 @@ export default function AdminDashboard() {
                     growthPercent = 0; // No sales in either period
                 } else if (prevMonthSales === 0 && currentMonthSales > 0) {
                     growthPercent = 100; // 100% if starting from zero
-                } else if (prevMonthSales === 0 && currentMonthSales === 0) {
-                    growthPercent = 0; // No growth if both are zero
                 } else {
                     // Safe division with NaN protection
                     const growth = ((currentMonthSales - prevMonthSales) / prevMonthSales) * 100;

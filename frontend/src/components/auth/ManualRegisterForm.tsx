@@ -102,7 +102,7 @@ export function ManualRegisterForm({ onRegistrationComplete }: ManualRegisterFor
             return touched.phone ? t("validation.phoneRequired") : undefined;
         }
         const check = validateRegisterNationalDigits(dial, phoneNational);
-        return check.ok ? undefined : phoneValidationMessage(check.code, t);
+        return check.ok === true ? undefined : phoneValidationMessage(check.code, t);
     }, [dial, phoneNational, touched.phone, t]);
 
     const fieldValidators = useMemo(

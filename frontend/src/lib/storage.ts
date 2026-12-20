@@ -137,7 +137,7 @@ export function initializeStorage(): void {
                     { id: 'chk-3', name: 'Wax & Seal', completed: false },
                     { id: 'chk-4', name: 'Tire Shine', completed: false },
                 ],
-                status: 'in-progress',
+                status: 'in_progress',
                 priority: 'normal',
                 scheduledTime: '09:00 AM',
                 estimatedDuration: '4 hours',

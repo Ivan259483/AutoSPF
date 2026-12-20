@@ -53,11 +53,12 @@ import {
   bookingCustomerTrackingState,
   bookingHasCompletedCustomerHandover,
   bookingTrackingIsCompleted,
-  pickCustomerCompletedTrackerBooking,
 } from '../lib/customer-live-tracker-pick';
 import { toCloudinaryHighResDeliveryUrl, toCloudinaryEvidenceThumbUrl } from '../lib/cloudinary-delivery-url';
 import { CustomerDashboardServicesShowcase } from '../components/customer/CustomerDashboardServicesShowcase';
-import { CustomerServiceCompleteCard } from '../components/customer/CustomerServiceCompleteCard';
+import { currentServiceStatus, type RebookingSource } from '../lib/dashboard-cards';
+import { useDashboardCards } from '../hooks/useDashboardCards';
+import { CustomerBookingCards, CustomerServiceCompleteCard } from '../components/customer/CustomerBookingCards';
 import { CustomerDashboardOverviewStrip } from '../components/customer/CustomerDashboardOverviewStrip';
 import CustomerGarageVehicleSilhouette from '../components/customer/CustomerGarageVehicleSilhouette';
 import { CustomerPaymentHistorySection } from '../components/customer/CustomerPaymentHistorySection';
@@ -544,7 +545,8 @@ function mergeBookingsPreservingTrackerMedia(previous: any[], incoming: any[]): 
       : [];
     // A slow/backup GET can resolve after a newer `booking:status` socket event already
     // advanced this booking's stage — never let it regress serviceTrackingStage/status back.
-    const stagePatch = previousBooking && !isForwardTrackerStageTransition(previousBooking, booking)
+    const stagePatch = previousBooking && previousBooking.status !== 'rejected'
+      && !['rejected', 'cancelled'].includes(booking.status) && !isForwardTrackerStageTransition(previousBooking, booking)
       ? {
           serviceTrackingStage: previousBooking.serviceTrackingStage,
           status: previousBooking.status,
@@ -604,7 +606,7 @@ export default function CustomerDashboard() {
   // Bookings & Documents
   const [pendingConfirmationBooking, setPendingConfirmationBooking] = useState<any>(null);
   const [approvedBooking, setApprovedBooking] = useState<any>(null);
-  const [rejectedBooking, setRejectedBooking] = useState<any>(null);
+  const replacesRejection = useRef<RebookingSource | null>(null);
   const [documents, setDocuments] = useState<any[]>([]);
   const [activities, setActivities] = useState<any[]>([]);
   const [vehicles, setVehicles] = useState<any[]>([]);
@@ -767,8 +769,8 @@ export default function CustomerDashboard() {
     if (!bookingId) return;
     const bid = String(bookingId ?? '');
     const knownBooking = myBookingsRef.current.find((b: any) => String(b.id ?? b._id ?? '') === bid);
-    // The backend already ended tracking for this order: ignore its realtime traffic entirely
-    // (no state patch, no bookings refetch).
+    // Lifecycle metadata is private to authenticated reads, never taken from a socket payload.
+    scheduleSilentBookingsRefetch();
     if (knownBooking && bookingHasCompletedCustomerHandover(knownBooking)) return;
     setMyBookings((prev: any[]) => {
       const next = prev.map((b: any) => {
@@ -798,12 +800,13 @@ export default function CustomerDashboard() {
       return next;
     });
     invalidate('/bookings');
-  }, []);
+  }, [scheduleSilentBookingsRefetch]);
 
   // useLiveJobs manages the singleton socket, room joining, and the booking:status listener.
   // orderUpdated → same debounced silent bookings refetch (no reload).
   // onNotification fires when a notification:customer socket event arrives — prepend to bell list.
   const handleIncomingNotification = useCallback((notif: any) => {
+    if (notif?.metadata?.orderId || notif?.metadata?.bookingId) scheduleSilentBookingsRefetch();
     if (!notif || !notif.id) return;
     setNotifications((prev: any[]) => {
       // Avoid duplicates if the server emits more than once
@@ -840,7 +843,7 @@ export default function CustomerDashboard() {
           : undefined,
       });
     }
-  }, [navigate]);
+  }, [navigate, scheduleSilentBookingsRefetch]);
   // Socket events only: this page loads its own bookings list and never used the jobs poll.
   useLiveJobs(user, handleBookingStatus, handleIncomingNotification, scheduleSilentBookingsRefetch, { pollJobs: false });
 
@@ -884,7 +887,6 @@ export default function CustomerDashboard() {
 
   // ── Customer Stats (fetched from backend) ──
   const [customerStats, setCustomerStats] = useState({
-    currentStatus: '' as string,
     nextAppointment: '' as string,
     lastService: '' as string,
     loyaltyPoints: 0,
@@ -899,27 +901,10 @@ export default function CustomerDashboard() {
 
     const norm = (s: unknown) => String(s || '').toLowerCase();
 
-    const activeStatuses = ['in-progress', 'assigned', 'checked-in', 'processing', 'confirmed', 'approved', 'in_progress', 'received', 'completed', 'ready_for_payment'];
-    const activeOrder = myOrders.find((o: any) => activeStatuses.includes(norm(o.status)));
-    let currentStatus = '';
-    if (activeOrder) {
-      const statusMap: Record<string, string> = {
-        'in-progress': 'In Shop — In Progress', 'in_progress': 'In Shop — In Progress',
-        'assigned': 'Assigned — Waiting', 'checked-in': 'Checked In',
-        'processing': 'Processing', 'confirmed': 'Confirmed — Scheduled',
-        'approved': 'Approved — Scheduled', 'received': 'Vehicle Received',
-        'ready_for_payment': 'Balance due at shop',
-        'completed': 'Ready for Pickup ✓',
-      };
-      currentStatus = statusMap[norm(activeOrder.status)] || activeOrder.status;
-      if (activeOrder.serviceName && activeOrder.serviceName !== 'Service') {
-        currentStatus = `In Shop — ${activeOrder.serviceName}`;
-      }
-    }
-
-    const upcomingStatuses = ['pending_confirmation', 'pending', 'confirmed', 'approved', 'assigned'];
+    const upcomingStatuses = ['confirmed', 'approved', 'assigned'];
     const upcoming = myOrders
-      .filter((o: any) => upcomingStatuses.includes(norm(o.status)) && (o.date || o.bookingDate))
+      .filter((o: any) => upcomingStatuses.includes(norm(o.status)) && bookingShowsCustomerLiveTracker(o)
+        && resolveCustomerTrackerStage(o).stage === 'confirmed' && (o.date || o.bookingDate))
       .sort((a: any, b: any) => (
         (parseBookingCalendarDate(a.date || a.bookingDate)?.getTime() || 0)
         - (parseBookingCalendarDate(b.date || b.bookingDate)?.getTime() || 0)
@@ -932,30 +917,22 @@ export default function CustomerDashboard() {
     }
 
     const doneStatuses = ['completed', 'released', 'done', 'delivered'];
-    const completed = myOrders
-      .filter((o: any) => doneStatuses.includes(norm(o.status)))
-      .sort((a: any, b: any) => new Date(b.updatedAt || b.createdAt || 0).getTime() - new Date(a.updatedAt || a.createdAt || 0).getTime());
-    let lastService = '';
-    if (completed.length > 0) {
-      const ls = completed[0];
-      const dateStr = new Date(ls.updatedAt || ls.createdAt).toLocaleDateString('en-US', { month: 'short', day: '2-digit' });
-      lastService = `${ls.serviceName || 'Service'} (${dateStr})`;
-    }
+    // Supplemental lifecycle records are outside the original loyalty calculation page.
+    const loyaltyPoints = myOrders.filter(o => !o.dashboardOnly && doneStatuses.includes(norm(o.status))).length * 50;
+    const last = myOrders.filter(bookingTrackingIsCompleted)
+      .sort((a, b) => (Date.parse(b.customerTrackingCompletedAt) || 0) - (Date.parse(a.customerTrackingCompletedAt) || 0))[0];
+    const lastDate = Date.parse(last?.customerTrackingCompletedAt);
+    const lastService = last ? (last.serviceName || 'Service') + (Number.isFinite(lastDate)
+      ? ` (${new Date(lastDate).toLocaleDateString('en-US', { month: 'short', day: '2-digit' })})` : '') : '';
 
-    const loyaltyPoints = completed.length * 50;
-
-    const approvedOrder = myOrders.find((o: any) => ['approved', 'confirmed', 'assigned'].includes(norm(o.status)));
+    const approvedOrder = myOrders.find(o => bookingShowsCustomerLiveTracker(o) && ['approved', 'confirmed', 'assigned'].includes(norm(o.status)));
     setApprovedBooking(approvedOrder || null);
 
-    // Pending GCash: show only when nothing is on the live tracker path yet (same gate as approved/rejected cards).
-    const pendingOrder = myOrders.find((o: any) => norm(o.status) === 'pending_confirmation');
+    // A pending confirmation temporarily takes priority over a rejection.
+    const pendingOrder = myOrders.find(o => norm(o.status) === 'pending_confirmation');
     setPendingConfirmationBooking(pendingOrder || null);
 
-    const mostRecent = myOrders[0];
-    const rejected = norm(mostRecent?.status) === 'rejected' ? mostRecent : null;
-    setRejectedBooking(rejected);
-
-    setCustomerStats({ currentStatus, nextAppointment, lastService, loyaltyPoints });
+    setCustomerStats({ nextAppointment, lastService, loyaltyPoints });
   }, [myBookings, user]);
 
   const [addVehicleOpen, setAddVehicleOpen] = useState(false);
@@ -1600,7 +1577,8 @@ export default function CustomerDashboard() {
     if (intent) void continueCatalogBookingForVehicle(v, intent);
   }
 
-  function startBookingFunnel(preSelectedVehicle?: any) {
+  function startBookingFunnel(preSelectedVehicle?: any, source?: RebookingSource) {
+    replacesRejection.current = source ?? null;
     beginNewBookingSelection();
     const requestedVehicleId = getFunnelVehicleId(preSelectedVehicle);
     const autoSelectedVehicle = preSelectedVehicle
@@ -1658,6 +1636,7 @@ export default function CustomerDashboard() {
       startBookingFunnel(preSelectedVehicle);
       return;
     }
+    replacesRejection.current = null;
     const targetVehicle = preSelectedVehicle ?? null;
     if (!targetVehicle) {
       startBookingFunnel();
@@ -1733,6 +1712,7 @@ export default function CustomerDashboard() {
   }
 
   function openCatalogVehicleChooser(intent: CatalogBookingIntent) {
+    replacesRejection.current = null;
     catalogBookingIntentRef.current = intent;
     updateCustomerBookingFunnelDraft(window.sessionStorage, {
       selectedVehicleId: null,
@@ -1817,6 +1797,7 @@ export default function CustomerDashboard() {
     if (bookingSubmissionInFlightRef.current) return;
     beginNewBookingSelection();
     bookingAvailabilityRefreshQueuedRef.current = false;
+    replacesRejection.current = null;
     bookingOpenRef.current = false;
     setBookingOpen(false);
     resetCustomerBookingPackageIntent(
@@ -2231,6 +2212,7 @@ export default function CustomerDashboard() {
         // GCash proof — single field keeps JSON body small (backend copies to paymentProofUrl if needed)
         downpaymentProof: bookingDownpaymentProof || undefined,
         reservationPaymentAmount: 500,
+        replacesRejection: replacesRejection.current ?? undefined,
         bookingRequestId,
       };
       const res = await OrderService.createOrder(payload, {
@@ -2258,6 +2240,8 @@ export default function CustomerDashboard() {
           duration: 7000,
         });
         bookingDoneRef.current = true;
+        replacesRejection.current = null;
+        scheduleSilentBookingsRefetch();
         bookingAvailabilityRefreshQueuedRef.current = false;
         bookingFailureGuardRef.current?.reset();
         setBookingDone(true);
@@ -2714,7 +2698,18 @@ export default function CustomerDashboard() {
 
   // Share the booking list across sections that use it, including the sidebar tracker shortcut.
   const bookingCustomerId = String(user?.id || user?._id || '');
-  const bookingCustomerName = user?.name;
+  const cards = useDashboardCards(bookingCustomerId, needsCustomerBookings, scheduleSilentBookingsRefetch);
+  const receiveCards = cards.receive;
+  useLayoutEffect(() => {
+    myBookingsRef.current = [];
+    setMyBookings([]);
+    setMyBookingsLoading(false);
+    setPendingConfirmationBooking(null);
+    setApprovedBooking(null);
+    customerBookingsLoadedOnceRef.current = false;
+    setCustomerBookingsLoadedOnce(false);
+    replacesRejection.current = null;
+  }, [bookingCustomerId]);
   useEffect(() => {
     if (!needsCustomerBookings || !bookingCustomerId) return;
 
@@ -2733,24 +2728,34 @@ export default function CustomerDashboard() {
       const showBlockingLoader = !silent && !customerBookingsLoadedOnceRef.current;
       if (showBlockingLoader) setMyBookingsLoading(true);
       try {
-        const { OrderService } = await import('../lib/order-service');
+        const { OrderService, normalizeBooking } = await import('../lib/order-service');
         if (disposed) return;
         const res = await OrderService.getAllOrders({
           suppressErrorToast: true,
           fresh: silent,
+          dashboardCards: true,
           limit: 50,
           sortBy: 'createdAt',
           sortOrder: 'desc',
         });
         if (disposed) return;
         if (res.success && Array.isArray(res.data)) {
-          const mine = res.data
+          const extra = (res.dashboardCards?.additional ?? []).map((row: unknown) => ({
+            ...normalizeBooking(row), dashboardOnly: true,
+          }));
+          const mine = [...res.data, ...extra]
             .filter((o: any) => {
               // Normalize both sides to strings — ObjectId from DB serializes as string
               const cid = String(o.customerId || o.customer?._id || o.customer || '');
-              return cid === bookingCustomerId || o.customerName === bookingCustomerName;
+              return cid === bookingCustomerId;
             })
             .sort((a: any, b: any) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+          // The backend verifies closure separately from the legacy tracker DTO,
+          // which can carry an earlier QC timestamp.
+          const closure = res.dashboardCards?.completion;
+          const match = closure && mine.find(row => bookingRowId(row) === closure.id);
+          if (match) match.customerTrackingCompletedAt = closure.event;
+          receiveCards(res.dashboardCards);
           const mergedMine = mergeBookingsPreservingTrackerMedia(myBookingsRef.current, mine);
           myBookingsRef.current = mergedMine;
           setMyBookings(mergedMine);
@@ -2819,7 +2824,7 @@ export default function CustomerDashboard() {
         silentBookingsRefetchTimerRef.current = null;
       }
     };
-  }, [needsCustomerBookings, bookingCustomerId, bookingCustomerName]);
+  }, [needsCustomerBookings, bookingCustomerId, receiveCards]);
 
   const activeTrackerBooking = useMemo(() => {
     if (targetTrackerBookingId) {
@@ -2839,18 +2844,19 @@ export default function CustomerDashboard() {
   // Keep last known tracker booking during refetch/remount so sidebar + tracker section do not flicker.
   // Once a completed fetch confirms there is no trackable job, never revive the released booking.
   const displayedTrackerBooking = activeTrackerBooking ?? (
-    !customerBookingsLoadedOnce || myBookingsLoading ? stableTrackerBookingRef.current : undefined
+    (!customerBookingsLoadedOnce || myBookingsLoading) && stableTrackerBookingRef.current?.customerId === bookingCustomerId
+      ? stableTrackerBookingRef.current : undefined
   );
   const displayedTrackerBookingId = bookingRowId(displayedTrackerBooking);
   const hasActiveTrackerBooking = Boolean(
     displayedTrackerBooking && bookingShowsCustomerLiveTracker(displayedTrackerBooking)
   );
-  // Nothing live: the most recent job whose tracking session the backend closed is shown as a
-  // Service Complete summary (receipt + payment history). It is never rendered as a tracker.
-  const completedTrackerBooking = useMemo(
-    () => (hasActiveTrackerBooking ? undefined : pickCustomerCompletedTrackerBooking(myBookings)),
-    [hasActiveTrackerBooking, myBookings]
-  );
+  const pending = myBookings.some(row => row.status === 'pending_confirmation');
+  const currentStatus = currentServiceStatus(displayedTrackerBooking, pending);
+  const rejectedBooking = !hasActiveTrackerBooking && !pending && cards.rejection
+    ? myBookings.find(row => bookingRowId(row) === cards.rejection.id && row.status === 'rejected') : null;
+  const completedTrackerBooking = !hasActiveTrackerBooking && cards.completion
+    ? myBookings.find(row => bookingRowId(row) === cards.completion.id && bookingTrackingIsCompleted(row)) : null;
   // Only an open session (liveTracking active + customer-visible) drives the live tracker UI.
   const trackerCardBooking = hasActiveTrackerBooking ? displayedTrackerBooking : undefined;
 
@@ -3172,15 +3178,15 @@ export default function CustomerDashboard() {
     {
       key: 'status',
       label: 'Current Status',
-      value: customerStats.currentStatus || 'No active service',
+      value: currentStatus || 'No active service',
       helper: 'Live queue and service progress',
       icon: 'solar:shield-check-linear',
       tone: 'blue',
       borderClass: 'border-l-blue-500',
       iconClass: 'bg-blue-50 text-blue-600 ring-blue-100',
       glowClass: 'from-blue-500/10',
-      valueClass: customerStats.currentStatus ? 'text-blue-700' : 'text-slate-900',
-      showPulse: !!customerStats.currentStatus,
+      valueClass: currentStatus ? 'text-blue-700' : 'text-slate-900',
+      showPulse: !!currentStatus,
     },
     {
       key: 'appointment',
@@ -3267,7 +3273,7 @@ export default function CustomerDashboard() {
     { label: 'Uppercase', met: /[A-Z]/.test(passwords.newPass) },
     { label: 'Lowercase', met: /[a-z]/.test(passwords.newPass) },
     { label: 'Number', met: /[0-9]/.test(passwords.newPass) },
-    { label: 'Special', met: /[!@#$%^&*()_+\-=\[\]{}|;:,.<>?]/.test(passwords.newPass) },
+    { label: 'Special', met: /[!@#$%^&*()_+\-=[\]{}|;:,.<>?]/.test(passwords.newPass) },
   ];
   const passwordStrengthScore = passwordRuleChecks.filter((rule) => rule.met).length;
   const passwordStrengthLabel = !passwords.newPass
@@ -3996,7 +4002,8 @@ export default function CustomerDashboard() {
                     {!activeBooking && completedTrackerBooking ? (
                       <CustomerServiceCompleteCard
                         booking={completedTrackerBooking}
-                        completedAtLabel={formatTrackingCompletedAt(completedTrackerBooking.customerTrackingCompletedAt)}
+                        onDismiss={cards.dismissCompletion}
+                        dismissing={cards.dismissing('completion')}
                         onViewReceipt={() => void openCustomerOrderReceiptPdf(bookingRowId(completedTrackerBooking))}
                         onPaymentHistory={() => nav('payments')}
                         onServiceHistory={() => nav('documents')}
@@ -4768,34 +4775,20 @@ export default function CustomerDashboard() {
                   );
                 })()}
 
-                {/* ── REJECTED booking card ── */}
-                {rejectedBooking && !hasActiveTrackerBooking && !pendingConfirmationBooking && (
-                  <section className="customer-booking-alert customer-booking-alert--rejected" aria-labelledby="rejected-booking-title">
-                    <div className="customer-booking-alert-icon">
-                      <iconify-icon icon="solar:danger-triangle-bold" width="20"></iconify-icon>
-                    </div>
-                    <div className="customer-booking-alert-copy">
-                      <div>
-                        <p className="customer-booking-alert-eyebrow">Action needed</p>
-                        <h2 id="rejected-booking-title">Booking not confirmed</h2>
-                        <p>
-                          {rejectedBooking.rejectionReason || 'Your payment proof could not be verified.'}
-                          {' '}You can start a new service request when you are ready.
-                        </p>
-                      </div>
-                      <div className="customer-booking-alert-actions">
-                        <button
-                          type="button"
-                          onClick={() => void openBookingModal()}
-                          className="customer-booking-alert-button customer-booking-alert-button--primary"
-                        >
-                          <iconify-icon icon="solar:restart-bold" width="14"></iconify-icon>
-                          Book Again
-                        </button>
-                      </div>
-                    </div>
-                  </section>
-                )}
+                <CustomerBookingCards
+                  rejected={rejectedBooking}
+                  completed={completedTrackerBooking}
+                  rejectionEvent={cards.rejection?.event}
+                  onViewed={!customerModalOpen && !notificationsOpen && !isSidebarOpen ? cards.viewing : undefined}
+                  onDismissRejected={cards.dismissRejection}
+                  onDismissCompleted={cards.dismissCompletion}
+                  dismissingRejected={cards.dismissing('rejection')}
+                  dismissingCompleted={cards.dismissing('completion')}
+                  onBookAgain={() => startBookingFunnel(undefined, { id: cards.rejection.id, event: cards.rejection.event })}
+                  onViewReceipt={() => void openCustomerOrderReceiptPdf(bookingRowId(completedTrackerBooking))}
+                  onPaymentHistory={() => nav('payments')}
+                  onServiceHistory={() => nav('documents')}
+                />
 
                 {/* ── APPROVED / CONFIRMED — Bring your vehicle card ── */}
                 {approvedBooking && !hasActiveTrackerBooking && (() => {
@@ -4855,19 +4848,6 @@ export default function CustomerDashboard() {
                     </section>
                   );
                 })()}
-
-                {/* ── Service Complete (tracking session closed by the backend) ── */}
-                {!trackerCardBooking && completedTrackerBooking && (
-                  <section style={{ marginBottom: 32 }}>
-                    <CustomerServiceCompleteCard
-                      booking={completedTrackerBooking}
-                      completedAtLabel={formatTrackingCompletedAt(completedTrackerBooking.customerTrackingCompletedAt)}
-                      onViewReceipt={() => void openCustomerOrderReceiptPdf(bookingRowId(completedTrackerBooking))}
-                      onPaymentHistory={() => nav('payments')}
-                      onServiceHistory={() => nav('documents')}
-                    />
-                  </section>
-                )}
 
                 {/* ── Live Service Tracker ── */}
                 {trackerCardBooking && (() => {
@@ -8348,6 +8328,11 @@ export default function CustomerDashboard() {
                             {order.status}
                           </span>
                         </div>
+                        {(order.bookingReference || order.orderNumber) && (
+                          <p className="mt-1 text-xs text-slate-600 [overflow-wrap:anywhere]">
+                            Booking reference {order.bookingReference || order.orderNumber}
+                          </p>
+                        )}
                         {order.price > 0 && (
                           <p className="text-sm font-bold text-gray-800 mt-2">₱{Number(order.price).toLocaleString()}</p>
                         )}

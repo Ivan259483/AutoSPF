@@ -7,7 +7,7 @@
     "dev": "cd frontend && vite",
     "dev:full": "cd frontend && npm run dev:full",
     "build": "cd frontend && vite build",
-    "lint": "cd frontend && eslint .",
+    "lint": "npm --prefix frontend run lint --",
     "preview": "cd frontend && vite preview",
     "mobile:start": "cd mobile && npx expo start",
     "mobile:start:lan": "cd mobile && npx expo start --lan",

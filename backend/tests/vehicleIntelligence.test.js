@@ -29,7 +29,12 @@ const fixture = (patch = {}) => ({ brand: 'Test Motors', model: 'Future One', ge
   confidenceLevel: 'high', status: 'approved', sources: ['Synthetic test fixture; not real vehicle data'],
   reviewExpiresAt: '2099-01-01T00:00:00Z', reason: 'Test approval', ...patch });
 const response = () => ({ statusCode: 200, status(n) { this.statusCode = n; return this; }, json(data) { this.body = JSON.parse(JSON.stringify(data)); return this; }, set() { return this; } });
-const invoke = async (fn, req) => { const res = response(); await fn(req, res, (err) => { if (err) throw err; }); return res; };
+const invoke = async (fn, req) => {
+  const res = response();
+  const request = { get: (name) => req.headers?.[name.toLowerCase()], ...req };
+  await fn(request, res, (err) => { if (err) throw err; });
+  return res;
+};
 const vehicleRequest = (body = {}) => ({ user: { id: String(customer), role: 'customer' }, body: {
   make: 'Bentley', model: 'Bentayga', color: 'Black', year: '2024', plateNumber: 'INT1234', fuelType: 'Gasoline', ...body,
 } });

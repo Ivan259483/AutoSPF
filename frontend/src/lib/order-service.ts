@@ -43,6 +43,7 @@ export interface AvailableSlotsResponse {
 }
 
 export interface OrderListOptions {
+    dashboardCards?: boolean;
     suppressErrorToast?: boolean;
     fresh?: boolean;
     page?: number;
@@ -193,6 +194,7 @@ export const normalizeBooking = (raw: any): Booking => {
         paymentProofAssets: raw?.paymentProofAssets ?? null,
         hasPaymentProof: raw?.hasPaymentProof ?? Boolean(raw?.paymentProofUrl || raw?.downpaymentProof),
         rejectionReason: raw?.rejectionReason,
+        rejectedAt: raw?.rejectedAt,
         bookingReference: raw?.bookingReference,
         // ── Live Service Tracking (QC-controlled) ──────────────────
         // These MUST be passed through — the customer tracker reads them.
@@ -263,7 +265,7 @@ export const OrderService = {
                 suppressErrorToast: Boolean(suppressErrorToast),
             },
         };
-        const data = await cachedGet('/bookings', requestConfig, TTL.SHORT);
+        const data = await cachedGet('/bookings', requestConfig, options?.dashboardCards ? 0 : TTL.SHORT);
         if (data.success && Array.isArray(data.data)) {
             return {
                 ...data,

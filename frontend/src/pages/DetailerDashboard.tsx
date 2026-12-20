@@ -202,7 +202,9 @@ export default function DetailerDashboard() {
                     if (defaultTab === 'history') return 'records' as TabType; // map history to records tab
                 }
             }
-        } catch (e) { }
+        } catch (error) {
+            console.warn('Could not read the saved detailer view', error);
+        }
 
         return 'dashboard';
     });

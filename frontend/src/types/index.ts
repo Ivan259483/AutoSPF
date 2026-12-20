@@ -184,6 +184,7 @@ export interface Booking {
     } | null;
     hasPaymentProof?: boolean;
     rejectionReason?: string;
+    rejectedAt?: string | null;
     assignedDetailer?: User | string | null; // Populated or ID
     customerStatus?: 'received' | 'washing' | 'detailing' | 'ready' | 'queued' | 'in-progress' | 'finishing';
     customerStatusUpdatedAt?: string;

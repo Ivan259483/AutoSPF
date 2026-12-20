@@ -1,4 +1,4 @@
-export const PASSWORD_SPECIAL_CHARACTER_RE = /[!@#$%^&*()_+\-=\[\]{}|;:,.<>?]/;
+export const PASSWORD_SPECIAL_CHARACTER_RE = /[!@#$%^&*()_+\-=[\]{}|;:,.<>?]/;
 
 /**
  * Mirrors the password policy enforced by the backend change-password endpoints.

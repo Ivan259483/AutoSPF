@@ -133,7 +133,10 @@ test('report, CSV, customers, and canonical ledger reconcile under identical fil
   assert.equal(ledger.body.data[0].serviceTotal, 17_999);
 });
 
-test('refund endpoint requires confirmation and is capped and idempotent', async () => {
+test('refund endpoint requires confirmation and is capped and idempotent', async (t) => {
+  // The original payment and the reconciliation query use August 2026.
+  // Issue the token and post the refunds in that same reporting period.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-08-12T03:00:00Z') });
   const token = tokenFor(sales);
   const path = `/api/payments/${originalPayment._id}/refunds`;
   const rejected = await request(path, {

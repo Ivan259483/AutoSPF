@@ -13,35 +13,6 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
 
-// ── TypeScript declarations for the <model-viewer> custom element ─────────────
-declare global {
-    namespace JSX {
-        interface IntrinsicElements {
-            'model-viewer': React.DetailedHTMLProps<
-                React.HTMLAttributes<HTMLElement> & {
-                    src?: string;
-                    alt?: string;
-                    ar?: boolean;
-                    'ar-modes'?: string;
-                    'camera-controls'?: boolean;
-                    'auto-rotate'?: boolean;
-                    'shadow-intensity'?: string;
-                    'environment-image'?: string;
-                    exposure?: string;
-                    loading?: string;
-                    poster?: string;
-                    style?: React.CSSProperties;
-                    class?: string;
-                    'ar-button-style'?: string;
-                    onLoad?: React.EventHandler<any>;
-                    onError?: React.EventHandler<any>;
-                },
-                HTMLElement
-            >;
-        }
-    }
-}
-
 // ── Material Profiles ──────────────────────────────────────────────────────────
 const MATERIAL_PROFILES = {
     damaged: {
@@ -203,7 +174,6 @@ export const ARCarViewer: React.FC<ARCarViewerProps> = ({
                 )}
 
                 {/* The actual <model-viewer> web component */}
-                {/* @ts-ignore */}
                 <model-viewer
                     ref={viewerRef}
                     src={modelSrc}

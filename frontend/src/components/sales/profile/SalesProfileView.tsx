@@ -363,7 +363,7 @@ export default function SalesProfileView({ onNavigateHome }: Props) {
         nextStorage,
       );
 
-      if (result?.ok) {
+      if (result && result.ok) {
         toast.success(result.offline ? 'Profile saved locally (server unreachable).' : 'Profile updated');
         closeProfileModal();
       }
@@ -398,7 +398,7 @@ export default function SalesProfileView({ onNavigateHome }: Props) {
         nextStorage,
       );
 
-      if (result?.ok) {
+      if (result && result.ok) {
         toast.success(result.offline ? 'Address saved locally (server unreachable).' : 'Address updated');
         closeAddressModal();
       }

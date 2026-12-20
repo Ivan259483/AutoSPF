@@ -1,4 +1,5 @@
 import express from 'express';
+import { changeDashboardCard } from '../services/dashboardCards.service.js';
 import multer from 'multer';
 import rateLimit from 'express-rate-limit';
 import * as orderController from '../controllers/order.controller.js';
@@ -98,6 +99,7 @@ const handleTrackerStagePhotoUpload = (req, res, next) => {
 router.get('/:id/tracker-media/:mediaId/photo', trackerController.getTrackerMediaPhoto);
 
 router.use(authenticate);
+router.patch('/:id/dashboard-card', authorize(...CUSTOMER_ROLES), changeDashboardCard);
 
 /**
  * @route GET /api/orders

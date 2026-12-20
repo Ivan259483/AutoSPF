@@ -616,7 +616,7 @@ export default function Login() {
             return;
         }
         const phoneCheck = validateRegisterNationalDigits(dial, registerPhoneNational);
-        if (!phoneCheck.ok) {
+        if (phoneCheck.ok === false) {
             const phoneMsg =
                 phoneCheck.code === "ph_mobile" ? t("validation.phPhone") : t("validation.phoneLength");
             setRegisterPhoneError(phoneMsg);

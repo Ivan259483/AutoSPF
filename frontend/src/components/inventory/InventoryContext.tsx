@@ -175,7 +175,7 @@ function normalizeActivity(raw: any): StockActivity {
   return {
     id: raw._id || raw.id || '',
     itemId: raw.metadata?.productId || '',
-    itemName: raw.metadata?.productName || raw.description?.match(/product: (.+?)[\.\,]/)?.[1] || 'Item',
+    itemName: raw.metadata?.productName || raw.description?.match(/product: (.+?)[.,]/)?.[1] || 'Item',
     category: 'Consumables' as ItemCategory,
     type: typeMap[raw.type] || 'adjust',
     quantity: raw.metadata?.quantity ?? 1,

@@ -322,7 +322,7 @@ export function formatChatMessageText(text: string): string {
     out = out.replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g, '$1');
     out = out.replace(/^#{1,6}\s+/gm, '');
     out = out.replace(/`([^`]+)`/g, '$1');
-    out = out.replace(/^[*\-]\s+/gm, '• ');
+    out = out.replace(/^[*-]\s+/gm, '• ');
     out = out.replace(/\*\*/g, '');
     return out.replace(/\n{3,}/g, '\n\n').trim();
 }

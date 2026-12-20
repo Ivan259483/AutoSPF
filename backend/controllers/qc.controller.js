@@ -53,7 +53,8 @@ import {
   isForwardCustomerStageTransition,
   normalizeBookingStage,
 } from '../utils/customerTrackerStage.utils.js';
-import { readQCActivity, readQCStats } from './qcRead.controller.js';
+import { getQCActivityOptimized, readQCActivity, readQCStats } from './qcRead.controller.js';
+import { buildQCWorkspace } from '../utils/qcWorkspace.utils.js';
 
 const QC_JOB_STATUSES = ['approved', 'confirmed', 'assigned', 'received', 'in_progress', 'ready_for_payment', 'paid', 'completed', 'released'];
 const QC_APPROVED_ORDER_STATUSES = ['completed', 'released'];
@@ -400,13 +401,26 @@ export const getQCJobs = async (req, res, next) => {
       filter._id = new mongoose.Types.ObjectId(requestedOrderId);
     }
 
-    const includeSummary = isTruthyQuery(req.query.includeSummary);
+    // Workspace search, ranking and counters apply to the scoped queue before
+    // pagination. Only evidence flags are needed here, never the actual photos.
+    const workspace = isTruthyQuery(req.query.workspace);
+    const includeSummary = !workspace && isTruthyQuery(req.query.includeSummary);
     const rowsPromise = Order.aggregate([
       { $match: filter },
-      { $sort: { createdAt: -1 } },
-      { $skip: skip },
-      { $limit: limit + 1 },
-      { $project: QC_JOBS_AGGREGATION_PROJECT },
+      ...(workspace ? [] : [{ $sort: { createdAt: -1 } }, { $skip: skip }, { $limit: limit + 1 }]),
+      { $project: workspace ? {
+        ...QC_JOBS_AGGREGATION_PROJECT,
+        'egressData.releaseTimestamp': 1,
+        'egressData.completedAt': 1,
+        trackerStageMedia: { $map: {
+          input: { $ifNull: ['$trackerStageMedia', []] },
+          as: 'media',
+          in: {
+            stage: '$$media.stage', slot: '$$media.slot',
+            hasPhoto: { $gt: [{ $strLenCP: { $trim: { input: { $ifNull: ['$$media.photoUrl', ''] } } } }, 0] },
+          },
+        } },
+      } : QC_JOBS_AGGREGATION_PROJECT },
     ]).option({ maxTimeMS: 5000 });
     const summaryPromise = includeSummary
       ? Promise.all([
@@ -415,14 +429,15 @@ export const getQCJobs = async (req, res, next) => {
         ])
       : Promise.resolve(null);
     const [rows, summaryReads] = await Promise.all([rowsPromise, summaryPromise]);
-    const hasNextPage = rows.length > limit;
+    const hasNextPage = !workspace && rows.length > limit;
     const orders = hasNextPage ? rows.slice(0, limit) : rows;
 
     const now = Date.now();
 
     const jobs = orders.map((o) => {
-      const submittedAt = o.serviceProper?.completedAt || o.updatedAt || o.createdAt;
-      const elapsedMs = submittedAt ? now - new Date(submittedAt).getTime() : 0;
+      const submittedAt = [o.serviceProper?.completedAt, o.updatedAt, o.createdAt]
+        .find(value => value && Number.isFinite(new Date(value).getTime()));
+      const elapsedMs = submittedAt ? Math.max(0, now - new Date(submittedAt).getTime()) : 0;
       const elapsedMinutes = Math.floor(elapsedMs / 60000);
       const elapsedHours = Math.floor(elapsedMinutes / 60);
       const elapsedDisplay =
@@ -475,7 +490,13 @@ export const getQCJobs = async (req, res, next) => {
         serviceType: o.serviceType || 'Service',
         technician: technicianName,
         technicianId: o.assignedDetailer?.toString?.(),
-        submittedAt: submittedAt ? new Date(submittedAt).toISOString() : new Date(o.createdAt).toISOString(),
+        submittedAt: submittedAt ? new Date(submittedAt).toISOString() : '',
+        ...(workspace ? {
+          waitingTimeAvailable: Boolean(submittedAt),
+          updatedAt: o.updatedAt,
+          releaseTimestamp: o.egressData?.releaseTimestamp,
+          egressCompletedAt: o.egressData?.completedAt,
+        } : {}),
         elapsed: elapsedDisplay,
         elapsedMinutes,
         status: qcStatus,
@@ -532,6 +553,8 @@ export const getQCJobs = async (req, res, next) => {
             },
       };
     });
+
+    if (workspace) return res.json(buildQCWorkspace(jobs, req.query, now));
 
     const total = skip + jobs.length + (hasNextPage ? 1 : 0);
     const totalPages = page + (hasNextPage ? 1 : 0);
@@ -1624,6 +1647,7 @@ export const updateQCHandoffSheet = async (req, res, next) => {
  * Recent QC review activity feed (approvals + returns), last 50 actions.
  */
 export const getQCActivity = async (req, res, next) => {
+  if (req.query.workspace === 'true') return getQCActivityOptimized(req, res, next);
   try {
     const limit = Math.min(parseInt(req.query.limit) || 20, 50);
 

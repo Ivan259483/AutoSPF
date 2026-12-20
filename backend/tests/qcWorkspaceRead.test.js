@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { afterEach, mock, test } from "node:test";
+import { after, afterEach, before, mock, test } from "node:test";
+import mongoose from "mongoose";
+import { MongoMemoryServer } from "mongodb-memory-server";
 process.env.ENCRYPTION_KEY ||= "12345678901234567890123456789012";
 const { default: Order } = await import("../models/order.model.js");
 const { getQCJobs, getQCActivity, approveJob, returnJob } = await import(
@@ -9,17 +11,22 @@ const { default: qcRoutes } = await import("../routes/qc.routes.js");
 const { clearResponseCache } = await import("../utils/responseCache.utils.js");
 const qcId = "000000000000000000000001";
 let seenFilter;
-function seedRead() {
+let mongo;
+before(async () => {
+  mongo = await MongoMemoryServer.create({
+    binary: { version: "7.0.14", downloadDir: process.cwd() + "/.mongodb-binaries" },
+  });
+  await mongoose.connect(mongo.getUri("qc-workspace-read"));
   const orders = Array.from({ length: 45 }, (_, i) => ({
-    _id: String(i + 1).padStart(24, "0"),
+    _id: new mongoose.Types.ObjectId(String(i + 1).padStart(24, "0")),
     orderNumber: `TEST-${i}`,
     customerName: `Customer ${i}`,
     status: "confirmed",
     archived: false,
-    assignedDetailer: i % 2 ? qcId : "000000000000000000000002",
+    assignedDetailer: new mongoose.Types.ObjectId(i % 2 ? qcId : "000000000000000000000002"),
     vehiclePlate: `TEST${i}`,
-    createdAt: i === 43 ? null : "2026-09-05T00:00:00Z",
-    updatedAt: i === 43 ? null : "2026-09-05T01:00:00Z",
+    createdAt: i === 43 ? null : new Date(Date.UTC(2026, 8, 5) - i * 1000),
+    updatedAt: i === 43 ? null : new Date("2026-09-05T01:00:00Z"),
     trackerStageMedia: [
       {
         stage: "received",
@@ -28,46 +35,24 @@ function seedRead() {
       },
     ],
   }));
-  mock.method(Order, "find", (filter) => {
+  await Order.collection.insertMany(orders);
+});
+after(async () => {
+  await mongoose.disconnect();
+  await mongo?.stop();
+});
+
+// Observe the actual database filters without emulating aggregation or pagination.
+function observeReads() {
+  seenFilter = undefined;
+  const { find, aggregate } = Order;
+  mock.method(Order, "find", function (filter, ...rest) {
     seenFilter = filter;
-    let skip = 0,
-      limit = Infinity;
-    const query = {
-      select() {
-        return this;
-      },
-      sort() {
-        return this;
-      },
-      maxTimeMS() {
-        return this;
-      },
-      lean() {
-        return this;
-      },
-      skip(n) {
-        skip = n;
-        return this;
-      },
-      limit(n) {
-        limit = n;
-        return this;
-      },
-      then(resolve, reject) {
-        return Promise.resolve(
-          orders
-            .filter(
-              (o) =>
-                (!filter.assignedDetailer ||
-                  String(o.assignedDetailer) ===
-                    String(filter.assignedDetailer)) &&
-                (!filter._id || o._id === String(filter._id)),
-            )
-            .slice(skip, skip + limit),
-        ).then(resolve, reject);
-      },
-    };
-    return query;
+    return find.call(this, filter, ...rest);
+  });
+  mock.method(Order, "aggregate", function (pipeline, ...rest) {
+    seenFilter = pipeline[0].$match;
+    return aggregate.call(this, pipeline, ...rest);
   });
 }
 async function read(
@@ -96,7 +81,7 @@ afterEach(() => {
   clearResponseCache();
 });
 test("workspace activity applies My Jobs scope and never invents outcomes from order state", async () => {
-  seedRead();
+  observeReads();
   let response;
   await getQCActivity(
     { query: { workspace: "true", scope: "mine" }, user: { id: qcId } },
@@ -113,7 +98,7 @@ test("workspace activity applies My Jobs scope and never invents outcomes from o
   assert.deepEqual(response.data, []);
 });
 test("workspace read returns exact scoped counts and server-side searches beyond page one", async () => {
-  seedRead();
+  observeReads();
   const all = await read({ workspace: "true", search: "TEST-44" });
   assert.equal(all.data.summary.total, 45);
   assert.equal(all.data.total, 1);
@@ -124,7 +109,7 @@ test("workspace read returns exact scoped counts and server-side searches beyond
   assert.ok(seenFilter.status.$in.includes("confirmed"));
 });
 test("My Jobs uses existing assignedDetailer scope before summaries and pagination", async () => {
-  seedRead();
+  observeReads();
   const mine = await read({ workspace: "true", scope: "mine" });
   assert.equal(mine.data.summary.total, 22);
   assert.equal(String(seenFilter.assignedDetailer), qcId);
@@ -133,21 +118,21 @@ test("My Jobs uses existing assignedDetailer scope before summaries and paginati
   assert.equal(all.data.summary.total, 45);
 });
 test("missing waiting-time origin remains unavailable instead of breaking the read or inventing a timestamp", async () => {
-  seedRead();
+  observeReads();
   const result = await read({ workspace: "true", search: "TEST-43" });
   assert.equal(result.data.jobs[0].waitingTimeAvailable, false);
   assert.equal(result.data.jobs[0].submittedAt, "");
   assert.equal(result.data.jobs[0].operational.overdue, false);
 });
 test("default read preserves legacy bounded response and marks empty media honestly", async () => {
-  seedRead();
+  observeReads();
   const result = await read();
   assert.equal(result.data.jobs.length, 20);
   assert.equal(result.data.summary, undefined);
   assert.equal(result.data.jobs[0].trackerStageMedia[0].hasPhoto, false);
 });
 test("deep-link read supports scoped order lookup; invalid identifiers remain rejected", async () => {
-  seedRead();
+  observeReads();
   const result = await read({
     workspace: "true",
     orderId: "000000000000000000000045",

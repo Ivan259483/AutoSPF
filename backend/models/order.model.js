@@ -201,6 +201,14 @@ const orderSchema = new mongoose.Schema(
     rejectedAt: Date,
     rejectedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
     rejectionReason: String,
+    dashboardVisibility: {
+      type: new mongoose.Schema({
+        rejection: { event: String, firstViewedAt: Date, dismissedAt: Date, resolvedBy: mongoose.Schema.Types.ObjectId },
+        completion: { event: String, dismissedAt: Date, supersededAt: Date },
+      }, { _id: false }),
+      select: false,
+      default: undefined,
+    },
     legalCompliance: {
       waiverSignature: String,
       waiverSignedAt: Date,

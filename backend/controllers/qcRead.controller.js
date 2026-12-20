@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import Order from '../models/order.model.js';
 import { getOrSetResponseCache } from '../utils/responseCache.utils.js';
+import { buildQCActivity } from '../utils/qcWorkspace.utils.js';
 
 const QC_APPROVED_ORDER_STATUSES = ['completed', 'released'];
 const QC_APPROVED_TRACKER_STAGES = ['ready_pickup', 'completed', 'released'];
@@ -508,6 +509,22 @@ export const readQCActivity = async (req, options = {}) => {
 
 export const getQCActivityOptimized = async (req, res, next) => {
   try {
+    if (req.query.workspace === 'true') {
+      // Workspace history is based on dated QC decisions, never status changes.
+      const now = Date.now();
+      const since = new Date(now - 30 * 86_400_000);
+      const orders = await Order.find({
+        archived: false,
+        ...resolveQcScopeFilter(req),
+        $or: [
+          { qcCompletedAt: { $gte: since } },
+          { staffNotes: { $elemMatch: { content: RETURN_NOTE_PATTERN, createdAt: { $gte: since } } } },
+        ],
+      }).select('orderNumber bookingReference customerName vehicleYear vehicleMake vehicleModel serviceType ' +
+        'qcCompletedAt staffNotes._id staffNotes.content staffNotes.createdAt staffNotes.detailerName')
+        .maxTimeMS(5000).lean();
+      return res.json({ success: true, data: buildQCActivity(orders, req.query, now) });
+    }
     const cached = await readQCActivity(req, {
       limit: req.query.limit,
       cursor: req.query.cursor,

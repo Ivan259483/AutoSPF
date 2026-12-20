@@ -138,7 +138,14 @@ export default function InventoryItemsContent({ embedded = false }: { embedded?:
     if (sortField !== field) return <ChevronsUpDown size={13} className="text-gray-300 group-hover:text-gray-400" />;
     return sortDir === 'asc' ? <ChevronUp size={13} className="text-blue-500" /> : <ChevronDown size={13} className="text-blue-500" />;
   }
-  function toggleSelect(id: string) { setSelectedIds((prev) => { const next = new Set(prev); next.has(id) ? next.delete(id) : next.add(id); return next; }); }
+  function toggleSelect(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
   function toggleSelectAll() { if (selectedIds.size === paginated.length) setSelectedIds(new Set()); else setSelectedIds(new Set(paginated.map((i) => i.id))); }
   function handleInlineQtyEdit(item: InventoryItem) { setEditingQtyId(item.id); setEditingQtyValue(String(item.quantity)); }
   async function handleInlineQtySave(item: InventoryItem) {
