@@ -1,5 +1,3 @@
-import { Completions } from 'groq-sdk/resources/chat/completions';
-import axios from 'axios';
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
 import express from 'express';
@@ -270,7 +268,7 @@ test('guest handoff requires valid contact details and saves them to the session
 });
 
 test('offering the Sales CTA does not hand off or notify staff before the click', async () => {
-  const { conversationId, guestKey } = await seedGuestConversation({
+  const { conversationId } = await seedGuestConversation({
     conversationId: 'offer-only-conversation',
   });
 
@@ -278,7 +276,6 @@ test('offering the Sales CTA does not hand off or notify staff before the click'
     method: 'POST',
     body: JSON.stringify({
       sessionId: conversationId,
-      guestKey,
       message: 'Can I talk to a human representative?',
     }),
   });
@@ -297,12 +294,11 @@ test('offering the Sales CTA does not hand off or notify staff before the click'
 });
 
 test('chat message retries reuse the client message id without duplicating history', async () => {
-  const { conversationId, guestKey } = await seedGuestConversation({
+  const { conversationId } = await seedGuestConversation({
     conversationId: 'idempotent-chat-message',
   });
   const payload = {
     sessionId: conversationId,
-    guestKey,
     message: 'Can I talk to a human representative?',
     clientMessageId: 'client-message-retry-001',
   };
@@ -726,10 +722,7 @@ test('Sales can permanently delete a conversation and its chat records', async (
     }),
     0,
   );
-  assert.equal(
-    await ChatSession.countDocuments({ sessionId: conversationId }),
-    0,
-  );
+  assert.equal(await ChatSession.countDocuments({ sessionId: conversationId }), 0);
   assert.equal(
     await Notification.countDocuments({
       $or: [
@@ -846,7 +839,7 @@ test('logged-in customers cannot read another customer conversation', async () =
   assert.equal(list.body.conversations.length, 0);
 });
 
-test('only the authenticated owner can hydrate a conversation later linked to a customer account', async () => {
+test('unauthenticated guest can hydrate a conversation later linked to a customer account', async () => {
   const owner = await User.create({
     name: 'Owner Guest',
     email: 'owner-guest@example.com',
@@ -882,28 +875,8 @@ test('only the authenticated owner can hydrate a conversation later linked to a 
     message: 'I can help from Sales.',
   });
 
-  const ownerOptions = {
-    headers: { Authorization: 'Bearer ' + tokenFor(owner) },
-  };
-  const denied = await jsonRequest(
-    '/api/chat/conversations?guestKey=linked-guest-key',
-  );
-  assert.deepEqual(denied.body.conversations, []);
-  for (const path of ['', '/messages']) {
-    assert.equal(
-      (
-        await jsonRequest(
-          '/api/chat/conversations/guest-linked-conversation' +
-            path +
-            '?guestKey=linked-guest-key',
-        )
-      ).response.status,
-      404,
-    );
-  }
   const list = await jsonRequest(
     '/api/chat/conversations?guestKey=linked-guest-key',
-    ownerOptions,
   );
   assert.equal(list.response.status, 200);
   assert.equal(list.body.conversations.length, 1);
@@ -914,7 +887,6 @@ test('only the authenticated owner can hydrate a conversation later linked to a 
 
   const detail = await jsonRequest(
     '/api/chat/conversations/guest-linked-conversation?guestKey=linked-guest-key',
-    ownerOptions,
   );
   assert.equal(detail.response.status, 200);
   assert.equal(
@@ -924,7 +896,6 @@ test('only the authenticated owner can hydrate a conversation later linked to a 
 
   const messages = await jsonRequest(
     '/api/chat/conversations/guest-linked-conversation/messages?guestKey=linked-guest-key',
-    ownerOptions,
   );
   assert.equal(messages.response.status, 200);
   assert.equal(
@@ -947,7 +918,6 @@ test('AI HTTP, SSE, and existing Socket.IO paths are blocked during Sales handof
     method: 'POST',
     body: JSON.stringify({
       sessionId: conversationId,
-      guestKey,
       message: 'AI reply please',
     }),
   });
@@ -958,7 +928,6 @@ test('AI HTTP, SSE, and existing Socket.IO paths are blocked during Sales handof
     method: 'POST',
     body: JSON.stringify({
       sessionId: conversationId,
-      guestKey,
       message: 'AI stream please',
     }),
   });
@@ -986,7 +955,6 @@ test('AI HTTP, SSE, and existing Socket.IO paths are blocked during Sales handof
 
   await handleSocketMessage(io, socket, {
     sessionId: conversationId,
-    guestKey,
     message: 'Socket AI please',
   });
   assert.equal(
@@ -997,7 +965,6 @@ test('AI HTTP, SSE, and existing Socket.IO paths are blocked during Sales handof
   socketEvents.length = 0;
   await handleSocketStreamingMessage(io, socket, {
     sessionId: conversationId,
-    guestKey,
     message: 'Socket stream AI please',
     clientMessageId: 'client-message',
   });
@@ -1006,469 +973,4 @@ test('AI HTTP, SSE, and existing Socket.IO paths are blocked during Sales handof
       ?.code,
     'SALES_HANDOFF_ACTIVE',
   );
-});
-
-test('atomic claims, transfer, retries, private notes, resolution, feedback and reopen', async () => {
-  const { conversationId: id, guestKey } = await seedGuestConversation();
-  const users = await Promise.all(
-    ['Alpha', 'Bravo', 'Charlie'].map((name) =>
-      User.create({
-        name,
-        email: name + '@example.test',
-        role: 'sales',
-        isVerified: true,
-        status: 'active',
-        isActive: true,
-      }),
-    ),
-  );
-  const call = (url, body = {}, user, method = 'POST') =>
-    jsonRequest('/api/chat/' + url, {
-      method,
-      body: JSON.stringify(body),
-      headers: user ? { Authorization: 'Bearer ' + tokenFor(user) } : {},
-    });
-  const staff = 'sales/conversations/' + id + '/';
-  const customer = 'conversations/' + id + '/';
-  const request = () => call('handoff', { conversationId: id, guestKey });
-  const requests = await Promise.all([request(), request()]);
-  assert.deepEqual(requests.map((r) => r.response.status).sort(), [200, 201]);
-  const claims = await Promise.all(
-    users.map((user) => call(staff + 'assign', {}, user, 'PATCH')),
-  );
-  assert.deepEqual(
-    claims.map((r) => r.response.status).sort(),
-    [200, 409, 409],
-  );
-  const owner = users[claims.findIndex((r) => r.response.status === 200)];
-  const next = users.find((user) => user !== owner);
-  assert.equal((await call(staff + 'review', {}, next)).response.status, 409);
-  assert.equal((await call(staff + 'review', {}, owner)).response.status, 200);
-  assert.equal((await call(staff + 'review', {}, owner)).response.status, 409);
-  assert.equal(
-    (await call(customer + 'actions/transfer', { guestKey, targetId: next.id }))
-      .response.status,
-    404,
-  );
-  assert.equal(
-    (await call(customer + 'actions/review', { guestKey })).response.status,
-    404,
-  );
-  assert.equal(
-    (await call(staff + 'assist', { tool: 'suggest' }, next)).response.status,
-    409,
-  );
-  assert.equal(
-    (await request()).body.conversation.assignedSalesName,
-    owner.name,
-  );
-  assert.equal(
-    (await call(customer + 'actions/cancel', { guestKey })).response.status,
-    409,
-  );
-  assert.equal(
-    (await call(staff + 'messages', { message: 'not allowed' }, next)).response
-      .status,
-    409,
-  );
-  assert.equal(
-    (await call(staff + 'notes', { text: 'private note' }, owner)).response
-      .status,
-    201,
-  );
-  await ChatConversation.updateOne(
-    { conversationId: id },
-    { generatedSummary: 'staff summary' },
-  );
-  for (let i = 0; i < 2; i++)
-    assert.equal(
-      (
-        await call(
-          staff + 'messages',
-          { message: 'First owner', clientMessageId: 'unique-reply' },
-          owner,
-        )
-      ).response.status,
-      201,
-    );
-  assert.equal(
-    (await call(staff + 'transfer', { targetId: next.id }, owner)).response
-      .status,
-    200,
-  );
-  assert.equal(
-    (await call(staff + 'messages', { message: 'late' }, owner)).response
-      .status,
-    409,
-  );
-  const reply = await call(staff + 'messages', { message: 'New owner' }, next);
-  assert.equal(reply.response.status, 201);
-  const history = (
-    await jsonRequest('/api/chat/' + customer + 'messages?guestKey=' + guestKey)
-  ).body;
-  assert.deepEqual(
-    history.messages
-      .filter((m) => m.sender === 'sales')
-      .map((m) => m.senderName),
-    [owner.name, next.name],
-  );
-  assert.doesNotMatch(
-    JSON.stringify(history),
-    /private note|staff summary|@example.test|internalNotes|aiSummary/,
-  );
-  const ack = { messageId: reply.body.message.id, guestKey };
-  assert.equal(
-    (
-      await call(
-        customer + 'read',
-        { ...ack, deliveredOnly: true },
-        null,
-        'PATCH',
-      )
-    ).response.status,
-    200,
-  );
-  const delivered = await ChatConversation.findOne({ conversationId: id });
-  assert.ok(delivered.customerDeliveredAt);
-  assert.ok(!delivered.customerReadAt);
-  assert.equal(
-    (await call(customer + 'read', ack, null, 'PATCH')).response.status,
-    200,
-  );
-  assert.equal(
-    (
-      await call(
-        staff + 'status',
-        { status: 'resolved', reason: 'question_answered' },
-        next,
-        'PATCH',
-      )
-    ).response.status,
-    200,
-  );
-  const feedback = (rating) =>
-    call(customer + 'actions/feedback', {
-      guestKey,
-      rating,
-      comment: 'Thanks',
-    });
-  assert.equal((await feedback(6)).response.status, 400);
-  assert.deepEqual(
-    (await Promise.all([feedback(4), feedback(5)]))
-      .map((r) => r.response.status)
-      .sort(),
-    [200, 409],
-  );
-  assert.equal(
-    (await call(customer + 'actions/reopen', { guestKey })).response.status,
-    200,
-  );
-  const row = await ChatConversation.findOne({ conversationId: id });
-  assert.equal(row.status, 'needs_sales');
-  assert.ok(!row.assignedSalesId);
-  assert.equal(
-    row.assignmentHistory.filter((x) => x.action === 'transfer').length,
-    1,
-  );
-});
-
-test('guest proof required on AI transports, cancellation releases AI and concurrent acceptance wins exclusively', async () => {
-  const { conversationId, guestKey } = await seedGuestConversation();
-  const post = (path, body) =>
-    jsonRequest('/api/chat/' + path, {
-      method: 'POST',
-      body: JSON.stringify({ conversationId, guestKey, ...body }),
-    });
-  for (const path of ['session', 'message', 'message/stream', 'lead'])
-    assert.equal(
-      (await post(path, { guestKey: 'incorrect', message: 'hello' })).response
-        .status,
-      404,
-    );
-  for (const message of [
-    'Gusto ko ng totoong tao',
-    'Puwede ba akong makipag-usap sa tao?',
-    'May manager ba diyan?',
-    'Ayoko na kausap yung AI',
-    'Hindi mo naiintindihan yung concern ko',
-    'Can someone assist me personally?',
-  ]) {
-    assert.equal(
-      (await post('message', { message })).body.handoffOffer.reason,
-      'human_help',
-    );
-  }
-  const action = 'conversations/' + conversationId + '/actions/';
-  assert.equal((await post(action + 'continue')).response.status, 200);
-  await post('handoff');
-  assert.equal((await post(action + 'cancel')).response.status, 200);
-  assert.equal(
-    (await post('message', { message: 'Pwede makausap yung staff?' })).response
-      .status,
-    200,
-  );
-  await post('handoff');
-  const user = await User.create({
-    name: 'Agent',
-    role: 'sales',
-    email: 'rep@example.test',
-    isActive: true,
-    isVerified: true,
-    status: 'active',
-  });
-  const both = await Promise.all([
-    post(action + 'cancel'),
-    jsonRequest('/api/chat/sales/conversations/' + conversationId + '/assign', {
-      method: 'PATCH',
-      headers: { Authorization: 'Bearer ' + tokenFor(user) },
-    }),
-  ]);
-  assert.equal(both.filter((r) => r.response.status === 200).length, 1);
-  const row = await ChatConversation.findOne({ conversationId });
-  assert.equal(
-    row.status,
-    both[0].response.status === 200 ? 'ai_handling' : 'in_conversation',
-  );
-});
-
-test('newest page, stable cursor and cross-account privacy on every customer action', async () => {
-  const { conversationId, guestKey } = await seedGuestConversation();
-  const base = '/api/chat/conversations/' + conversationId;
-  const docs = await ChatMessage.insertMany(
-    Array.from({ length: 112 }, (_, i) => ({
-      conversationId,
-      sessionId: conversationId,
-      sender: 'assistant',
-      message: 'Response ' + i,
-      metadata: { private: 'not for clients' },
-    })),
-  );
-  const latest = await jsonRequest(base + '/messages?guestKey=' + guestKey);
-  assert.equal(latest.body.messages.length, 100);
-  assert.equal(latest.body.hasOlder, true);
-  assert.equal(latest.body.messages.at(-1).message, 'Response 111');
-  const before = latest.body.messages[0].id;
-  const earlier = await jsonRequest(
-    base + '/messages?guestKey=' + guestKey + '&before=' + before,
-  );
-  const all = [...earlier.body.messages, ...latest.body.messages];
-  assert.equal(new Set(all.map((m) => m.id)).size, 113);
-  assert.doesNotMatch(JSON.stringify(all), /not for clients/);
-  for (const name of ['cancel', 'reopen', 'continue', 'feedback']) {
-    assert.equal(
-      (
-        await jsonRequest(base + '/actions/' + name, {
-          method: 'POST',
-          body: JSON.stringify({ guestKey: 'wrong' }),
-        })
-      ).response.status,
-      404,
-    );
-  }
-  const vote = async (key) =>
-    jsonRequest(base + '/messages/' + docs[0].id + '/vote', {
-      method: 'PATCH',
-      body: JSON.stringify({ guestKey: key, helpful: true }),
-    });
-  assert.equal((await vote('wrong')).response.status, 404);
-  assert.equal((await vote(guestKey)).response.status, 200);
-  assert.equal((await ChatMessage.findById(docs[0]._id)).helpful, true);
-});
-
-test('controlled provider interruption cannot append an old completion after handoff and cancellation', async (t) => {
-  const { conversationId, guestKey } = await seedGuestConversation();
-  const previous = process.env.GROQ_API_KEY;
-  process.env.GROQ_API_KEY = 'isolated-no-network';
-  t.after(() => {
-    if (previous === undefined) delete process.env.GROQ_API_KEY;
-    else process.env.GROQ_API_KEY = previous;
-  });
-  t.mock.method(axios, 'post', async () => ({
-    data: { choices: [{ message: { content: 'Private fixture summary' } }] },
-  }));
-  const events = [];
-  t.mock.method(Completions.prototype, 'create', async function* () {
-    yield { choices: [{ delta: { content: 'Opening' } }] };
-    const post = (path) =>
-      jsonRequest('/api/chat/' + path, {
-        method: 'POST',
-        body: JSON.stringify({ conversationId, guestKey }),
-      });
-    assert.equal((await post('handoff')).response.status, 201);
-    assert.equal(
-      (await post('conversations/' + conversationId + '/actions/cancel'))
-        .response.status,
-      200,
-    );
-    yield { choices: [{ delta: { content: 'stale completion' } }] };
-  });
-  const socket = { id: 'isolated-stream', user: null };
-  await handleSocketStreamingMessage(
-    {
-      to(room) {
-        assert.equal(room, socket.id);
-        return {
-          emit(event, data) {
-            events.push({ event, data });
-          },
-        };
-      },
-    },
-    socket,
-    {
-      sessionId: conversationId,
-      guestKey,
-      clientMessageId: 'interruption',
-      message: 'What finish would look best on my vehicle?',
-    },
-  );
-  assert.equal(
-    events.find((e) => e.event === 'chat:stream:delta')?.data.text,
-    'Opening',
-  );
-  assert.doesNotMatch(JSON.stringify(events), /stale completion/);
-  assert.equal(events.at(-1).data.code, 'SALES_HANDOFF_ACTIVE');
-  assert.equal(
-    await ChatMessage.countDocuments({ conversationId, sender: 'assistant' }),
-    0,
-  );
-  assert.equal(
-    (await ChatConversation.findOne({ conversationId })).status,
-    'ai_handling',
-  );
-});
-
-test('customer thread pages keep tied timestamps stable and never adopt another account', async () => {
-  const users = await Promise.all(
-    ['Alpha', 'Beta'].map((name) =>
-      User.create({
-        name,
-        role: 'customer',
-        email: name + '@example.test',
-        isActive: true,
-        isVerified: true,
-        status: 'active',
-      }),
-    ),
-  );
-  const lastMessageAt = new Date();
-  await ChatConversation.insertMany(
-    Array.from({ length: 35 }, (_, i) => ({
-      conversationId: 'page-' + i,
-      userId: users[i === 10 ? 1 : 0]._id,
-      status: 'ai_handling',
-      lastMessageAt,
-    })),
-  );
-  const auth = { headers: { Authorization: 'Bearer ' + tokenFor(users[0]) } };
-  const first = await jsonRequest('/api/chat/conversations', auth);
-  assert.equal(first.body.hasMore, true);
-  assert.equal(first.body.conversations.length, 30);
-  const last = await jsonRequest(
-    '/api/chat/conversations?before=' +
-      first.body.conversations.at(-1).conversationId,
-    auth,
-  );
-  assert.equal(last.body.hasMore, false);
-  const ids = new Set(
-    [...first.body.conversations, ...last.body.conversations].map(
-      (row) => row.conversationId,
-    ),
-  );
-  assert.equal(ids.size, 34);
-  assert.equal(ids.has('page-10'), false);
-  const forged = await jsonRequest(
-    '/api/chat/conversations?before=page-10',
-    auth,
-  );
-  assert.deepEqual(forged.body.conversations, []);
-});
-
-test('a newly eligible representative can join the queue and three owners handle independent threads', async () => {
-  const createAgent = (name) =>
-    User.create({
-      name,
-      email: name + '@example.test',
-      role: 'sales',
-      isVerified: true,
-      status: 'active',
-      isActive: true,
-    });
-  const [first, second] = await Promise.all(['One', 'Two'].map(createAgent));
-  const as = (user) => ({ Authorization: 'Bearer ' + tokenFor(user) });
-  const list = async () =>
-    (await jsonRequest('/api/chat/sales/agents', { headers: as(first) })).body.agents;
-  assert.equal((await list()).length, 2);
-
-  const threads = await Promise.all(
-    [1, 2, 3, 4].map(async (n) => {
-      const proof = await seedGuestConversation({
-        conversationId: 'independent-thread-' + n,
-        guestKey: 'different-guest-' + n,
-      });
-      const result = await jsonRequest('/api/chat/handoff', {
-        method: 'POST',
-        body: JSON.stringify(proof),
-      });
-      assert.equal(result.response.status, 201);
-      return proof;
-    }),
-  );
-
-  const third = await createAgent('Three');
-  assert.deepEqual((await list()).map((a) => a.id).sort(), [first.id, second.id, third.id].sort());
-  const owners = [first, second, third, first];
-  await Promise.all(
-    threads.map(async ({ conversationId, guestKey }, index) => {
-      const owner = owners[index];
-      const url = '/api/chat/sales/conversations/' + conversationId;
-      const claim = await jsonRequest(url + '/assign', {
-        headers: as(owner),
-        method: 'PATCH',
-        body: '{}',
-      });
-      assert.equal(claim.response.status, 200);
-      const message = 'Reply for thread ' + index;
-      const reply = await jsonRequest(url + '/messages', {
-        headers: as(owner),
-        method: 'POST',
-        body: JSON.stringify({ message, clientMessageId: 'same-id-across-threads' }),
-      });
-      assert.equal(reply.response.status, 201);
-      const { body } = await jsonRequest(
-        '/api/chat/conversations/' + conversationId + '/messages?guestKey=' + guestKey,
-      );
-      assert.equal(body.conversation.assignedSalesName, owner.name);
-      assert.deepEqual(
-        body.messages.filter((m) => m.sender === 'sales').map((m) => [m.senderName, m.message]),
-        [[owner.name, message]],
-      );
-    }),
-  );
-});
-
-test('provider-free premium package follow-up keeps the vehicle from the preceding turn', async (t) => {
-  const previous = process.env.GROQ_API_KEY;
-  delete process.env.GROQ_API_KEY;
-  t.after(() => {
-    if (previous !== undefined) process.env.GROQ_API_KEY = previous;
-  });
-  const conversationId = 'vehicle-follow-up';
-  const guestKey = 'vehicle-proof';
-  await ChatConversation.create({ conversationId, guestKey, status: 'ai_handling', source: 'web' });
-  await ChatSession.create({ sessionId: conversationId });
-  const ask = async (message) => {
-    const { response, body } = await jsonRequest('/api/chat/message', {
-      method: 'POST',
-      body: JSON.stringify({ sessionId: conversationId, guestKey, message }),
-    });
-    assert.equal(response.status, 200);
-    return body.reply;
-  };
-  assert.match(await ask('SPF packages & pricing'), /vehicle type/i);
-  assert.match(await ask('Toyota Vios 2024'), /Toyota Vios/);
-  const followUp = await ask('How about yung premium package?');
-  assert.match(followUp, /Toyota Vios/);
-  assert.match(followUp, /SPF 99/);
-  assert.doesNotMatch(followUp, /vehicle type/i);
 });

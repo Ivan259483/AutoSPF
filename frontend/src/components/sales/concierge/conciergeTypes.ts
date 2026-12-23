@@ -26,9 +26,6 @@ export type ConciergeMessage = {
   sender: MessageSender;
   text: string;
   sentAt: string;
-  senderName?: string;
-  createdAt?: string;
-  receipt?: string;
 };
 
 export type ConciergeNote = {
@@ -64,20 +61,6 @@ export type ConciergeConversation = {
   lastCustomerMessageAt?: string;
   handedOffAt?: string;
   salesJoinedAt?: string;
-  reviewStartedAt?: string;
-  recentBookings?: {
-    bookingReference?: string;
-    invoiceId?: string;
-    status?: string;
-    paymentStatus?: string;
-    bookingDate?: string;
-  }[];
-  generatedSummary?: string;
-  unreadCount?: number;
-  feedback?: { rating?: number; comment?: string };
-  customerReadAt?: string;
-  customerDeliveredAt?: string;
-  hasOlder?: boolean;
   unread: boolean;
   handoffNote: string;
   aiSummary: string;

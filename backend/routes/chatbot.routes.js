@@ -1,11 +1,3 @@
-import rateLimit from 'express-rate-limit';
-import { requireCustomerThread } from '../services/chatLifecycle.service.js';
-import {
-  agents,
-  assistantTool,
-  lifecycle,
-  vote,
-} from '../controllers/chatSales.controller.js';
 import express from 'express';
 import {
   authenticate,
@@ -42,15 +34,8 @@ import {
 } from '../controllers/chatSales.controller.js';
 
 const router = express.Router();
-router.use((req, res, next) => {
-  res.set('Cache-Control', 'private, no-store');
-  const key = req.body?.guestKey ?? req.query.guestKey;
-  if (key !== undefined && (typeof key !== 'string' || key.length > 256))
-    return res
-      .status(400)
-      .json({ success: false, message: 'Invalid guest key' });
-  next();
-});
+
+router.use(optionalAuthenticate);
 
 const authenticateIfTokenPresent = (req, res, next) => {
   const authHeader = req.headers.authorization;
@@ -58,59 +43,10 @@ const authenticateIfTokenPresent = (req, res, next) => {
   return authenticate(req, res, next);
 };
 
-router.use((req, res, next) =>
-  req.headers.authorization
-    ? authenticateIfTokenPresent(req, res, next)
-    : optionalAuthenticate(req, res, next),
-);
-router.use(
-  rateLimit({
-    windowMs: 60000,
-    limit: 240,
-    standardHeaders: true,
-    legacyHeaders: false,
-  }),
-);
-router.use(
-  ['/session', '/lead', '/message', '/tracker/verify'],
-  async (req, res, next) => {
-    const id = req.body?.conversationId || req.body?.sessionId;
-    if (!id) return next();
-    try {
-      await requireCustomerThread(id, req.user, req.body.guestKey);
-      next();
-    } catch (error) {
-      if (error.status)
-        return res
-          .status(error.status)
-          .json({ success: false, code: error.code, message: error.message });
-      next(error);
-    }
-  },
-);
-
 const requireSalesChatAccess = [
-  (req, res, next) => (req.user ? next() : authenticate(req, res, next)),
+  authenticate,
   authorize(...BOOKING_MANAGER_ROLES),
 ];
-
-router.get('/sales/agents', ...requireSalesChatAccess, agents);
-router.post(
-  [
-    '/sales/conversations/:conversationId/transfer',
-    '/sales/conversations/:conversationId/review',
-  ],
-  ...requireSalesChatAccess,
-  (req, res, next) => lifecycle(req, res, next, true),
-);
-router.post(
-  '/sales/conversations/:conversationId/assist',
-  ...requireSalesChatAccess,
-  rateLimit({ windowMs: 60000, limit: 15 }),
-  assistantTool,
-);
-router.patch('/conversations/:conversationId/messages/:messageId/vote', vote);
-router.post('/conversations/:conversationId/actions/:action', lifecycle);
 
 router.get(
   '/sales/conversations',
@@ -158,30 +94,40 @@ router.post(
   postSalesNote,
 );
 
-router.get('/conversations', listConversations);
+router.get('/conversations', authenticateIfTokenPresent, listConversations);
 router.post(
   '/conversations',
+  authenticateIfTokenPresent,
   enforceAnonymousChatOnboarding,
   createConversation,
 );
-router.get('/conversations/:conversationId/messages', getCustomerMessages);
+router.get(
+  '/conversations/:conversationId/messages',
+  authenticateIfTokenPresent,
+  getCustomerMessages,
+);
 router.post(
   '/conversations/:conversationId/messages',
+  authenticateIfTokenPresent,
   enforceAnonymousChatOnboarding,
   postCustomerMessage,
 );
-router.patch('/conversations/:conversationId/read', readCustomerConversation);
-router.get('/conversations/:conversationId', getConversation);
+router.patch(
+  '/conversations/:conversationId/read',
+  authenticateIfTokenPresent,
+  readCustomerConversation,
+);
+router.get(
+  '/conversations/:conversationId',
+  authenticateIfTokenPresent,
+  getConversation,
+);
 router.post('/session', enforceAnonymousChatOnboarding, startSession);
 router.post('/lead', enforceAnonymousChatOnboarding, saveLead);
 router.post('/tracker/verify', verifyPublicTracker);
 router.get('/tracker/:token', getPublicTracker);
-router.post(
-  '/message/stream',
-  enforceAnonymousChatOnboarding,
-  sendMessageStream,
-);
+router.post('/message/stream', enforceAnonymousChatOnboarding, sendMessageStream);
 router.post('/message', enforceAnonymousChatOnboarding, sendMessage);
-router.post('/handoff', handoffConversation);
+router.post('/handoff', authenticateIfTokenPresent, handoffConversation);
 
 export default router;

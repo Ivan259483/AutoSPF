@@ -369,20 +369,19 @@ function AppRoutes() {
     );
 }
 
-// Offer the same conversation on public and signed-in customer pages.
+// Only show the floating ChatWidget on public pages — not inside any dashboard
 function ConditionalChatWidget() {
-    const { pathname, search } = useLocation();
+    const { pathname } = useLocation();
     const { user } = useAuth();
     const isDashboardRoute = /^\/(customer|detailer|admin|sales|inventory|ops)/.test(pathname);
     const isAuthRoute = /^\/(login|register|verify-otp|verify-account|set-password|forgot-password|reset-password)(\/|$)/.test(pathname);
     const isPublicTrackerRoute = /^\/track\//.test(pathname);
-    if (isDashboardRoute && !(pathname.startsWith('/customer') && user?.role==='customer')) return null;
+    if (isDashboardRoute) return null;
     if (isAuthRoute) return null;
     if (isPublicTrackerRoute) return null;
     if (getSafeUserRole(user?.role) === 'sales') return null;
     return (
         <ChatWidget
-            key={(user?.id || 'guest')+(new URLSearchParams(search).get('conversation')||'')}
             currentUserName={user?.name}
             isAuthenticated={Boolean(user)}
         />
@@ -405,7 +404,7 @@ const AuthenticatedApp = () => (
                     <IconifyLoader />
                     <SystemStatusGate />
                     <AppRoutes />
-                    {/* Public and customer concierge */}
+                    {/* ChatWidget: public site only — dashboards have their own chat */}
                     <ConditionalChatWidget />
                 </TooltipProvider>
             </AuthProvider>

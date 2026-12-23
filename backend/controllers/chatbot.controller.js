@@ -1,5 +1,3 @@
-import { withChatWrite, requireCustomerThread, notifyChat, messagePage } from '../services/chatLifecycle.service.js';
-import ChatConversation from '../models/chatConversation.model.js';
 import Groq from 'groq-sdk';
 import jwt from 'jsonwebtoken';
 import ChatSession from '../models/chatSession.model.js';
@@ -97,7 +95,7 @@ import {
   touchConversationActivity,
 } from '../services/chatConversation.service.js';
 import {
-  assertAiMessageAllowed, createSalesHandoffError,
+  assertAiMessageAllowed,
   getDefaultSalesAgentProfile,
   serializeCustomerChatConversationList,
   serializeCustomerChatConversationPayload,
@@ -334,12 +332,12 @@ const saveChatMessageLater = (payload = {}) => {
   };
 
   runChatSideEffect('save chat message', async () => {
-    await withChatWrite(conversationId,async row=>{
-      if (!['ai_handling','open'].includes(row.status))return;
-      await ChatMessage.create(doc);
-      await touchConversationActivity(conversationId,{preview:doc.message});
-    });
-    await notifyChat(conversationId,'ai');
+    await ChatMessage.create(doc);
+    if (!conversationId || !payload.message) return;
+    await touchConversationActivity(conversationId, { preview: payload.message });
+    if (payload.sender === 'user') {
+      await maybeTitleConversationFromFirstUserMessage(conversationId, payload.message);
+    }
   });
 };
 
@@ -358,10 +356,11 @@ const saveUserChatMessageOnce = async (payload = {}) => {
     throw error;
   }
 
-  if(conversationId && payload.message) {
-    await touchConversationActivity(conversationId,{preview:payload.message});
-    await maybeTitleConversationFromFirstUserMessage(conversationId,payload.message);
-  }
+  runChatSideEffect('update conversation after customer message', async () => {
+    if (!conversationId || !payload.message) return;
+    await touchConversationActivity(conversationId, { preview: payload.message });
+    await maybeTitleConversationFromFirstUserMessage(conversationId, payload.message);
+  });
   return true;
 };
 
@@ -1992,32 +1991,30 @@ const buildPackageRecommendationReply = ({ language, vehicleContextKey, session 
   });
 };
 
-const buildPackageComparisonReply = ({ language, session, vehicleContextKey }) => {
-  const vehicle = resolveVehicleDisplayLabel({ session, vehicleContextKey });
-  return byLanguage(language, {
+const buildPackageComparisonReply = ({ language }) =>
+  byLanguage(language, {
     english:
       'Quick AutoSPF+ package comparison:\n' +
       '• SPF 80: essential graphene ceramic protection, 3 years.\n' +
       '• SPF 89: stronger daily package, 5 years, with maintenance value.\n' +
       '• SPF 99: premium SONAX coating finish, 10 years.\n' +
       '• SPF 101: flagship all-in package with PPF, SONAX coating, nano ceramic tint, and undercoating.\n' +
-      (vehicle ? `Would you like prices for your ${vehicle}?` : 'Tell me your vehicle type and I can price the best fit.'),
+      'Tell me your vehicle type and I can price the best fit.',
     tagalog:
       'Quick AutoSPF+ package comparison:\n' +
       '• SPF 80: essential graphene ceramic protection, 3 years.\n' +
       '• SPF 89: stronger daily package, 5 years, with maintenance value.\n' +
       '• SPF 99: premium SONAX coating finish, 10 years.\n' +
       '• SPF 101: flagship all-in with PPF, SONAX coating, nano ceramic tint, at undercoating.\n' +
-      (vehicle ? `Gusto mo bang makita ang presyo para sa ${vehicle}?` : 'Sabihin mo vehicle type mo para ma-price ko ang best fit.'),
+      'Sabihin mo vehicle type mo para ma-price ko ang best fit.',
     taglish:
       'Quick AutoSPF+ package comparison:\n' +
       '• SPF 80: essential graphene ceramic protection, 3 years.\n' +
       '• SPF 89: stronger daily package, 5 years, with maintenance value.\n' +
       '• SPF 99: premium SONAX coating finish, 10 years.\n' +
       '• SPF 101: flagship all-in with PPF, SONAX coating, nano ceramic tint, and undercoating.\n' +
-      (vehicle ? `Gusto mo bang makita ang presyo para sa ${vehicle}?` : 'Tell me your vehicle type para ma-price ko ang best fit.'),
+      'Tell me your vehicle type para ma-price ko ang best fit.',
   });
-};
 
 const buildServiceInfoReply = ({ language, session }) => {
   const interest = String(session?.lastServiceInterest || '').toLowerCase();
@@ -2142,17 +2139,6 @@ const buildDirectAnswerReply = async ({
   }
 
   if (intentInfo.intent === 'services') {
-    const vehicle = resolveVehicleDisplayLabel({ session, vehicleContextKey: session.lastVehicleType });
-    if (vehicle) {
-      return {
-        reply: byLanguage(language, {
-          english: `For your ${vehicle}, we offer SPF protection packages, ceramic coating, PPF, tint, detailing, undercoating, repainting and PDR. Which service interests you?`,
-          tagalog: `Para sa ${vehicle} mo, may SPF packages, ceramic coating, PPF, tint, detailing, undercoating, repainting at PDR. Alin ang gusto mong pag-usapan?`,
-          taglish: `For your ${vehicle}, may SPF packages, ceramic coating, PPF, tint, detailing, undercoating, repainting at PDR. Which service ang gusto mo?`,
-        }),
-        metadata: intentInfo,
-      };
-    }
     return {
       reply: byLanguage(language, {
         english:
@@ -2189,7 +2175,7 @@ const buildDirectAnswerReply = async ({
 
   if (intentInfo.intent === 'package_comparison') {
     return {
-      reply: buildPackageComparisonReply({ language, session, vehicleContextKey }),
+      reply: buildPackageComparisonReply({ language }),
       metadata: intentInfo,
     };
   }
@@ -2385,10 +2371,9 @@ const callGroq = async (messages, { onToken } = {}) => {
       if (!token) continue;
       emittedToken = true;
       full += token;
-      await onToken(token);
+      onToken(token);
     }
 
-    await onToken('',true);
     if (!full.trim()) {
       const error = new Error('Groq returned an empty completion stream');
       error.code = 'GROQ_EMPTY_RESPONSE';
@@ -2459,8 +2444,7 @@ const processMessageInternal = async ({
   context = null,
   allowQuote = false,
   skipUserSave = false,
-  onToken: emitToken = null, onActivity,
-  version,
+  onToken = null,
   clientMessageId = '',
 }) => {
 
@@ -2469,32 +2453,14 @@ const processMessageInternal = async ({
     return { reply: 'Please share a message so I can help.', leadRequired: false };
   }
 
-  function guard(row) {
-    if (!row || !['open','ai_handling'].includes(row.status) || (row.lifecycleVersion || 0)!==version) throw createSalesHandoffError();
-  }
-  // Validate one batch at a time. Never forward buffered tokens from an earlier
-  // AI lifecycle, even when a handoff has already been cancelled.
-  let checked = 0;
-  let pending = '';
-  const onToken = emitToken && (async (token,flush=false) => {
-    pending+=token;
-    if(!pending || (!flush && Date.now()-checked<80))return;
-    guard(await ChatConversation.findOne({conversationId:sessionId}).select('status lifecycleVersion').lean());
-    emitToken(pending);
-    pending='';
-    checked=Date.now();
-  });
+  await assertAiMessageAllowed(sessionId);
 
   const session = await getCachedSession(sessionId, user);
   const languageSwitch = detectLanguageSwitch(trimmed);
   const detectedLanguage = detectMessageLanguage(trimmed);
   const activeLanguage = resolveConversationLanguage(session, trimmed);
   const currentIntent = inferIntent(trimmed);
-  let handoffOffer = detectSalesHandoffOffer(trimmed);
-  if(!handoffOffer && trimmed.length>12) {
-    const recent=await getRecentUserMessagesFast(sessionId,4);
-    if(recent.filter(line=>line.trim().toLowerCase()===trimmed.toLowerCase()).length>=2)handoffOffer={eligible:true,reason:'repeated_question'};
-  }
+  const handoffOffer = detectSalesHandoffOffer(trimmed);
   const vehicleProfile = detectVehicleProfileFromMessage(trimmed);
   const serviceSignal = detectServiceInterestFromMessage(trimmed);
   const packageSignal = detectPackageInterestFromMessage(trimmed);
@@ -2515,36 +2481,30 @@ const processMessageInternal = async ({
   });
 
   if (!skipUserSave) {
-    const userMessageWasCreated = await withChatWrite(sessionId, row=>{
-      guard(row);
-      return saveUserChatMessageOnce({
+    const userMessageWasCreated = await saveUserChatMessageOnce({
       sessionId,
       userId: user?.id,
       sender: 'user',
       message: trimmed,
       ...(clientMessageId ? { clientMessageId } : {}),
-      });
     });
     if (userMessageWasCreated) {
       rememberChatMessage(sessionId, 'user', trimmed);
     }
   }
 
-  const recordAssistantReply = async (reply, metadata) => {
-    await withChatWrite(sessionId, async row=>{
-      guard(row);
-      await ChatMessage.create({sessionId,conversationId:sessionId,sender:'assistant',message:reply,
-        ...(clientMessageId ? {clientMessageId}:{}),metadata});
-      await touchConversationActivity(sessionId,{preview:reply});
-      rememberChatMessage(sessionId,'assistant',reply);
+  const recordAssistantReply = (reply, metadata = undefined) => {
+    rememberChatMessage(sessionId, 'assistant', reply);
+    saveChatMessageLater({
+      sessionId,
+      sender: 'assistant',
+      message: reply,
+      ...(clientMessageId ? { clientMessageId } : {}),
+      ...(metadata ? { metadata } : {}),
     });
-    runChatSideEffect('sync chat',()=>notifyChat(sessionId,'ai'));
   };
 
-  const completeAssistantReply = async (rawReply, metadata = {}, extra = {}) => {
-    if (!handoffOffer && (metadata.confidence < 0.5 || session.consecutiveFallbackCount >= 2)) {
-      handoffOffer = {eligible:true,reason:'low_confidence'};
-    }
+  const completeAssistantReply = (rawReply, metadata = {}, extra = {}) => {
     let reply = sanitizeChatReply(rawReply);
     const finalMetadata = {
       ...metadata,
@@ -2564,7 +2524,14 @@ const processMessageInternal = async ({
       finalMetadata.deduped = true;
     }
 
-    await recordAssistantReply(reply, {
+    updateConversationMemoryForReply(session, {
+      reply,
+      signature: dedupeResult.signature,
+      metadata: finalMetadata,
+      language: activeLanguage,
+    });
+    persistSessionLater(session, 'persist chat intelligence memory');
+    recordAssistantReply(reply, {
       ...finalMetadata,
       clientResponse: {
         action: extra.action || null,
@@ -2574,13 +2541,6 @@ const processMessageInternal = async ({
       },
     });
 
-    updateConversationMemoryForReply(session, {
-      reply,
-      signature: dedupeResult.signature,
-      metadata: finalMetadata,
-      language: activeLanguage,
-    });
-    persistSessionLater(session, 'persist chat intelligence memory');
     return {
       reply,
       metadata: finalMetadata,
@@ -2588,14 +2548,6 @@ const processMessageInternal = async ({
       ...extra,
     };
   };
-
-  if (handoffOffer?.reason === 'human_help' || isExplicitHumanHandoffRequest(trimmed)) {
-    handoffOffer={eligible:true,reason:'human_help'};
-    return completeAssistantReply(activeLanguage==='english'
-      ? 'Would you like me to connect you with Sales? They can review this conversation so you won’t need to repeat your concern.'
-      : 'Gusto mo bang makausap ang Sales? Makikita nila ang usapan natin para hindi mo na kailangang ulitin ang concern mo.',
-      {type:'handoff_offer',intent:'human_help'});
-  }
 
   if (languageSwitch) {
     return completeAssistantReply(
@@ -2625,7 +2577,20 @@ const processMessageInternal = async ({
     );
   }
 
-
+  if (isExplicitHumanHandoffRequest(trimmed)) {
+    return completeAssistantReply(
+      'I can keep helping here. If you prefer a person, use Connect to Sales below and I will pass this conversation to the AutoSPF+ Sales team.',
+      {
+        type: 'handoff_offer',
+        intent: 'human_help',
+        topic: 'support',
+        reason: 'explicit_human_request',
+      },
+      {
+        leadRequired: false,
+      }
+    );
+  }
 
   if (isOnboardingContext(session)) {
     const recentMessages = await getRecentMessages(sessionId, 6);
@@ -2751,12 +2716,10 @@ const processMessageInternal = async ({
   if (vehicleContextKey) {
     updateSessionMemory(session, { vehicleType: vehicleContextKey });
   }
-  onActivity?.('Checking service information…');
   const { services, products, serviceSummary, inventorySummary, faqSummary } = await buildKnowledgeBase(
     vehicleContextKey,
     { includeInventory }
   );
-  onActivity?.('Preparing your answer…');
   const availabilityHints = buildAvailabilityHints(trimmed, products);
   const matchedServiceInterest = findServiceMatch(services, trimmed);
   if (matchedServiceInterest?.name) {
@@ -2883,20 +2846,14 @@ const processMessageInternal = async ({
       }
     }
   } catch (error) {
-    if(error.code==='SALES_HANDOFF_ACTIVE')throw error;
     providerFailure = error;
     replySource = 'groq_error';
     reply = '';
   }
 
   if (!reply) {
-    const detected = detectDirectAnswerIntent(trimmed);
-    // A tier follow-up belongs to the current vehicle, even without a live provider.
-    const tierFollowUp = detected?.intent === 'services' &&
-      (session.lastVehicleType || session.lastVehicleLabel) &&
-      /\b(?:premium|flagship|basic|entry[- ]level)\s+(?:spf\s+)?packages?\b/i.test(trimmed);
-    const directIntent = tierFollowUp ? { ...detected, intent: 'package_comparison' } : detected;
-    const directVehicleContextKey = directIntent && ['pricing', 'package_recommendation', 'package_comparison', 'vehicle_context'].includes(directIntent.intent)
+    const directIntent = detectDirectAnswerIntent(trimmed);
+    const directVehicleContextKey = directIntent && ['pricing', 'package_recommendation', 'vehicle_context'].includes(directIntent.intent)
       ? await resolveVehicleContext(sessionId, trimmed, session)
       : null;
     const directAnswer = await buildDirectAnswerReply({
@@ -2963,13 +2920,7 @@ const processMessageInternal = async ({
       );
     }
 
-    if (providerFailure) {
-      handoffOffer={eligible:true,reason:'provider_unavailable'};
-      return completeAssistantReply(activeLanguage==='english'
-        ? 'I can’t verify that right now. You can ask Sales to check it with you or try again later.'
-        : 'Hindi ko ma-verify ngayon. Puwede kang magtanong sa Sales o subukan ulit mamaya.',
-        {type:'unavailable',confidence:0});
-    }
+    if (providerFailure) throw providerFailure;
 
     const malformedResponseError = new Error('AI provider returned no usable response');
     malformedResponseError.code = 'GROQ_EMPTY_RESPONSE';
@@ -3045,17 +2996,12 @@ const restoreCompletedChatResult = async (sessionId, clientMessageId) => {
 
 const processMessage = async (options = {}) => {
   const sessionId = String(options.sessionId || '').trim();
-  if(typeof options.message!=='string'|| !options.message.trim() || options.message.length>CHAT_MESSAGE_MAX_LENGTH)
-    throw Object.assign(new Error('Invalid message'),{status:400,code:'INVALID_MESSAGE'});
-  const row=await requireCustomerThread(sessionId,options.user,options.guestKey);
-  await assertAiMessageAllowed(sessionId);
-  options = {...options,version:row.lifecycleVersion||0};
   const clientMessageId = normalizeClientMessageId(options.clientMessageId);
   if (!sessionId || !clientMessageId) {
     return processMessageInternal({ ...options, sessionId, clientMessageId: '' });
   }
 
-  const cacheKey = `${sessionId}:${options.version}:${clientMessageId}`;
+  const cacheKey = `${sessionId}:${clientMessageId}`;
   const cached = chatRequestCache.get(cacheKey);
   if (cached?.result && cached.expiresAt > Date.now()) return cached.result;
   if (cached?.promise) return cached.promise;
@@ -3133,9 +3079,7 @@ export const listConversations = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'Missing guestKey' });
     }
 
-    let conversations = await listConversationsForCustomer({ userId, guestKey, before:req.query.before, limit:31 });
-    const hasMore=conversations.length>30;
-    if(hasMore)conversations=conversations.slice(0,30);
+    let conversations = await listConversationsForCustomer({ userId, guestKey });
 
     if (!conversations.length && legacySessionId) {
       const adopted = await adoptLegacySessionAsConversation({
@@ -3156,7 +3100,7 @@ export const listConversations = async (req, res, next) => {
 
     res.json({
       success: true,
-      conversations: serializedConversations,hasMore,
+      conversations: serializedConversations,
       defaultSalesAgent,
     });
   } catch (error) {
@@ -3187,7 +3131,7 @@ export const createConversation = async (req, res, next) => {
     res.status(201).json({
       success: true,
       conversation: serializeConversation(conversation),
-
+      defaultSalesAgent: await getDefaultSalesAgentProfile(),
       session: buildSessionPayload(session),
       messages: serializeChatMessages([welcomeMessage]),
     });
@@ -3213,7 +3157,12 @@ export const getConversation = async (req, res, next) => {
 
     const session = await getCachedSession(conversationId, req.user, conversation.source);
 
-    const {messages,hasOlder}=await messagePage(conversationId,req.query.before);
+    const messages = await ChatMessage.find({
+      $or: [{ conversationId }, { sessionId: conversationId }],
+    })
+      .sort({ createdAt: 1 })
+      .limit(100)
+      .lean();
 
     chatHistoryCache.set(conversationId, {
       messages: messages
@@ -3232,9 +3181,9 @@ export const getConversation = async (req, res, next) => {
     res.json({
       success: true,
       conversation: payload.conversation,
-
+      defaultSalesAgent: await getDefaultSalesAgentProfile(),
       session: buildSessionPayload(session),
-      messages: payload.messages, hasOlder,
+      messages: payload.messages,
     });
   } catch (error) {
     next(error);
@@ -3251,7 +3200,12 @@ export const startSession = async (req, res, next) => {
 
     const session = await getCachedSession(sessionId, req.user, source);
 
-    const {messages}=await messagePage(sessionId);
+    const messages = await ChatMessage.find({
+      $or: [{ conversationId: sessionId }, { sessionId }],
+    })
+      .sort({ createdAt: 1 })
+      .limit(50)
+      .lean();
     chatHistoryCache.set(sessionId, {
       messages: messages
         .filter((m) => m.sender === 'user' || m.sender === 'assistant')
@@ -3267,8 +3221,7 @@ export const startSession = async (req, res, next) => {
     res.json({
       success: true,
       session: buildSessionPayload(session),
-      messages: (await serializeCustomerChatConversationPayload(
-        await requireCustomerThread(sessionId,req.user,req.body.guestKey),messages)).messages,
+      messages: serializeChatMessages(messages),
     });
   } catch (error) {
     next(error);
@@ -3324,7 +3277,7 @@ export const saveLead = async (req, res, next) => {
       followUp = await processMessage({
         sessionId,
         message: session.pendingMessage,
-        user: req.user, guestKey:req.body?.guestKey,
+        user: req.user,
         allowQuote: true,
         skipUserSave: true,
       });
@@ -3521,7 +3474,7 @@ export const sendMessage = async (req, res, next) => {
       sessionId,
       message,
       clientMessageId,
-      user: req.user, guestKey:req.body?.guestKey,
+      user: req.user,
       context,
     });
     const session = await ChatSession.findOne({ sessionId }).lean();
@@ -3593,10 +3546,9 @@ export const sendMessageStream = async (req, res, next) => {
     const result = await processMessage({
       sessionId,
       message,
-      user: req.user, guestKey:req.body?.guestKey,
+      user: req.user,
       context,
       clientMessageId,
-      onActivity:text=>writeSse(res,'activity',{text}),
       onToken: (text) => {
         sentDelta = true;
         writeSse(res, 'delta', { text });
@@ -3664,10 +3616,10 @@ export const handleSocketMessage = async (io, socket, payload = {}) => {
       sessionId,
       message,
       clientMessageId: normalizeClientMessageId(clientMessageId),
-      user: socket.user, guestKey:payload.guestKey,
+      user: socket.user,
       context,
     });
-    const room = socket.id;
+    const room = sessionId ? `chat:${sessionId}` : socket.id;
 
     io.to(room).emit('chat:response', {
       message: result.reply,
@@ -3699,23 +3651,22 @@ export const handleSocketMessage = async (io, socket, payload = {}) => {
 
 export const handleSocketStreamingMessage = async (io, socket, payload = {}) => {
   const { sessionId, message, context, clientMessageId } = payload;
-  const room = socket.id;
+  const room = sessionId ? `chat:${sessionId}` : socket.id;
   const messageId = createStreamMessageId();
   let sentDelta = false;
 
   const basePayload = { clientMessageId, messageId, sessionId };
 
   try {
-
+    socket.join(room);
     io.to(room).emit('chat:stream:start', basePayload);
 
     const result = await processMessage({
       sessionId,
       message,
-      user: socket.user, guestKey:payload.guestKey,
+      user: socket.user,
       context,
       clientMessageId: normalizeClientMessageId(clientMessageId),
-      onActivity:text=>io.to(room).emit('chat:stream:activity',{...basePayload,text}),
       onToken: (text) => {
         sentDelta = true;
         io.to(room).emit('chat:stream:delta', { ...basePayload, text });

@@ -15,33 +15,6 @@ export const CHAT_CONVERSATION_STATUSES = Object.freeze([
 
 const chatConversationSchema = new mongoose.Schema(
   {
-    writeToken: String,
-    writeUntil: Date,
-    lifecycleVersion: { type: Number, default: 0 },
-    offerDismissedAt: Date,
-    unreadCount: {type:Number,min:0,default:0},
-    reviewStartedAt: Date,
-    salesReadAt: Date,
-    customerReadAt: Date,
-    salesDeliveredAt: Date,
-    customerDeliveredAt: Date,
-    feedback: {
-      rating: { type: Number, min: 1, max: 5 },
-      comment: { type: String, maxlength: 1000 },
-      at: Date,
-      customerId: mongoose.Schema.Types.ObjectId,
-      representativeId: mongoose.Schema.Types.ObjectId,
-    },
-    assignmentHistory: [
-      {
-        action: String,
-        by: mongoose.Schema.Types.ObjectId,
-        from: mongoose.Schema.Types.ObjectId,
-        to: mongoose.Schema.Types.ObjectId,
-        at: Date,
-      },
-    ],
-    generatedSummary: String,
     conversationId: {
       type: String,
       required: true,
@@ -211,10 +184,7 @@ chatConversationSchema.index({ handedOffAt: 1, lastMessageAt: -1 });
 
 chatConversationSchema.plugin(operationalClassificationPlugin, {
   collectionName: 'chat_conversations',
-  label: (conversation) =>
-    conversation.title ||
-    conversation.customerName ||
-    conversation.conversationId,
+  label: (conversation) => conversation.title || conversation.customerName || conversation.conversationId,
 });
 
 export default mongoose.model('ChatConversation', chatConversationSchema);

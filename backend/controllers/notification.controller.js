@@ -165,7 +165,7 @@ export function buildNotificationsQuery(role, userId) {
   if (normalizeToCanonical(role) === 'sales') {
     return {
       $and: [
-        { $or: [getSalesBookingApprovalNotificationQuery(), {type:'chat',recipientUserId:userId}] },
+        getSalesBookingApprovalNotificationQuery(),
         {
           $or: [
             { recipientUserId: userId },

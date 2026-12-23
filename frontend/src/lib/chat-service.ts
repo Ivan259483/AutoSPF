@@ -1,4 +1,3 @@
-import {getChatGuestKey} from './chat-threads';
 import { BACKEND_API_URL, getStoredAuthToken } from './api';
 
 export type ChatRequestStatus =
@@ -36,7 +35,6 @@ export class ChatRequestError extends Error {
 }
 
 interface ChatStreamCallbacks {
-  onActivity?:(text:string)=>void;
   onStart?: () => void;
   onDelta?: (text: string) => void;
   onReset?: () => void;
@@ -184,7 +182,7 @@ const requestStreamOnce = async (
     const response = await fetch(`${BACKEND_API_URL}/chat/message/stream`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({guestKey:getChatGuestKey(),
+      body: JSON.stringify({
         conversationId: input.conversationId,
         sessionId: input.conversationId,
         message: input.message,
@@ -216,7 +214,6 @@ const requestStreamOnce = async (
         const block = buffer.slice(0, boundary).trim();
         buffer = buffer.slice(boundary + 2);
         const parsed = parseSseBlock(block);
-        if(parsed?.event==='activity')input.onActivity?.(parsed.data.text);
         if (parsed?.event === 'start') input.onStart?.();
         if (parsed?.event === 'delta') input.onDelta?.(parsed.data?.text || '');
         if (parsed?.event === 'done') {

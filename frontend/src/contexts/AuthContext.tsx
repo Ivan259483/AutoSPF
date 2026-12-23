@@ -104,7 +104,6 @@ function clearSessionCache(): void {
 
 /** Wipe JWT + backend profile caches (shared by logout and account switch on /login). */
 function clearAuthStorage(): void {
-    for (const key of ['autospf_chat_guest_key','autospf_chat_session','autospf_active_conversation','autospf_chat_lead']) localStorage.removeItem(key);
     clearSessionCache();
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(BACKEND_USER_KEY);

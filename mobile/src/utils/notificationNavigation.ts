@@ -31,9 +31,6 @@ export function getNotificationRoute(payload: Payload): NotificationRoute {
   const event = stringValue(payload.event || payload.type || metadata.kind).toLowerCase();
   const actionType = stringValue(payload.actionType || metadata.actionType).toLowerCase();
   const entityId = getNotificationEntityId(payload);
-  if ((actionType==='chat'||event==='chat'||metadata.kind==='concierge') && entityId) {
-    return {pathname:'/(screens)/ai-chat',params:{conversationId:entityId}};
-  }
   const link = stringValue(payload.link || payload.action?.link).toLowerCase();
 
   if (

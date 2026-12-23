@@ -3,11 +3,11 @@
  *
  * Session strategy:
  *   - Session ID persists per user/device so language and context memory survive app restarts
- *   - Server verifies thread ownership before the persisted ID can be reused
+ *   - Session ID is prefixed with the user's auth token to keep it private per-account
  *   - Logout clears the stored chat session
  *
  * Endpoints:
- *   POST /chat/conversations → start session
+ *   POST /chat/session   → start session
  *   POST /chat/message   → send user message, get AI reply
  *   POST /chat/lead      → save name + phone for guest quotes
  *   POST /chat/handoff   → request a human agent
@@ -17,6 +17,7 @@ import { apiClient } from '@/services/api/client';
 import * as Crypto from 'expo-crypto';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getSharedSocket } from '@/hooks/useRealtimeSync';
+import { authStorage } from '@/services/storage/authStorage';
 
 const CHAT_SESSION_STORAGE_KEY = '@autospf_chat_session_id';
 const CHAT_GUEST_KEY_STORAGE_KEY = '@autospf_chat_guest_key';
@@ -25,9 +26,37 @@ const CHAT_GUEST_KEY_STORAGE_KEY = '@autospf_chat_guest_key';
 let _sessionId: string | null = null;
 let _guestKey: string | null = null;
 
-let sessionEpoch = 0;
+async function getSessionPrefix(): Promise<string> {
+  let prefix = 'guest';
+  try {
+    const token = await authStorage.getToken();
+    if (token) {
+      prefix = token.substring(0, 8).replace(/[^a-zA-Z0-9]/g, 'x');
+    }
+  } catch (_) {}
+  return prefix;
+}
+
+async function buildSessionId(prefix: string): Promise<string> {
+  return `${prefix}_${Crypto.randomUUID()}`;
+}
+
+function storedSessionMatchesPrefix(sessionId: string | null, prefix: string): sessionId is string {
+  return Boolean(sessionId && sessionId.startsWith(`${prefix}_`));
+}
+
 async function getSessionId(): Promise<string> {
-  if (!_sessionId) throw new Error('Open a conversation first.');
+  if (_sessionId) return _sessionId;
+
+  const prefix = await getSessionPrefix();
+  const stored = await AsyncStorage.getItem(CHAT_SESSION_STORAGE_KEY);
+  if (storedSessionMatchesPrefix(stored, prefix)) {
+    _sessionId = stored;
+    return _sessionId;
+  }
+
+  _sessionId = await buildSessionId(prefix);
+  await AsyncStorage.setItem(CHAT_SESSION_STORAGE_KEY, _sessionId);
   return _sessionId;
 }
 
@@ -52,19 +81,10 @@ export type SalesHandoffStatus =
   | 'ai_handling'
   | 'needs_sales'
   | 'in_conversation'
-  | 'waiting_customer'
-  | 'booking_created'
-  | 'unknown'
   | 'resolved'
   | 'converted';
 
 export interface ChatMessageRecord {
-  senderId?: string;
-  senderName?: string;
-  senderAvatarUrl?: string;
-  helpful?: boolean;
-  clientMessageId?: string;
-  handoffOffer?: { eligible: boolean };
   id: string;
   sender: 'user' | 'assistant' | 'sales' | 'system';
   message: string;
@@ -73,27 +93,7 @@ export interface ChatMessageRecord {
   metadata?: Record<string, any>;
 }
 
-export interface ChatPreview {
-  conversationId: string;
-  title: string;
-  lastMessagePreview: string;
-  unreadForCustomer?: boolean;
-  lastMessageAt?: string;
-  status: SalesHandoffStatus;
-  assignedSalesName?: string;
-}
-export interface ChatDetails {
-  assignedSalesUser?: { name: string; avatarUrl?: string };
-  salesReadAt?: string;
-  salesDeliveredAt?: string;
-  handedOffAt?: string;
-  hasFeedback?: boolean;
-  reviewStartedAt?: string;
-  offerDismissedAt?: string;
-  hasOlder?: boolean;
-  unreadForCustomer?: boolean;
-}
-export interface ChatSessionResponse extends ChatDetails {
+export interface ChatSessionResponse {
   sessionId: string;
   conversationId: string;
   status: SalesHandoffStatus;
@@ -119,7 +119,7 @@ export interface ChatSessionResponse extends ChatDetails {
       email?: string;
       phone?: string;
     };
-    missingRequiredFields?: ('first_name' | 'last_name' | 'phone' | 'email')[];
+    missingRequiredFields?: Array<'first_name' | 'last_name' | 'phone' | 'email'>;
     nextRequiredField?: 'first_name' | 'last_name' | 'phone' | 'email' | null;
     lastError?: string;
     lastSuccessfulStep?: 'firstName' | 'lastName' | 'email' | 'phone' | '';
@@ -146,7 +146,7 @@ export interface ChatSendResponse {
   } | null;
 }
 
-export interface SalesConversationResponse extends ChatDetails {
+export interface SalesConversationResponse {
   conversationId: string;
   status: SalesHandoffStatus;
   messages: ChatMessageRecord[];
@@ -154,8 +154,6 @@ export interface SalesConversationResponse extends ChatDetails {
 }
 
 export interface ChatStreamHandlers {
-  clientMessageId?: string;
-  onActivity?: (text: string) => void;
   onStart?: (payload: { clientMessageId: string; messageId?: string }) => void;
   onDelta?: (text: string) => void;
 }
@@ -170,38 +168,34 @@ export const chatbotService = {
     return getGuestKey();
   },
 
-  async list(before?: string): Promise<{ rows: ChatPreview[]; more: boolean }> {
-    const { data } = await apiClient.get('/chat/conversations', {
-      params: { guestKey: await getGuestKey(), before },
-    });
-    return { rows: data.conversations, more: !!data.hasMore };
-  },
-
-  async startSession(source = 'mobile', requested?: string): Promise<ChatSessionResponse> {
-    const epoch = sessionEpoch;
+  /** Start or resume the durable chat session */
+  async startSession(source = 'mobile'): Promise<ChatSessionResponse> {
+    let sessionId = await getSessionId();
     const guestKey = await getGuestKey();
-    let sessionId = requested || _sessionId || (await AsyncStorage.getItem(CHAT_SESSION_STORAGE_KEY));
-    if (!requested && !_sessionId) {
-      const { rows: threads } = await this.list();
-      sessionId =
-        threads.find((row) => row.conversationId === sessionId)?.conversationId ||
-        threads[0]?.conversationId;
+    let data: any;
+
+    try {
+      const response = await apiClient.get(
+        `/chat/conversations/${sessionId}`,
+        {
+          params: { guestKey },
+          meta: { suppressExpectedErrorLog: true },
+        } as any,
+      );
+      data = response.data;
+    } catch (error: any) {
+      if (error?.response?.status !== 404) throw error;
+      const legacyResponse = await apiClient.post('/chat/session', {
+        sessionId,
+        source,
+      });
+      data = legacyResponse.data;
     }
-    if (epoch !== sessionEpoch) throw new Error('Session ended');
-    if (!sessionId) return this.startNewConversation(source);
-    if (!/^[a-z0-9_-]{1,180}$/i.test(sessionId)) throw new Error('Invalid conversation');
-    const { data } = await apiClient.get('/chat/conversations/' + encodeURIComponent(sessionId), {
-      params: { guestKey },
-    });
-    if (epoch !== sessionEpoch || data.conversation?.conversationId !== sessionId)
-      throw new Error('Conversation unavailable');
-    await setSessionId(sessionId);
+
     return {
-      ...data.conversation,
-      hasOlder: data.hasOlder,
       sessionId: data.session?.sessionId || sessionId,
       conversationId: data.conversation?.conversationId || sessionId,
-      status: data.conversation?.status || 'unknown',
+      status: data.conversation?.status || 'ai_handling',
       leadName: data.session?.leadName,
       leadPhone: data.session?.leadPhone,
       preferredLanguage: data.session?.preferredLanguage,
@@ -216,33 +210,35 @@ export const chatbotService = {
       lastProtectionGoal: data.session?.lastProtectionGoal,
       conversationContinuityScore: data.session?.conversationContinuityScore,
       onboarding: data.session?.onboarding || null,
-      messages: data.messages || [],
+      messages: (data.messages || []).map((m: any) => ({
+        id: m.id || m._id || String(Math.random()),
+        sender: m.sender,
+        message: m.message,
+        createdAt: m.createdAt,
+        metadata: m.metadata,
+      })),
     };
   },
 
   async startNewConversation(source = 'mobile'): Promise<ChatSessionResponse> {
     const guestKey = await getGuestKey();
-    const epoch = sessionEpoch;
     const response = await apiClient.post('/chat/conversations', {
       guestKey,
       source,
     });
     const conversationId = response.data?.conversation?.conversationId;
-    if (epoch !== sessionEpoch) throw new Error('Session ended');
     if (!conversationId) throw new Error('Missing conversationId');
-    return this.startSession(source, conversationId);
+    await setSessionId(conversationId);
+    return this.startSession(source);
   },
 
   /** Send a message and receive an AI reply */
-  async sendMessage(message: string, context?: any, clientMessageId?: string): Promise<ChatSendResponse> {
+  async sendMessage(message: string, context?: any): Promise<ChatSendResponse> {
     const sessionId = await getSessionId();
-    const response = await apiClient.post<{ success: boolean } & ChatSendResponse>('/chat/message', {
-      sessionId,
-      message,
-      context,
-      clientMessageId,
-      guestKey: await getGuestKey(),
-    });
+    const response = await apiClient.post<{ success: boolean } & ChatSendResponse>(
+      '/chat/message',
+      { sessionId, message, context }
+    );
 
     return {
       reply: response.data.reply || 'Sorry, I could not process your message.',
@@ -258,13 +254,11 @@ export const chatbotService = {
   async sendMessageStream(
     message: string,
     context?: any,
-    handlers: ChatStreamHandlers = {},
+    handlers: ChatStreamHandlers = {}
   ): Promise<ChatSendResponse> {
     const sessionId = await getSessionId();
     const socket = await getSharedSocket();
-    const guestKey = await getGuestKey();
-    const clientMessageId =
-      handlers.clientMessageId || `mobile-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const clientMessageId = `mobile-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
     return new Promise((resolve, reject) => {
       let started = false;
@@ -282,7 +276,6 @@ export const chatbotService = {
       const cleanup = () => {
         clearTimeout(startTimeout);
         clearTimeout(timeout);
-        socket.off('chat:stream:activity', activity);
         socket.off('chat:stream:start', onStart);
         socket.off('chat:stream:delta', onDelta);
         socket.off('chat:stream:done', onDone);
@@ -317,19 +310,15 @@ export const chatbotService = {
       const onError = (payload: any) => {
         if (!matches(payload)) return;
         cleanup();
-        reject(Object.assign(new Error(payload.message || 'Chat stream failed.'), { code: payload.code }));
+        reject(new Error(payload.message || 'Chat stream failed.'));
       };
 
-      const activity = (event: { clientMessageId: string; text: string }) => {
-        if (matches(event)) handlers.onActivity?.(event.text);
-      };
-      socket.on('chat:stream:activity', activity);
       socket.on('chat:stream:start', onStart);
       socket.on('chat:stream:delta', onDelta);
       socket.on('chat:stream:done', onDone);
       socket.on('chat:stream:error', onError);
-
-      socket.emit('chat:message:stream', { sessionId, message, context, clientMessageId, guestKey });
+      socket.emit('join_room', `chat:${sessionId}`);
+      socket.emit('chat:message:stream', { sessionId, message, context, clientMessageId });
     });
   },
 
@@ -338,7 +327,7 @@ export const chatbotService = {
     const sessionId = await getSessionId();
     const response = await apiClient.post<{ success: boolean; reply?: string; action?: any }>(
       '/chat/lead',
-      { sessionId, name, phone, guestKey: await getGuestKey() },
+      { sessionId, name, phone }
     );
     return {
       reply: response.data.reply,
@@ -368,111 +357,54 @@ export const chatbotService = {
     });
     return {
       conversationId: response.data.conversation.conversationId,
-      ...response.data.conversation,
-      hasOlder: response.data.hasOlder,
       status: response.data.conversation.status,
       unreadForCustomer: response.data.conversation.unreadForCustomer,
-      messages: response.data.messages || [],
+      messages: (response.data.messages || []).map((m: any) => ({
+        id: m.id || m._id || String(Math.random()),
+        sender: m.sender,
+        message: m.message,
+        createdAt: m.createdAt,
+        metadata: m.metadata,
+      })),
     };
   },
 
-  async getSalesConversation(before?: string): Promise<SalesConversationResponse> {
+  async getSalesConversation(): Promise<SalesConversationResponse> {
     const conversationId = await getSessionId();
     const guestKey = await getGuestKey();
-    const response = await apiClient.get(`/chat/conversations/${conversationId}/messages`, {
-      params: { guestKey, before },
-    });
+    const response = await apiClient.get(
+      `/chat/conversations/${conversationId}/messages`,
+      { params: { guestKey } },
+    );
     return {
       conversationId,
-      ...response.data.conversation,
-      hasOlder: response.data.hasOlder,
       status: response.data.conversation.status,
       unreadForCustomer: response.data.conversation.unreadForCustomer,
-      messages: response.data.messages || [],
+      messages: (response.data.messages || []).map((m: any) => ({
+        id: m.id || m._id || String(Math.random()),
+        sender: m.sender,
+        message: m.message,
+        createdAt: m.createdAt,
+        metadata: m.metadata,
+      })),
     };
   },
 
-  async sendCustomerMessage(message: string, clientMessageId?: string): Promise<SalesConversationResponse> {
+  async sendCustomerMessage(message: string): Promise<SalesConversationResponse> {
     const conversationId = await getSessionId();
     const guestKey = await getGuestKey();
     await apiClient.post(`/chat/conversations/${conversationId}/messages`, {
       guestKey,
       senderType: 'customer',
-      clientMessageId,
       message,
     });
     return this.getSalesConversation();
   },
 
-  async lifecycle(action: string, params: Record<string, unknown> = {}) {
-    const base = '/chat/conversations/' + (await getSessionId());
-    const body = { guestKey: await getGuestKey(), ...params };
-    if (action === 'vote') await apiClient.patch(base + '/messages/' + params.id + '/vote', body);
-    else await apiClient.post(base + '/actions/' + action, body);
-    return this.getSalesConversation();
-  },
-
-  async subscribe(
-    id: string,
-    refresh: () => void,
-    typing: (v: boolean) => void,
-    online: (v: boolean) => void,
-  ) {
-    const guestKey = await getGuestKey();
-    const socket = await getSharedSocket();
-    let timeout: ReturnType<typeof setTimeout>;
-    let last = 0;
-    const subscribe = () => socket.emit('chat:subscribe', { conversationId: id, guestKey });
-    const connect = () => {
-      online(true);
-      subscribe();
-      refresh();
-    };
-    const disconnect = () => {
-      online(false);
-      typing(false);
-    };
-    const changed = (data: { conversationId: string; event: string }) => {
-      if (data.conversationId !== id || data.event === 'summary') return;
-      if (['sales', 'transfer', 'cancel', 'resolved'].includes(data.event)) typing(false);
-      refresh();
-    };
-    const onTyping = (data: { conversationId: string; sender: string; active: boolean }) => {
-      if (data.conversationId !== id || data.sender !== 'sales') return;
-      typing(data.active);
-      clearTimeout(timeout);
-      timeout = setTimeout(() => typing(false), 3500);
-    };
-    socket
-      .on('connect', connect)
-      .on('disconnect', disconnect)
-      .on('chat:typing', onTyping)
-      .on('chat:changed', changed);
-    online(socket.connected);
-    if (socket.connected) subscribe();
-    return {
-      signal(value: string) {
-        if (value && Date.now() - last < 1200) return;
-        last = Date.now();
-        socket.volatile.emit('chat:typing', { conversationId: id, guestKey, active: !!value });
-      },
-      close() {
-        clearTimeout(timeout);
-        socket
-          .off('connect', connect)
-          .off('disconnect', disconnect)
-          .off('chat:typing', onTyping)
-          .off('chat:changed', changed);
-        if (socket.connected) socket.emit('chat:unsubscribe', id);
-      },
-    };
-  },
-  async markCustomerRead(messageId?: string, deliveredOnly = false): Promise<void> {
+  async markCustomerRead(): Promise<void> {
     const conversationId = await getSessionId();
     const guestKey = await getGuestKey();
     await apiClient.patch(`/chat/conversations/${conversationId}/read`, {
-      messageId,
-      deliveredOnly,
       guestKey,
     });
   },
@@ -482,9 +414,11 @@ export const chatbotService = {
    * Both in-memory identifiers and their durable copies are account-bound.
    */
   async clearSession(): Promise<void> {
-    sessionEpoch++;
     _sessionId = null;
     _guestKey = null;
-    await AsyncStorage.multiRemove([CHAT_SESSION_STORAGE_KEY, CHAT_GUEST_KEY_STORAGE_KEY]);
+    await AsyncStorage.multiRemove([
+      CHAT_SESSION_STORAGE_KEY,
+      CHAT_GUEST_KEY_STORAGE_KEY,
+    ]);
   },
 };

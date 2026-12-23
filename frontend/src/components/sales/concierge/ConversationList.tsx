@@ -5,8 +5,6 @@ import type { ConciergeConversation } from './conciergeTypes';
 export type ConversationFilter =
   | 'All'
   | 'Needs Sales'
-  | 'Unread'
-  | 'Active'
   | 'Unassigned'
   | 'Mine'
   | 'Waiting'
@@ -26,8 +24,6 @@ type Props = {
 const FILTERS: ConversationFilter[] = [
   'All',
   'Needs Sales',
-  'Unread',
-  'Active',
   'Unassigned',
   'Mine',
   'Waiting',
@@ -60,8 +56,12 @@ export default function ConversationList({
             <ArrowLeft size={18} />
           </button>
           <div className="min-w-0">
-            <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-blue-600">Sales</p>
-            <h1 className="truncate text-lg font-bold tracking-tight text-slate-950">Concierge Inbox</h1>
+            <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-blue-600">
+              Sales
+            </p>
+            <h1 className="truncate text-lg font-bold tracking-tight text-slate-950">
+              Concierge Inbox
+            </h1>
           </div>
         </div>
         <label className="relative mt-4 block">
@@ -88,7 +88,7 @@ export default function ConversationList({
               type="button"
               onClick={() => onFilterChange(item)}
               aria-pressed={filter === item}
-              className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold ${filter === item ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}
+              className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold ${filter === item ? 'border-blue-600 bg-blue-600 text-white' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}
             >
               {item}
             </button>
@@ -101,7 +101,9 @@ export default function ConversationList({
           <span className="flex h-11 w-11 items-center justify-center rounded-full bg-slate-100 text-slate-400">
             <Search size={18} />
           </span>
-          <p className="mt-4 text-sm font-bold text-slate-800">No matching conversations</p>
+          <p className="mt-4 text-sm font-bold text-slate-800">
+            No matching conversations
+          </p>
           <p className="mt-1 max-w-xs text-xs leading-5 text-slate-500">
             Try another search or lifecycle filter.
           </p>
@@ -117,7 +119,7 @@ export default function ConversationList({
                 type="button"
                 onClick={() => onSelect(conversation.id)}
                 aria-pressed={selected}
-                className={`relative block w-full border-b border-slate-100 px-5 py-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500/30 ${selected ? 'bg-orange-50/70 before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-orange-600' : 'bg-white hover:bg-slate-50/80'}`}
+                className={`relative block w-full border-b border-slate-100 px-5 py-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500/30 ${selected ? 'bg-blue-50/80 before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-blue-600' : 'bg-white hover:bg-slate-50/80'}`}
               >
                 <div className="flex min-w-0 items-start gap-3">
                   <span
@@ -126,11 +128,9 @@ export default function ConversationList({
                     {conversation.initials}
                     {conversation.unread ? (
                       <span
-                        className="absolute -right-0.5 -top-0.5 min-w-4 px-1 rounded-full bg-orange-700 text-[10px] text-white ring-2 ring-white"
+                        className="absolute -right-0.5 -top-0.5 h-3 w-3 rounded-full bg-blue-600 ring-2 ring-white"
                         aria-label="Unread customer message"
-                      >
-                        {conversation.unreadCount || 1}
-                      </span>
+                      />
                     ) : null}
                   </span>
                   <span className="min-w-0 flex-1">
@@ -145,12 +145,7 @@ export default function ConversationList({
                         title={conversation.lastActivityLabel}
                         className="shrink-0 text-[10px] font-medium text-slate-400"
                       >
-                        {conversation.status === 'Needs Sales' && conversation.handedOffAt
-                          ? Math.max(
-                              0,
-                              Math.floor((Date.now() - Date.parse(conversation.handedOffAt)) / 60000),
-                            ) + ' min waiting'
-                          : conversation.time}
+                        {conversation.time}
                       </time>
                     </span>
                     <span
@@ -159,7 +154,10 @@ export default function ConversationList({
                       {conversation.lastMessagePreview}
                     </span>
                     <span className="mt-2 flex min-w-0 items-center gap-2">
-                      <ConversationStatusBadge status={conversation.status} compact />
+                      <ConversationStatusBadge
+                        status={conversation.status}
+                        compact
+                      />
                       <span className="inline-flex min-w-0 items-center gap-1 truncate text-[10px] font-medium text-slate-400">
                         <UserRound size={10} />
                         {assignment}

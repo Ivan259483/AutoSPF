@@ -26,7 +26,9 @@ type Props = {
 };
 
 const displayCustomerId = (customerId: string) =>
-  customerId.startsWith('GUEST-') ? customerId : `CUS-${customerId.slice(-6).toUpperCase()}`;
+  customerId.startsWith('GUEST-')
+    ? customerId
+    : `CUS-${customerId.slice(-6).toUpperCase()}`;
 
 export default function CustomerContextPanel({
   conversation,
@@ -43,7 +45,9 @@ export default function CustomerContextPanel({
           <span className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-slate-100 text-slate-400">
             <MessageSquareText size={19} />
           </span>
-          <p className="mt-3 text-sm font-semibold text-slate-700">Customer context will appear here</p>
+          <p className="mt-3 text-sm font-semibold text-slate-700">
+            Customer context will appear here
+          </p>
         </div>
       </aside>
     );
@@ -93,8 +97,13 @@ export default function CustomerContextPanel({
           {conversation.initials}
         </span>
         <div className="min-w-0">
-          <h2 className="truncate text-sm font-bold text-slate-900">{conversation.customerName}</h2>
-          <p className="mt-0.5 truncate text-[11px] text-slate-500" title={conversation.customerId}>
+          <h2 className="truncate text-sm font-bold text-slate-900">
+            {conversation.customerName}
+          </h2>
+          <p
+            className="mt-0.5 truncate text-[11px] text-slate-500"
+            title={conversation.customerId}
+          >
             {customerId}
           </p>
         </div>
@@ -103,15 +112,22 @@ export default function CustomerContextPanel({
       <div className="scrollbar-thin flex-1 overflow-y-auto px-5 py-5">
         <div className="space-y-3">
           {details.map((detail) => (
-            <div key={detail.label} className="grid grid-cols-[18px_88px_minmax(0,1fr)] items-start gap-2">
+            <div
+              key={detail.label}
+              className="grid grid-cols-[18px_88px_minmax(0,1fr)] items-start gap-2"
+            >
               <detail.icon size={14} className="mt-0.5 text-slate-400" />
-              <span className="text-[11px] font-medium text-slate-500">{detail.label}</span>
+              <span className="text-[11px] font-medium text-slate-500">
+                {detail.label}
+              </span>
               <span className="flex min-w-0 flex-wrap items-center gap-1.5 break-words text-[11px] font-semibold leading-5 text-slate-800">
                 <span>{detail.value}</span>
                 {detail.fullValue ? (
                   <button
                     type="button"
-                    onClick={() => void navigator.clipboard?.writeText(detail.fullValue)}
+                    onClick={() =>
+                      void navigator.clipboard?.writeText(detail.fullValue)
+                    }
                     className="inline-flex h-5 w-5 items-center justify-center rounded text-slate-400 hover:bg-slate-100 hover:text-slate-700"
                     aria-label={`Copy full customer ID ${detail.fullValue}`}
                   >
@@ -137,45 +153,27 @@ export default function CustomerContextPanel({
           <div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50 p-3">
             <div className="flex items-center gap-2 text-emerald-700">
               <CalendarCheck2 size={15} />
-              <p className="text-[10px] font-bold uppercase tracking-wide">Booking created</p>
+              <p className="text-[10px] font-bold uppercase tracking-wide">
+                Booking created
+              </p>
             </div>
             <p className="mt-1.5 text-sm font-bold text-emerald-950">
-              {conversation.linkedBookingReference || conversation.linkedBookingId}
+              {conversation.linkedBookingReference ||
+                conversation.linkedBookingId}
             </p>
           </div>
         ) : null}
 
         <div className="my-5 h-px bg-slate-200" />
-        {conversation.feedback?.rating && (
-          <section className="break-words rounded-xl bg-orange-50 p-4 text-sm">
-            <strong>Customer feedback · {conversation.feedback.rating}/5</strong>
-            <p>{conversation.feedback.comment}</p>
-          </section>
-        )}
-        {!!conversation.recentBookings?.length && (
-          <section className="p-3 text-xs text-slate-700">
-            <h3 className="font-semibold">Recent bookings and payment references</h3>
-            {conversation.recentBookings.map((order, i) => (
-              <p className="mt-2 break-words" key={order.bookingReference || i}>
-                {[
-                  order.bookingDate,
-                  order.bookingReference,
-                  order.status,
-                  order.invoiceId,
-                  order.paymentStatus,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </p>
-            ))}
-          </section>
-        )}
         <AiHandoffSummary conversation={conversation} />
         <div className="my-5 h-px bg-slate-200" />
 
         <section aria-labelledby="concierge-notes-heading">
           <div className="flex items-center justify-between">
-            <h3 id="concierge-notes-heading" className="text-sm font-bold text-slate-800">
+            <h3
+              id="concierge-notes-heading"
+              className="text-sm font-bold text-slate-800"
+            >
               Internal notes
             </h3>
             <span className="text-[10px] font-medium text-slate-400">
@@ -214,14 +212,22 @@ export default function CustomerContextPanel({
               conversation.internalNotes.map((note) => (
                 <article key={note.id} className="py-3">
                   <div className="flex items-center justify-between gap-2">
-                    <p className="truncate text-xs font-bold text-slate-800">{note.author}</p>
-                    <time className="shrink-0 text-[10px] text-slate-400">{note.time}</time>
+                    <p className="truncate text-xs font-bold text-slate-800">
+                      {note.author}
+                    </p>
+                    <time className="shrink-0 text-[10px] text-slate-400">
+                      {note.time}
+                    </time>
                   </div>
-                  <p className="mt-1 text-xs leading-5 text-slate-600">{note.text}</p>
+                  <p className="mt-1 text-xs leading-5 text-slate-600">
+                    {note.text}
+                  </p>
                 </article>
               ))
             ) : (
-              <p className="py-4 text-center text-xs text-slate-400">No internal notes yet.</p>
+              <p className="py-4 text-center text-xs text-slate-400">
+                No internal notes yet.
+              </p>
             )}
           </div>
         </section>
