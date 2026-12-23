@@ -55,6 +55,8 @@ type ApiConversation = {
   selectedVehicleType?: string;
   offeredSchedule?: { date: string; time: string }[];
   source?: string;
+  vehicleId?: string;
+  copilot?: ConciergeConversation['copilot'];
   status: ApiConversationStatus;
   assignedSalesId?: string | null;
   assignedSalesName?: string;
@@ -64,6 +66,9 @@ type ApiConversation = {
   lastCustomerMessageAt?: string;
   handedOffAt?: string;
   salesJoinedAt?: string;
+  firstSalesReplyAt?: string | null;
+  lastSalesMessageAt?: string | null;
+  hasHumanReply?: boolean;
   createdAt?: string;
   unreadForSales?: boolean;
   aiSummary?: string;
@@ -192,7 +197,9 @@ export const mapConciergeConversation = (
     selectedVehicleType: conversation.selectedVehicleType || '',
     offeredSchedule: conversation.offeredSchedule || [],
     status: STATUS_LABELS[conversation.status] || 'Needs Sales',
-    source: 'AI Chatbot',
+    source: conversation.source==='mobile'?'Mobile':conversation.source==='web'?'Web':'AI Chatbot',
+    vehicleId:conversation.vehicleId,
+    copilot:conversation.copilot,
     lastMessagePreview: conversation.lastMessagePreview || conversation.lastMessage || 'No messages yet',
     time: lastActivity,
     lastActivityLabel: `Last activity ${lastActivity.toLowerCase()}`,
@@ -212,6 +219,13 @@ export const mapConciergeConversation = (
     lastCustomerMessageAt: conversation.lastCustomerMessageAt,
     handedOffAt: conversation.handedOffAt,
     salesJoinedAt: conversation.salesJoinedAt,
+    firstSalesReplyAt: conversation.firstSalesReplyAt ?? null,
+    lastSalesMessageAt: conversation.lastSalesMessageAt ?? null,
+    hasHumanReply: Boolean(
+      conversation.hasHumanReply ||
+        conversation.firstSalesReplyAt ||
+        conversation.lastSalesMessageAt,
+    ),
     unread: Boolean(conversation.unreadForSales),
     handoffNote: 'Chat was escalated from AutoSPF+ AI to Sales.',
     aiSummary:
@@ -324,7 +338,7 @@ export const conciergeApi = {
   },
 
   async markRead(conversationId: string, messageId: string, deliveredOnly = false): Promise<void> {
-    await api.patch(`/chat/sales/conversations/${conversationId}/read`, { messageId, deliveredOnly });
+    await api.patch(`/chat/sales/conversations/${conversationId}/read`, { messageId, deliveredOnly }, {meta:{suppressErrorToast:true}} as any);
   },
 
   async linkBooking(conversationId: string, bookingId: string): Promise<ConciergeConversation> {

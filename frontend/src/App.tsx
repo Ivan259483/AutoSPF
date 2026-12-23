@@ -47,7 +47,11 @@ function ChatLauncher({ onClick }: { onClick: () => void }) {
 }
 
 function DeferredPublicChat() {
-    const [requested, setRequested] = useState(false);
+    const [requested, setRequested] = useState(
+        () =>
+            typeof window !== 'undefined' &&
+            new URLSearchParams(window.location.search).has('conversation'),
+    );
 
     if (!requested) return <ChatLauncher onClick={() => setRequested(true)} />;
 

@@ -231,7 +231,7 @@ function InnerLayout() {
             animation: 'ios_from_right',
             presentation: 'card',
             gestureEnabled: true,
-            contentStyle: { backgroundColor: '#050506' },
+            contentStyle: { backgroundColor: '#FFFFFF' },
           }}
         />
       </Stack>

@@ -1182,31 +1182,6 @@ export async function reserveBookingSlot(
   if (!availability.ok) return availability;
 
   let dailyCounter = null;
-  if (!preserveDailyCapacity) {
-    const dailyCapacity = Math.max(0, Number(availability.dailyCapacity || 0));
-    await syncBookingDailyCounter(availability.date, { excludeOrderId });
-    dailyCounter = await BookingSlotCounter.findOneAndUpdate(
-      {
-        ...buildDailyCapacityCounterKey(availability.date),
-        count: { $lt: dailyCapacity },
-      },
-      {
-        $inc: { count: 1 },
-        $set: { updatedAt: new Date() },
-      },
-      { new: true }
-    ).lean();
-
-    if (!dailyCounter) {
-      return {
-        ok: false,
-        errorCode: 'DATE_FULL',
-        message: 'The daily booking capacity for this date has been reached.',
-        error: 'The daily booking capacity for this date has been reached.',
-      };
-    }
-  }
-
   let counter = null;
   try {
     await syncBookingSlotCounter(availability.date, availability.time, { excludeOrderId });
@@ -1225,13 +1200,40 @@ export async function reserveBookingSlot(
     ).lean();
 
     if (!counter) {
-      if (dailyCounter) await releaseDailyBookingCapacity(availability.date);
       return {
         ok: false,
         errorCode: 'SLOT_FULL',
         message: 'This time slot is no longer available. Please choose another available schedule.',
         error: 'This time slot is no longer available. Please choose another available schedule.',
       };
+    }
+
+    // Only the winner for this time can consume a place in the daily limit.
+    if (!preserveDailyCapacity) {
+      const dailyCapacity = Math.max(0, Number(availability.dailyCapacity || 0));
+      await syncBookingDailyCounter(availability.date, { excludeOrderId });
+      dailyCounter = await BookingSlotCounter.findOneAndUpdate(
+        {
+          ...buildDailyCapacityCounterKey(availability.date),
+          count: { $lt: dailyCapacity },
+        },
+        {
+          $inc: { count: 1 },
+          $set: { updatedAt: new Date() },
+        },
+        { new: true }
+      ).lean();
+
+      if (!dailyCounter) {
+        await releaseBookingSlot(availability.date, availability.time, { releaseDaily: false });
+        counter = null;
+        return {
+          ok: false,
+          errorCode: 'DATE_FULL',
+          message: 'The daily booking capacity for this date has been reached.',
+          error: 'The daily booking capacity for this date has been reached.',
+        };
+      }
     }
 
     // Re-read the canonical Admin schedule after both atomic increments. If an

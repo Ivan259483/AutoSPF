@@ -83,7 +83,17 @@ export interface ChatPreview {
   assignedSalesName?: string;
 }
 export interface ChatDetails {
+  status?: SalesHandoffStatus;
   staffConnected?: boolean;
+  shopHours?: {
+    configured: boolean;
+    isOpenNow: boolean;
+    summary: string;
+  } | null;
+  hasHumanReply?: boolean;
+  linkedBookingId?: string | null;
+  linkedBookingReference?: string;
+  resolutionReason?: string;
   assignedSalesUser?: { name: string; avatarUrl?: string };
   salesReadAt?: string;
   salesDeliveredAt?: string;

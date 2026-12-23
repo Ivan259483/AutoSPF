@@ -12,6 +12,8 @@ import Notification from '../models/notification.model.js';
 import User from '../models/user.model.js';
 import Vehicle from '../models/vehicle.model.js';
 import Order from '../models/order.model.js';
+import { salesCopilot, publishedOption } from './salesCopilot.service.js';
+import { validateSlotAvailability } from './slot.service.js';
 import Service from '../models/service.model.js';
 import {
   decrypt,
@@ -127,13 +129,33 @@ export const assertAiMessageAllowed = async (conversationId) => {
   return conversation;
 };
 
+const resolveUserPhone = (user = {}, fallback = '') => {
+  const candidates = [
+    user?.phone,
+    user?.phoneNumber,
+    user?.contactNumber,
+    user?.mobileNumber,
+    user?.contactNo,
+    fallback,
+  ];
+  for (const raw of candidates) {
+    const value = looksLikeEncryptedValue(clean(raw)) ? decryptPhone(raw) : clean(raw);
+    if (!value) continue;
+    const validated = validateChatRegistrationPhone(value);
+    return validated.ok ? validated.value : value;
+  }
+  return '';
+};
+
 const getCustomerSnapshot = async ({ userId, session, body = {} }) => {
   if (userId) {
-    const user = await User.findById(userId).select('name email phone').exec();
+    const user = await User.findById(userId)
+      .select('name email phone phoneNumber contactNumber mobileNumber contactNo')
+      .exec();
     return {
       customerName: clean(user?.name) || 'Customer',
-      customerEmail: clean(user?.email),
-      customerPhone: clean(user?.phone),
+      customerEmail: clean(user?.email || session?.leadEmail),
+      customerPhone: resolveUserPhone(user, session?.leadPhone),
     };
   }
 
@@ -274,6 +296,9 @@ export const serializeSalesConversation = (conversation = {}) => ({
     : [],
   handedOffAt: conversation.handedOffAt || null,
   salesJoinedAt: conversation.salesJoinedAt || null,
+  firstSalesReplyAt: conversation.firstSalesReplyAt || null,
+  lastSalesMessageAt: conversation.lastSalesMessageAt || null,
+  hasHumanReply: Boolean(conversation.firstSalesReplyAt || conversation.lastSalesMessageAt),
   createdAt: conversation.createdAt,
   updatedAt: conversation.updatedAt,
 });
@@ -340,8 +365,46 @@ export const serializeChatConversationPayload = async (
   messages = [],
   { conversationSerializer = serializeSalesConversation } = {},
 ) => {
-  const latestSalesMessage = getLatestSalesMessage(messages);
+  const isCustomerPayload = conversationSerializer === serializeConversation;
+  const normalizedStatus = normalizeConversationStatus(conversation.status);
+  const handedOffMs = conversation.handedOffAt ? new Date(conversation.handedOffAt).getTime() : 0;
+  const cycleSalesMessages = messages.filter((message) => {
+    if (message?.sender !== 'sales') return false;
+    if (!handedOffMs || !message.createdAt) return true;
+    return new Date(message.createdAt).getTime() >= handedOffMs;
+  });
+  let latestSalesMessage = cycleSalesMessages[cycleSalesMessages.length - 1] || getLatestSalesMessage(messages);
+  let resolvedFirstSalesAt = conversation.firstSalesReplyAt || cycleSalesMessages[0]?.createdAt || null;
+  let resolvedLastSalesAt =
+    conversation.lastSalesMessageAt || cycleSalesMessages[cycleSalesMessages.length - 1]?.createdAt || null;
+
+  if (
+    !resolvedLastSalesAt &&
+    conversation.conversationId &&
+    !['ai_handling', 'needs_sales'].includes(normalizedStatus)
+  ) {
+    const fallbackSales = await ChatMessage.findOne({
+      $or: [
+        { conversationId: conversation.conversationId },
+        { sessionId: conversation.conversationId },
+      ],
+      sender: 'sales',
+      ...(conversation.handedOffAt ? { createdAt: { $gte: conversation.handedOffAt } } : {}),
+    })
+      .sort({ createdAt: -1 })
+      .select('createdAt senderId senderName')
+      .lean();
+    if (fallbackSales) {
+      resolvedLastSalesAt = fallbackSales.createdAt || null;
+      resolvedFirstSalesAt = resolvedFirstSalesAt || fallbackSales.createdAt || null;
+      if (!latestSalesMessage) latestSalesMessage = fallbackSales;
+    }
+  }
+
   const assignedSalesId = clean(conversation.assignedSalesId);
+  const exposeAssignedAgent =
+    !isCustomerPayload ||
+    (Boolean(assignedSalesId) && !['ai_handling', 'needs_sales'].includes(normalizedStatus));
   const lastResponderId = clean(latestSalesMessage?.senderId);
   const salesSenderIds = messages
     .filter((message) => message?.sender === 'sales')
@@ -361,29 +424,36 @@ export const serializeChatConversationPayload = async (
   const usersById = new Map(users.map((user) => [String(user._id), user]));
 
   const assignedSalesUser =
-    assignedSalesId || clean(conversation.assignedSalesName)
+    exposeAssignedAgent && (assignedSalesId || clean(conversation.assignedSalesName))
       ? serializeChatAgentProfile(usersById.get(assignedSalesId), {
           id: assignedSalesId,
           name: conversation.assignedSalesName,
         })
       : null;
-  const lastHumanResponder = latestSalesMessage
-    ? serializeChatAgentProfile(usersById.get(lastResponderId), {
-        id: lastResponderId,
-        name: latestSalesMessage.senderName,
-      })
-    : null;
+  const lastHumanResponder =
+    latestSalesMessage && (!isCustomerPayload || exposeAssignedAgent)
+      ? serializeChatAgentProfile(usersById.get(lastResponderId), {
+          id: lastResponderId,
+          name: latestSalesMessage.senderName,
+        })
+      : null;
 
   const serializedMessages = serializeChatMessages(messages).map((message) => {
-    if (conversationSerializer === serializeConversation && message.metadata) {
+    if (isCustomerPayload && message.metadata) {
       const {
         type,
+        reason,
+        bookingId,
+        bookingReference,
         selectedServiceName,
         selectedVehicleType,
         offeredSchedule,
       } = message.metadata;
       message.metadata = {
         type,
+        ...(reason ? { reason } : {}),
+        ...(bookingId ? { bookingId } : {}),
+        ...(bookingReference ? { bookingReference } : {}),
         selectedServiceName,
         selectedVehicleType,
         offeredSchedule,
@@ -408,10 +478,23 @@ export const serializeChatConversationPayload = async (
     };
   });
 
+  const hasHumanReply = Boolean(resolvedFirstSalesAt || resolvedLastSalesAt);
+
   return {
     conversation: {
       ...conversationSerializer(conversation),
-      ...(assignedSalesId
+      hasHumanReply,
+      firstSalesReplyAt: resolvedFirstSalesAt,
+      lastSalesMessageAt: resolvedLastSalesAt,
+      ...(isCustomerPayload
+        ? {
+            linkedBookingId: conversation.linkedBookingId || null,
+            linkedBookingReference: conversation.linkedBookingReference || '',
+            resolutionReason: conversation.resolutionReason || '',
+            resolvedAt: conversation.resolvedAt || null,
+          }
+        : {}),
+      ...(exposeAssignedAgent && assignedSalesId
         ? {
             assignedSalesId,
             assignedSalesName: assignedSalesUser?.name || '',
@@ -499,27 +582,56 @@ export const serializeChatConversationList = async (
   const usersById = new Map(users.map((user) => [String(user._id), user]));
 
   return conversations.map((conversation) => {
+    const isCustomerPayload = conversationSerializer === serializeConversation;
+    const normalizedStatus = normalizeConversationStatus(conversation.status);
     const assignedSalesId = clean(conversation.assignedSalesId);
+    const exposeAssignedAgent =
+      !isCustomerPayload ||
+      (Boolean(assignedSalesId) && !['ai_handling', 'needs_sales'].includes(normalizedStatus));
     const latestSalesMessage = latestSalesByConversation.get(
       clean(conversation.conversationId),
     );
+    const handedOffMs = conversation.handedOffAt ? new Date(conversation.handedOffAt).getTime() : 0;
+    const latestSalesInCycle =
+      latestSalesMessage &&
+      (!handedOffMs ||
+        !latestSalesMessage.createdAt ||
+        new Date(latestSalesMessage.createdAt).getTime() >= handedOffMs)
+        ? latestSalesMessage
+        : null;
+    const resolvedLastSalesAt =
+      conversation.lastSalesMessageAt || latestSalesInCycle?.createdAt || null;
+    const resolvedFirstSalesAt =
+      conversation.firstSalesReplyAt || resolvedLastSalesAt || null;
     const lastResponderId = clean(latestSalesMessage?.senderId);
     const assignedSalesUser =
-      assignedSalesId || clean(conversation.assignedSalesName)
+      exposeAssignedAgent && (assignedSalesId || clean(conversation.assignedSalesName))
         ? serializeChatAgentProfile(usersById.get(assignedSalesId), {
             id: assignedSalesId,
             name: conversation.assignedSalesName,
           })
         : null;
-    const lastHumanResponder = latestSalesMessage
-      ? serializeChatAgentProfile(usersById.get(lastResponderId), {
-          id: lastResponderId,
-          name: latestSalesMessage.senderName,
-        })
-      : null;
+    const lastHumanResponder =
+      latestSalesMessage && (!isCustomerPayload || exposeAssignedAgent)
+        ? serializeChatAgentProfile(usersById.get(lastResponderId), {
+            id: lastResponderId,
+            name: latestSalesMessage.senderName,
+          })
+        : null;
     return {
       ...conversationSerializer(conversation),
-      ...(assignedSalesId
+      hasHumanReply: Boolean(resolvedFirstSalesAt || resolvedLastSalesAt),
+      firstSalesReplyAt: resolvedFirstSalesAt,
+      lastSalesMessageAt: resolvedLastSalesAt,
+      ...(isCustomerPayload
+        ? {
+            linkedBookingId: conversation.linkedBookingId || null,
+            linkedBookingReference: conversation.linkedBookingReference || '',
+            resolutionReason: conversation.resolutionReason || '',
+            resolvedAt: conversation.resolvedAt || null,
+          }
+        : {}),
+      ...(exposeAssignedAgent && assignedSalesId
         ? {
             assignedSalesId,
             assignedSalesName: assignedSalesUser?.name || '',
@@ -667,7 +779,7 @@ export const promoteConversationToSales = async ({
     {
       $inc: { lifecycleVersion: 1 },
       $push: { assignmentHistory: { action: 'request', by: userId, at: now } },
-      $unset: { generatedSummary: 1 },
+      $unset: { generatedSummary: 1, firstSalesReplyAt: 1, lastSalesMessageAt: 1 },
       $set: {
         ...(userId ? { userId } : {}),
         ...(!userId && guestKey ? { guestKey } : {}),
@@ -958,13 +1070,18 @@ export const listSalesConversations = async ({ status, search } = {}) => {
     filter.$and = [{ status: { $in: statusValues } }];
   }
 
-  const rows = await ChatConversation.find(filter)
-    .sort({ lastMessageAt: -1, updatedAt: -1 })
-    .limit(200)
-    .lean();
   const query = clean(search).toLowerCase();
-  if (!query) return serializeChatConversationList(rows);
+  if (!query) {
+    const rows = await ChatConversation.find(filter)
+      .sort({ lastMessageAt: -1, updatedAt: -1 })
+      .limit(200)
+      .lean();
+    return serializeChatConversationList(rows);
+  }
 
+  const allRows = await ChatConversation.find(filter)
+    .sort({ lastMessageAt: -1, updatedAt: -1 })
+    .lean();
   const queryVariants = new Set([query]);
   const compactPhoneQuery = query.replace(/[^\d+]/g, '');
   if (/^09\d*$/.test(compactPhoneQuery)) {
@@ -975,17 +1092,27 @@ export const listSalesConversations = async ({ status, search } = {}) => {
   const matchers = [...queryVariants].map(
     (value) => new RegExp(escapeRegex(value), 'i'),
   );
-  const filteredRows = rows.filter((row) =>
-    [
-      row.customerName,
-      row.customerEmail,
-      decryptPhone(row.customerPhone),
-      row.vehicleLabel,
-      row.plateNumber,
-      row.serviceInterest,
-      row.lastMessage,
-    ].some((value) => matchers.some((matcher) => matcher.test(clean(value)))),
-  );
+  const filteredRows = allRows
+    .filter((row) => {
+      const displayId = row.userId
+        ? `CUS-${String(row.userId).slice(-6)}`
+        : `GUEST-${clean(row.conversationId).slice(0, 8)}`;
+      return [
+        row.customerName,
+        row.customerEmail,
+        decryptPhone(row.customerPhone),
+        row.vehicleLabel,
+        row.plateNumber,
+        row.serviceInterest,
+        row.lastMessage,
+        row.lastMessagePreview,
+        row.linkedBookingReference,
+        row.conversationId,
+        displayId,
+        row.userId ? String(row.userId) : '',
+      ].some((value) => matchers.some((matcher) => matcher.test(clean(value))));
+    })
+    .slice(0, 200);
   return serializeChatConversationList(filteredRows);
 };
 
@@ -1006,6 +1133,18 @@ export const getSalesConversation = async (conversationId, before) => {
     conversation,
     messages,
   );
+  // Enrich only staff detail reads. Public payloads and ordinary writes never wait for AI.
+  if (!before) {
+    try {
+      const copilot = await salesCopilot(conversation);
+      if (copilot.cursor?.id === String(messages.at(-1)?._id) || !messages.length) {
+        payload.conversation.copilot = copilot;
+        payload.conversation.generatedSummary = copilot.summary;
+      }
+    } catch (error) {
+      console.warn('Sales context refresh unavailable', error.name);
+    }
+  }
   if (!before && conversation.userId) {
     payload.conversation.recentBookings = await Order.find({
       customer: conversation.userId,
@@ -1021,7 +1160,7 @@ export const getSalesConversation = async (conversationId, before) => {
   };
 };
 
-export const deleteSalesConversation = async (conversationId) => {
+export const deleteSalesConversation = async (conversationId, salesUser = null) => {
   const id = clean(conversationId);
   if (!id) {
     throw createHttpError(
@@ -1031,15 +1170,32 @@ export const deleteSalesConversation = async (conversationId) => {
     );
   }
 
+  const enforceOwner = salesUser && salesUser.role !== 'administrator';
+  const deleteFilter = enforceOwner
+    ? { conversationId: id, $and: [salesConversationFilter(), salesOwnershipFilter(salesUser)] }
+    : { conversationId: id, ...salesConversationFilter() };
+
   // Remove the parent first so no new request can discover the conversation
   // while its dependent chat records are being cleared. Linked Orders are
   // intentionally preserved; deleting an inbox thread must never delete a
   // customer booking created from it.
-  const conversation = await ChatConversation.findOneAndDelete({
-    conversationId: id,
-    ...salesConversationFilter(),
-  }).lean();
+  const conversation = await ChatConversation.findOneAndDelete(deleteFilter).lean();
   if (!conversation) {
+    if (enforceOwner) {
+      const existing = await ChatConversation.findOne({
+        conversationId: id,
+        ...salesConversationFilter(),
+      })
+        .select('assignedSalesName')
+        .lean();
+      if (existing) {
+        throw createHttpError(
+          409,
+          'CHAT_CONVERSATION_ASSIGNED',
+          `This conversation is assigned to ${existing.assignedSalesName || 'another Sales agent'}.`,
+        );
+      }
+    }
     throw createHttpError(
       404,
       'CHAT_CONVERSATION_NOT_FOUND',
@@ -1059,6 +1215,9 @@ export const deleteSalesConversation = async (conversationId) => {
 
   return {
     conversationId: id,
+    customerName: conversation.customerName || 'Guest',
+    linkedBookingId: conversation.linkedBookingId ? String(conversation.linkedBookingId) : null,
+    linkedBookingReference: conversation.linkedBookingReference || '',
     linkedBookingPreserved: Boolean(conversation.linkedBookingId),
     deletedMessages: messages.deletedCount || 0,
     deletedSessions: sessions.deletedCount || 0,
@@ -1085,6 +1244,7 @@ export const sendSalesConversationMessage = async ({
   if (!text)
     throw createHttpError(400, 'CHAT_MESSAGE_REQUIRED', 'Message is required');
 
+  let quotedService;
   const structuredContext = {};
   if (context?.selectedServiceId) {
     if (!mongoose.isValidObjectId(context.selectedServiceId)) {
@@ -1099,7 +1259,7 @@ export const sendSalesConversationMessage = async ({
       status: 'Active',
       isPublished: true,
     })
-      .select('_id name')
+      .select('_id name packageCode billingGroup basePrice pricing prices catalogCard')
       .lean();
     if (!selectedService) {
       throw createHttpError(
@@ -1108,6 +1268,7 @@ export const sendSalesConversationMessage = async ({
         'The selected service is not currently published.',
       );
     }
+    quotedService=selectedService;
     structuredContext.selectedServiceId = selectedService._id;
     structuredContext.selectedServiceName = selectedService.name;
     structuredContext.serviceInterest = selectedService.name;
@@ -1143,6 +1304,9 @@ export const sendSalesConversationMessage = async ({
     );
   }
   const status = normalizeConversationStatus(conversation.status);
+  if (status === 'ai_handling') {
+    throw conflict('This conversation returned to AutoSPF+ AI.');
+  }
   if (['resolved', 'converted'].includes(status)) {
     throw createHttpError(
       409,
@@ -1193,6 +1357,18 @@ export const sendSalesConversationMessage = async ({
       };
     }
   }
+  if (quotedService && context.quotedPrice != null) {
+    const spf = quotedService.packageCode || quotedService.billingGroup === 'ceramic_spf' || /\bspf\s*\d/i.test(quotedService.name);
+    const price = spf
+      ? publishedOption(quotedService, structuredContext.selectedVehicleType, null, [])?.price
+      : quotedService.basePrice;
+    if (!Number.isFinite(price) || price <= 0 || price !== context.quotedPrice)
+      throw conflict('The catalog price changed. Refresh Pricing before sending.');
+    structuredContext.quotedPrice = price;
+  }
+  for (const slot of structuredContext.offeredSchedule || []) {
+    if (!(await validateSlotAvailability(slot.date,slot.time)).ok) throw conflict('That time is no longer available. Refresh the schedule.');
+  }
   if (joinedNow) await assignSalesConversation({ conversationId, salesUser });
   const created = await ChatMessage.create({
     clientMessageId,
@@ -1211,7 +1387,7 @@ export const sendSalesConversationMessage = async ({
     {
       conversationId,
       assignedSalesId: salesUser.id,
-      status: { $nin: ['resolved', 'closed', 'converted'] },
+      status: { $nin: ['resolved', 'closed', 'converted', 'ai_handling', 'open'] },
     },
     {
       $set: {
@@ -1222,6 +1398,8 @@ export const sendSalesConversationMessage = async ({
         lastMessage: text,
         lastMessagePreview: buildConversationPreview(text),
         lastMessageAt: now,
+        lastSalesMessageAt: now,
+        ...(!conversation.firstSalesReplyAt ? { firstSalesReplyAt: now } : {}),
         ...structuredContext,
       },
     },
@@ -1286,6 +1464,36 @@ export const updateSalesConversationStatus = async ({
       'RESOLUTION_REASON_REQUIRED',
       'Select a valid resolution reason.',
     );
+  }
+  if (nextStatus === 'waiting_customer') {
+    const currentConv = await ChatConversation.findOne({
+      conversationId,
+      ...salesConversationFilter(),
+    })
+      .select('handedOffAt firstSalesReplyAt lastSalesMessageAt assignedSalesId assignedSalesName')
+      .lean();
+    if (!currentConv) {
+      throw createHttpError(404, 'CHAT_CONVERSATION_NOT_FOUND', 'Conversation not found');
+    }
+    if (String(currentConv.assignedSalesId || '') !== String(salesUser?.id || '')) {
+      throw createHttpError(
+        409,
+        'CHAT_CONVERSATION_ASSIGNED',
+        `This conversation is assigned to ${currentConv.assignedSalesName || 'another Sales agent'}.`,
+      );
+    }
+    const hasReplied =
+      Boolean(currentConv.firstSalesReplyAt || currentConv.lastSalesMessageAt) ||
+      Boolean(
+        await ChatMessage.exists({
+          $or: [{ conversationId }, { sessionId: conversationId }],
+          sender: 'sales',
+          ...(currentConv.handedOffAt ? { createdAt: { $gte: currentConv.handedOffAt } } : {}),
+        }),
+      );
+    if (!hasReplied) {
+      throw conflict('Send a first reply before marking this conversation as waiting for customer.');
+    }
   }
   const now = new Date();
   const updated = await ChatConversation.findOneAndUpdate(
@@ -1407,6 +1615,19 @@ export const assignSalesConversation = async ({
     { new: true, runValidators: true },
   ).lean();
   if (!updated) {
+    const anyCurrent = await ChatConversation.findOne({ conversationId }).lean();
+    if (!anyCurrent)
+      throw createHttpError(
+        404,
+        'CHAT_CONVERSATION_NOT_FOUND',
+        'Conversation not found',
+      );
+    if (normalizeConversationStatus(anyCurrent.status) === 'ai_handling')
+      throw createHttpError(
+        409,
+        'CHAT_HANDOFF_WITHDRAWN',
+        'The customer withdrew the Sales request and returned to AI.',
+      );
     const current = await ChatConversation.findOne({
       conversationId,
       ...salesConversationFilter(),
@@ -1460,6 +1681,9 @@ export const linkSalesConversationBooking = async ({
       'CHAT_CONVERSATION_NOT_FOUND',
       'Conversation not found',
     );
+  }
+  if (normalizeConversationStatus(conversation.status) === 'ai_handling') {
+    throw conflict('This conversation returned to AutoSPF+ AI.');
   }
   if (
     conversation.assignedSalesId &&

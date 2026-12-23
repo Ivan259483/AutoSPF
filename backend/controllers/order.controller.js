@@ -1780,6 +1780,7 @@ export const getOrderGcashProofFields = async (req, res, next) => {
  */
 export const createOrder = async (req, res, next) => {
   let reservedSlot = null;
+  let conciergeCustomerId;
   let conciergeSourceConversationId = '';
   let bookingRequestId = '';
   let pricingContextVehicle = null;
@@ -1841,6 +1842,9 @@ export const createOrder = async (req, res, next) => {
       });
     }
     const isConciergeSalesBooking = req.user.role === 'sales' && Boolean(sourceConversationId);
+    if (sourceConversationId && !isConciergeSalesBooking) {
+      return res.status(403).json({success:false, message:'Only the assigned Sales representative can book from chat.'});
+    }
     if (!isCustomerRole(req.user.role) && isWalkIn !== true && !isConciergeSalesBooking) {
       return res.status(403).json({
         success: false,
@@ -1871,7 +1875,9 @@ export const createOrder = async (req, res, next) => {
       const sourceConversation = await ChatConversation.findOne({
         conversationId: sourceConversationId,
         userId: resolvedCustomerId,
-        status: { $in: ['needs_sales', 'in_conversation', 'waiting_customer', 'booking_created'] },
+        assignedSalesId: req.user.id,
+        handedOffAt: { $ne: null },
+        status: { $in: ['in_conversation', 'waiting_customer', 'booking_created'] },
       }).select('_id linkedBookingId').lean();
       if (!sourceConversation) {
         return res.status(400).json({
@@ -1880,7 +1886,11 @@ export const createOrder = async (req, res, next) => {
           message: 'The Sales conversation does not belong to this customer.',
         });
       }
-      const existingBooking = await Order.findOne({ sourceConversationId }).lean();
+      conciergeCustomerId = resolvedCustomerId;
+      const existingBooking = await Order.findOne({ sourceConversationId, customer: resolvedCustomerId }).lean();
+      if (sourceConversation.linkedBookingId && String(sourceConversation.linkedBookingId) !== String(existingBooking?._id)) {
+        return res.status(409).json({success:false, message:'This conversation already has a linked booking.'});
+      }
       if (existingBooking) {
         return res.status(200).json({
           success: true,
@@ -1970,7 +1980,7 @@ export const createOrder = async (req, res, next) => {
             service = await Service.findById(serviceId);
         }
 
-        if (!service) {
+        if (!service || (isConciergeSalesBooking && (!service.isPublished || service.status !== 'Active'))) {
             return res.status(400).json({ success: false, message: 'Invalid or missing service selected' });
         }
         resolvedServiceId = service._id;
@@ -2167,6 +2177,15 @@ export const createOrder = async (req, res, next) => {
     }
 
     const safeTotalPrice = finalTotalPrice;
+    // A review price is a precondition, never a client override of the authoritative quote.
+    if (isConciergeSalesBooking && req.body.reviewedPrice != null && req.body.reviewedPrice !== finalTotalPrice) {
+      return res.status(409).json({
+        success: false,
+        errorCode: 'QUOTE_CHANGED',
+        message: 'The current price differs from the reviewed quote. Reopen the booking and confirm the updated price.',
+      });
+    }
+
     // Always start as pending_confirmation — Sales must approve before service flow begins
     const initialStatus = 'pending_confirmation';
     const resolvedCustomerPhone = (typeof customerPhoneInput === 'string' && customerPhoneInput.trim()) || '';
@@ -2536,9 +2555,10 @@ export const createOrder = async (req, res, next) => {
         }
       }
     }
-    if (error?.code === 11000 && conciergeSourceConversationId) {
+    if (error?.code === 11000 && conciergeSourceConversationId && conciergeCustomerId) {
       const existingBooking = await Order.findOne({
         sourceConversationId: conciergeSourceConversationId,
+        customer: conciergeCustomerId,
       }).lean();
       if (existingBooking) {
         return res.status(200).json({

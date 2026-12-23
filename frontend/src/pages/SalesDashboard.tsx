@@ -98,6 +98,15 @@ export default function SalesDashboard() {
     if (mainScrollRef.current) mainScrollRef.current.scrollTop = 0;
   }, [activeView]);
 
+  useEffect(() => {
+    if (activeView !== 'concierge-inbox') return;
+    const narrow = window.matchMedia('(max-width: 767px)');
+    const fitInbox = () => { if (narrow.matches) setCollapsed(true); };
+    fitInbox();
+    narrow.addEventListener('change', fitInbox);
+    return () => narrow.removeEventListener('change', fitInbox);
+  }, [activeView]);
+
   const renderView = () => {
     switch (activeView) {
       case 'dashboard': return <DashboardView onNavigate={setActiveView} />;

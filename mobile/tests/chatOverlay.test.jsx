@@ -16,10 +16,12 @@ jest.mock('@/components/ConciergeMedia', () => ({
   ...jest.requireActual('@/components/ConciergeMedia'),
   preparePhoto: jest.fn(async () => 'file:///private-test.jpg'),
 }));
-jest.mock('@/context/AuthContext', () => ({ useAuth: () => ({}) }));
+const mockAuth = jest.fn();
+jest.mock('@/context/AuthContext', () => ({ useAuth: () => mockAuth() }));
 jest.mock('@/services/api/chatbotService', () => ({
   chatbotService: {
     startSession: jest.fn(),
+    welcomeActions: jest.fn(),
     sendMessageStream: jest.fn(),
     stopReply: jest.fn(),
     sendPhoto: jest.fn(),
@@ -45,6 +47,7 @@ const mockKeyboardListeners = {};
 jest.mock('react-native-keyboard-controller', () => {
   const { View } = require('react-native');
   return {
+    useReanimatedKeyboardAnimation: () => ({ height: { value: 0 }, progress: { value: 0 } }),
     KeyboardChatScrollView: ({ ref, ...props }) => {
       require('react').useImperativeHandle(ref, () => ({ scrollToEnd: mockScroll }));
       return <View testID="thread" {...props} />;
@@ -82,6 +85,7 @@ const input = () => screen.getByLabelText('Message AutoSPF+ assistant');
 const press = (text) => fireEvent.press(screen.getByText(text));
 beforeEach(() => {
   jest.clearAllMocks();
+  mockAuth.mockReturnValue({});
 });
 afterEach(() => {
   jest.useRealTimers();
@@ -97,7 +101,10 @@ test('minimalist welcome sends once with scan context, streams into one reply an
   service.sendMessageStream.mockReturnValue(response.promise);
   await AsyncStorage.setItem('@autospf_latest_scan_context', '{"fixture":true}');
   await open([welcome]);
-  expect(screen.getByText('How can we help with your vehicle?')).toBeTruthy();
+  expect(screen.getByText('Ready when you are')).toBeTruthy();
+  expect(screen.getByLabelText('SPFie')).toBeTruthy();
+  expect(screen.getByText('AI can make mistakes. Double-check replies.')).toBeTruthy();
+  const originalInput = input();
   expect(screen.queryByText(welcome.message)).toBeNull();
   expect(screen.queryByText('Track my vehicle')).toBeNull();
   await fireEvent.changeText(input(), '   ');
@@ -108,13 +115,15 @@ test('minimalist welcome sends once with scan context, streams into one reply an
     await fireEvent.press(sendBtn);
     await fireEvent.press(sendBtn);
   });
+  expect(input()).toBe(originalInput);
+  expect(screen.queryByLabelText('SPFie')).toBeNull();
   expect(service.sendMessageStream).toHaveBeenCalledTimes(1);
   expect(Haptics.primaryPress).toHaveBeenCalledTimes(1);
   const [payload, context, stream] = service.sendMessageStream.mock.calls[0];
   expect(payload).toBe(price);
   expect(context).toEqual({ fixture: true });
   expect(screen.getByText(price)).toBeTruthy();
-  expect(screen.queryByText('How can we help with your vehicle?')).toBeNull();
+  expect(screen.queryByText('Ready when you are')).toBeNull();
   expect(screen.getByLabelText('AutoSPF+ AI is typing')).toBeTruthy();
   await act(async () => {
     stream.onStart({});
@@ -139,7 +148,7 @@ test('local greeting, multiline composer and non-streaming fallback keep every p
   service.sendMessageStream.mockRejectedValueOnce(new Error('stream unavailable'));
   service.sendMessage.mockResolvedValueOnce({ reply });
   await open();
-  expect(screen.getByText('How can we help with your vehicle?')).toBeTruthy();
+  expect(screen.getByText('Ready when you are')).toBeTruthy();
   expect(input().props.multiline).toBe(true);
   expect(input().props.maxLength).toBe(500);
   await fireEvent.changeText(input(), '  Hello\npo  ');
@@ -148,13 +157,13 @@ test('local greeting, multiline composer and non-streaming fallback keep every p
   await fireEvent.press(screen.getByLabelText('Send message'));
   expect(service.sendMessage.mock.calls[0][0]).toBe('Hello\npo');
   expect(screen.getByText(reply, { normalizer: (value) => value })).toBeTruthy();
-  expect(screen.queryByText('How can we help with your vehicle?')).toBeNull();
+  expect(screen.queryByText('Ready when you are')).toBeNull();
 });
 
 test('offline retry loads history and opening the keyboard leaves earlier messages in place', async () => {
   service.startSession.mockRejectedValueOnce(new Error('offline fixture'));
   await open([welcome, user, answer]);
-  expect(screen.queryByText('How can we help with your vehicle?')).toBeNull();
+  expect(screen.queryByText('Ready when you are')).toBeNull();
   await press('Retry');
   expect(screen.queryByText(welcome.message)).toBeNull();
   expect(screen.getByText(answer.message)).toBeTruthy();
@@ -234,7 +243,7 @@ test('guest validation, handoff, read receipt, Sales reply, resolution and new c
   expect(screen.queryByLabelText('Send message')).toBeNull();
   await press('Start New Chat');
   expect(service.startNewConversation).toHaveBeenCalledWith('mobile');
-  expect(screen.getByText('How can we help with your vehicle?')).toBeTruthy();
+  expect(screen.getByText('Ready when you are')).toBeTruthy();
 });
 
 test('Sales polling replaces history once per refresh and stops when the screen closes', async () => {
@@ -307,10 +316,53 @@ test('customer cancels the pending request without sending another message', asy
     offerDismissedAt: new Date().toISOString(),
   });
   await open(row.messages, row.status);
+  expect(screen.getByLabelText('Message AutoSPF+ Sales').props.placeholder).toBe('Message Sales…');
+  expect(
+    screen.getByText(
+      'Return to AI withdraws this pending Sales request and keeps your chat history.',
+    ),
+  ).toBeTruthy();
   await press('Return to AI');
   expect(service.lifecycle).toHaveBeenCalledWith('cancel', {});
   expect(input()).toBeTruthy();
   expect(service.sendMessageStream).not.toHaveBeenCalled();
+});
+
+test('queued mobile handoff shows configured after-hours notice and syncs cleanly if an agent accepts simultaneously', async () => {
+  const queuedAfterHours = {
+    status: 'needs_sales',
+    shopHours: { configured: true, isOpenNow: false, summary: 'Mon–Sat: 9:00 AM–6:00 PM · Sun: Closed' },
+    messages: [
+      user,
+      answer,
+      { id: 'sys-1', sender: 'system', message: 'Chat was escalated from AutoSPF+ AI to Sales.', metadata: { type: 'sales_handoff' } },
+    ],
+  };
+  const joinedByAgent = {
+    status: 'in_conversation',
+    assignedSalesUser: { name: 'Elena Cruz' },
+    messages: [
+      user,
+      answer,
+      { id: 'sys-2', sender: 'system', senderName: 'Elena Cruz', message: 'Sales joined the conversation.', metadata: { type: 'sales_joined' } },
+    ],
+  };
+  service.startSession.mockResolvedValue(queuedAfterHours);
+  service.getSalesConversation
+    .mockResolvedValueOnce(queuedAfterHours)
+    .mockResolvedValue(joinedByAgent);
+  service.lifecycle.mockRejectedValueOnce({
+    response: { status: 409, data: { message: 'Sales has already accepted this request.' } },
+  });
+
+  await render(<ChatScreen onClose={jest.fn()} />);
+  expect(await screen.findByText(/Outside studio hours/)).toBeTruthy();
+  expect(screen.queryByText('Chat was escalated from AutoSPF+ AI to Sales.')).toBeNull();
+  expect(screen.queryByText('Connecting you with an AutoSPF+ Sales Specialist.')).toBeNull();
+
+  await press('Return to AI');
+  expect(await screen.findByText('Elena Cruz')).toBeTruthy();
+  expect(screen.getByText('Elena Cruz joined the conversation.')).toBeTruthy();
 });
 
 test('a pending or failed Sales message cannot inherit a receipt from a server clock ahead of the phone', async () => {
@@ -404,4 +456,145 @@ test('photo retry preserves the caption and submission ID without invoking AI', 
   } finally {
     dialog.mockRestore();
   }
+});
+
+test('first-time customers see their actual first name and history opens directly into the selected thread', async () => {
+  mockAuth.mockReturnValue({ profile: { id: 'customer', full_name: '  Maya Santos  ' }, token: 'fixture' });
+  service.welcomeActions.mockResolvedValue({ isReturning: false });
+  service.list.mockResolvedValue({
+    rows: [{ conversationId: 'older', title: 'Prior chat', status: 'ai_handling' }],
+    more: false,
+  });
+  service.subscribe.mockResolvedValue({ close: jest.fn(), signal: jest.fn() });
+  await open([welcome]);
+  expect(screen.getByText('Ready when you are, Maya')).toBeTruthy();
+  await fireEvent.press(screen.getByLabelText('Conversation history'));
+  service.startSession.mockResolvedValue({ conversationId: 'older', status: 'ai_handling', messages: [welcome, user, answer] });
+  await press('Prior chat');
+  expect(service.startSession).toHaveBeenLastCalledWith('mobile', 'older');
+  expect(screen.getByText(answer.message)).toBeTruthy();
+  expect(screen.queryByLabelText('SPFie')).toBeNull();
+  service.startNewConversation.mockResolvedValue({ messages: [], conversationId: 'new', status: 'ai_handling' });
+  await fireEvent.press(screen.getByLabelText('Conversation history'));
+  await press('New conversation');
+  expect(screen.getByText('Ready when you are, Maya')).toBeTruthy();
+  expect(screen.queryByText(answer.message)).toBeNull();
+  expect(service.sendMessageStream).not.toHaveBeenCalled();
+});
+
+test('native placeholder rotates only while idle and never becomes a message', async () => {
+  jest.useFakeTimers();
+  await open();
+  const initial = 'Track my vehicle’s progress...';
+  const advance = (ms) => act(async () => { jest.advanceTimersByTime(ms); });
+  expect(input().props.placeholder).toBe(initial);
+  expect(input().props.submitBehavior).toBe('submit');
+  await advance(4999);
+  expect(input().props.placeholder).toBe(initial);
+  await advance(1);
+  expect(input().props.placeholder).toBe('When is my next appointment?');
+  await fireEvent(input(), 'focus');
+  await advance(5000);
+  expect(input().props.placeholder).toBe('When is my next appointment?');
+  await fireEvent(input(), 'submitEditing');
+  expect(service.sendMessageStream).not.toHaveBeenCalled();
+  await fireEvent(input(), 'blur');
+  await advance(5000);
+  expect(input().props.placeholder).toBe('How much is ceramic coating?');
+  await fireEvent.changeText(input(), 'my draft');
+  await advance(5000);
+  expect(input().props.value).toBe('my draft');
+  expect(input().props.placeholder).toBe('How much is ceramic coating?');
+});
+
+test('the native send key keeps the same composer and respects service prompts', async () => {
+  await open();
+  const composer = input();
+  await fireEvent(composer, 'focus');
+  service.sendMessageStream.mockResolvedValueOnce({
+    reply: 'Your reference?',
+    metadata: { intent: 'tracker' },
+  });
+  await fireEvent.changeText(composer, 'Track my vehicle');
+  await fireEvent(composer, 'submitEditing');
+  expect(service.sendMessageStream).toHaveBeenCalledTimes(1);
+  expect(input()).toBe(composer);
+  expect(input().props.placeholder).toBe('Booking reference');
+  expect(screen.getByText('Your reference?')).toBeTruthy();
+});
+
+test('a new chat starts the placeholder cycle over without sending the previous draft', async () => {
+  jest.useFakeTimers();
+  await open([welcome]);
+  await act(async () => { jest.advanceTimersByTime(5000); });
+  await fireEvent.changeText(input(), 'discarded draft');
+  service.startNewConversation.mockResolvedValueOnce({ messages: [welcome], status: 'ai_handling' });
+  await fireEvent.press(screen.getByLabelText('New chat'));
+  expect(input().props.value).toBe('');
+  expect(input().props.placeholder).toBe('Track my vehicle’s progress...');
+  expect(service.sendMessageStream).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['service_tracking', 'Live tracking', '/(customer)/track'],
+  ['package_options', 'Book a visit', '/(customer)/book'],
+])('opening a saved %s thread preserves native actions and navigation', async (type, label, destination) => {
+  mockAuth.mockReturnValue({ token: 'fixture' });
+  service.welcomeActions.mockResolvedValue({});
+  service.startSession.mockResolvedValueOnce({
+    status: 'ai_handling',
+    messages: [welcome, user, { ...answer, metadata: { type } }],
+  });
+  const navigate = jest.fn();
+  const close = jest.fn();
+  await render(<ChatScreen initialId="selected" navigate={navigate} onClose={close} />);
+  expect(service.startSession).toHaveBeenCalledWith('mobile', 'selected');
+  expect(await screen.findByText(answer.message)).toBeTruthy();
+  expect(screen.queryByLabelText('SPFie')).toBeNull();
+  await press(label);
+  expect(navigate).toHaveBeenCalledWith(destination);
+  await fireEvent.press(screen.getByLabelText('Close AI assistant'));
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(service.sendMessageStream).not.toHaveBeenCalled();
+});
+
+test('tracker interruptions and quote refusal render only the reply for each native submission', async () => {
+  await open();
+  const turns = [
+    ['Track my vehicle progress', 'Please enter your Appointment Reference Number.', { intent: 'tracker' }],
+    ['Ok thanks', 'You’re welcome!', { type: 'thanks', intent: 'tracker_paused' }],
+    ['No thanks', 'No problem. We can stop here.', { type: 'decline' }],
+    ['Ok', 'Got it.', { type: 'acknowledge' }],
+    ['Prepare a quote', 'Please share your name and mobile number.', { type: 'lead_required' }],
+    ['Ayoko na', 'Sige po, dito muna tayo.', { type: 'decline' }],
+  ];
+  for (const [text, reply, metadata] of turns) {
+    service.sendMessageStream.mockResolvedValueOnce({ reply, metadata, leadRequired: metadata.type === 'lead_required' });
+    await sendDraft(text);
+    expect(screen.getAllByText(reply)).toHaveLength(1);
+    if (metadata.intent === 'tracker') expect(input().props.placeholder).toBe('Booking reference');
+    else expect(input().props.placeholder).not.toBe('Booking reference');
+  }
+  expect(screen.queryByText('Please share your name and phone number to continue.')).toBeNull();
+  expect(service.sendMessageStream.mock.calls.map(([message]) => message)).toEqual(turns.map(([message]) => message));
+  expect(service.sendMessage).not.toHaveBeenCalled();
+});
+
+test('a pause, a return and a budget follow-up use the existing thread without extra native prompts', async () => {
+  await open();
+  const turns = [
+    ['How much is ceramic coating?', 'What model should I use?', { intent: 'pricing_question' }],
+    ['Wait lang po', 'Sige po, take your time.', { type: 'pause', preserveContext: true }],
+    ['Toyota Vios', 'Ceramic coating for Toyota Vios', { type: 'package_options' }],
+    ['Mahal naman', 'Magkano ang pasok sa budget mo?', { intent: 'budget_question' }],
+    ['10k lang', 'Para sa Toyota Vios na pasok sa ₱10,000', { type: 'package_options' }],
+  ];
+  for (const [message, reply, metadata] of turns) {
+    service.sendMessageStream.mockResolvedValueOnce({ reply, metadata });
+    await sendDraft(message);
+    expect(screen.getAllByText(reply)).toHaveLength(1);
+  }
+  expect(service.startSession).toHaveBeenCalledTimes(1);
+  expect(service.sendMessageStream.mock.calls.map(([message]) => message)).toEqual(turns.map(([message]) => message));
+  expect(service.sendMessage).not.toHaveBeenCalled();
 });

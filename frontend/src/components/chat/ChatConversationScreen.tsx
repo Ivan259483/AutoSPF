@@ -1,4 +1,5 @@
 import { useEffect, useState, useRef, useLayoutEffect } from 'react';
+import SPFie from './SPFie';
 import { AutoSpfLogoBadge } from './ConciergeIdentity';
 import { ReadAloud, Dictate } from './ChatSpeech';
 import { ChatPhoto } from './ChatPhoto';
@@ -12,7 +13,7 @@ import {
 import type { ChatConversationThread } from './chat-utils';
 import {
     X,
-    History,
+    Menu,
     Plus,
     ArrowDown,
     Star,
@@ -38,10 +39,9 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 
-import { Input } from '@/components/ui/input';
 import ChatAgentAvatar from './ChatAgentAvatar';
 import {
-    CONCIERGE_PLACEHOLDERS,
+    extractCustomerFirstName,
     getConciergeDisclaimerCopy,
 } from './concierge-welcome';
 
@@ -56,6 +56,12 @@ import {
     type RegistrationStep,
     type SalesHandoffStatus,
 } from './chat-utils';
+
+const EXAMPLE_PROMPTS = [
+    'Track my vehicle’s progress...',
+    'When is my next appointment?',
+    'How much is ceramic coating?',
+] as const;
 
 const EASE = [0.16, 1, 0.3, 1] as const;
 
@@ -117,7 +123,6 @@ function getSystemMessageCopy(message: ChatMessage): string {
 
 interface ChatConversationScreenProps {
     isWelcomeMode: boolean;
-    welcomeGreeting: string;
     photo?: string;
     progress: number | null;
     photoError: string;
@@ -155,6 +160,7 @@ interface ChatConversationScreenProps {
     leadRequired: boolean;
     leadName: string;
     leadPhone: string;
+    leadError?: string;
     currentUserName?: string;
     messagesScrollRef: React.RefObject<HTMLDivElement | null>;
     endRef: React.RefObject<HTMLDivElement | null>;
@@ -288,7 +294,7 @@ function TrackerLinkCard({
 
 export default function ChatConversationScreen({
     isWelcomeMode,
-    welcomeGreeting,
+    currentUserName,
     messages,
     input,
     inputFocused,
@@ -325,6 +331,7 @@ export default function ChatConversationScreen({
     leadRequired,
     leadName,
     leadPhone,
+    leadError,
     messagesScrollRef,
     endRef,
     inputRef,
@@ -365,15 +372,21 @@ export default function ChatConversationScreen({
         const el = inputRef.current;
         if (!el) return;
         el.style.height = 'auto';
-        el.style.height = Math.min(132, Math.max(isWelcomeMode ? 52 : 28, el.scrollHeight)) + 'px';
-    }, [input, inputRef, isWelcomeMode]);
+        el.style.height = el.scrollHeight + 'px';
+    }, [input, inputRef, isWelcomeMode, size]);
 
     const closed = handoffStatus === 'resolved' || handoffStatus === 'converted';
     const waiting = handoffStatus === 'needs_sales';
     const ai = handoffStatus === 'ai_handling';
     const isSalesHandoff = !ai;
 
+    const firstName = isWelcomeMode && authenticated ? extractCustomerFirstName(currentUserName) : '';
+    const welcomeGreeting = firstName ? `Ready when you are, ${firstName}` : 'Ready when you are';
+    const restore = size === 2 || (isWelcomeMode && size === 1);
+    const resizeLabel = restore ? 'Restore' : size === 1 ? 'Full screen' : 'Expand';
+
     const useRotatingPlaceholder =
+        !leadRequired &&
         !photo &&
         ai &&
         !closed &&
@@ -381,16 +394,32 @@ export default function ChatConversationScreen({
         chatInputPlaceholder === 'Type your message…';
 
     useEffect(() => {
+        setPlaceholderIndex(0);
+    }, [isWelcomeMode]);
+
+    useEffect(() => {
         if (!useRotatingPlaceholder || inputFocused || input.length > 0 || prefersReducedMotion) {
             return undefined;
         }
         const timer = window.setInterval(() => {
-            setPlaceholderIndex((current) => (current + 1) % CONCIERGE_PLACEHOLDERS.length);
-        }, 3600);
+            setPlaceholderIndex((current) => (current + 1) % EXAMPLE_PROMPTS.length);
+        }, 5000);
         return () => window.clearInterval(timer);
     }, [useRotatingPlaceholder, inputFocused, input.length, prefersReducedMotion]);
 
-    const visibleMessages = messages.filter((msg) => msg.meta?.type !== 'concierge_welcome');
+    const rawVisibleMessages = messages.filter((msg) => msg.meta?.type !== 'concierge_welcome');
+    const visibleMessages = rawVisibleMessages.filter((msg, idx, arr) => {
+        if (msg.sender !== 'system') return true;
+        const isHandoffNotice =
+            msg.meta?.type === 'sales_handoff' ||
+            msg.message === 'Chat was escalated from AutoSPF+ AI to Sales.';
+        if (waiting && isHandoffNotice) return false;
+        const prev = arr[idx - 1];
+        if (prev?.sender === 'system' && getSystemMessageCopy(prev) === getSystemMessageCopy(msg)) {
+            return false;
+        }
+        return true;
+    });
 
     const canSend =
         !closed &&
@@ -435,19 +464,22 @@ export default function ChatConversationScreen({
         }
     };
 
-    const disclaimerText = getConciergeDisclaimerCopy({
-        handoffStatus,
-        agentName: agentIdentity.kind === 'human' ? agentIdentity.displayName : undefined,
-        isClosed: closed,
-    });
+    const disclaimerText = isWelcomeMode
+        ? 'AI can make mistakes. Double-check replies.'
+        : ai
+          ? getConciergeDisclaimerCopy({
+                handoffStatus,
+                agentName: undefined,
+                isClosed: closed,
+            })
+          : '';
 
     const activePlaceholder = photo
         ? 'Add a caption…'
         : useRotatingPlaceholder
-          ? CONCIERGE_PLACEHOLDERS[placeholderIndex]
+          ? EXAMPLE_PROMPTS[placeholderIndex]
           : chatInputPlaceholder;
 
-    const showOverlayPlaceholder = useRotatingPlaceholder && input.length === 0;
     const composerDisabled =
         progress !== null ||
         handoffBusy ||
@@ -466,7 +498,7 @@ export default function ChatConversationScreen({
                         title="Conversation history"
                         disabled={isSending || handoffBusy}
                     >
-                        <History size={18} strokeWidth={1.7} />
+                        <Menu size={18} strokeWidth={1.7} />
                     </button>
 
                     <AnimatePresence initial={false}>
@@ -521,24 +553,28 @@ export default function ChatConversationScreen({
                 <div className="floating-pill" role="toolbar" aria-label="Chat controls">
                     <button
                         type="button"
-                        onClick={onStartNewChat}
+                        onClick={() => {
+                            showTools(false);
+                            setPlaceholderIndex(0);
+                            onStartNewChat();
+                        }}
                         disabled={isSending || handoffBusy}
-                        aria-label="New conversation"
-                        title="New conversation"
+                        aria-label="New chat"
+                        title="New chat"
                     >
-                        <SquarePen size={17} strokeWidth={1.7} />
+                        <SquarePen size={18} strokeWidth={1.7} />
                     </button>
                     <button
                         type="button"
-                        className="desktop-only"
+                        className="resize-toggle-btn"
                         onClick={onExpand}
-                        aria-label={['Expand', 'Full screen', 'Minimize'][size]}
-                        title={['Expand', 'Full screen', 'Minimize'][size]}
+                        aria-label={resizeLabel}
+                        title={resizeLabel}
                     >
-                        {size === 2 ? (
-                            <Minimize2 size={17} strokeWidth={1.7} />
+                        {restore ? (
+                            <Minimize2 size={19} strokeWidth={1.7} />
                         ) : (
-                            <Maximize2 size={17} strokeWidth={1.7} />
+                            <Maximize2 size={19} strokeWidth={1.7} />
                         )}
                     </button>
                     <button
@@ -547,42 +583,42 @@ export default function ChatConversationScreen({
                         aria-label="Close chatbot"
                         title="Close chatbot"
                     >
-                        <X size={18} strokeWidth={1.7} />
+                        <X size={21} strokeWidth={1.7} />
                     </button>
                 </div>
             </header>
 
             <div className={`concierge-stage ${isWelcomeMode ? 'is-welcome' : 'is-active'}`}>
-                <AnimatePresence initial={false} mode="wait">
-                    {isWelcomeMode ? (
+                <AnimatePresence initial={false} mode="popLayout">
+                    {isWelcomeMode && (
                         <motion.div
                             key="welcome-hero"
                             initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
                             animate={{ opacity: 1, y: 0 }}
-                            exit={prefersReducedMotion ? undefined : { opacity: 0, y: -14 }}
+                            exit={prefersReducedMotion ? undefined : { opacity: 0 }}
                             transition={{ duration: 0.26, ease: EASE }}
                             className="welcome-hero"
                         >
-                            <AutoSpfLogoBadge
-                                size="hero"
-                                state={inputFocused ? 'listening' : 'idle'}
-                            />
-                            <h1 className="welcome-greeting">{welcomeGreeting}</h1>
+                            <SPFie typing={inputFocused && input.length > 0} />
+                            <h1 className={`welcome-greeting${firstName.length > 4 ? ' longer-name' : ''}`}>
+                                {welcomeGreeting}
+                            </h1>
                         </motion.div>
-                    ) : (
-                        <motion.div
-                            key="conversation-body"
-                            initial={prefersReducedMotion ? false : { opacity: 0 }}
-                            animate={{ opacity: 1 }}
-                            exit={prefersReducedMotion ? undefined : { opacity: 0 }}
-                            transition={{ duration: 0.22, ease: EASE }}
-                            className="support-body"
-                            ref={messagesScrollRef}
-                            data-chat-messages-scroll="true"
-                            onScroll={onMessagesScroll}
-                            onWheel={onMessagesUserScroll}
-                            onTouchMove={onMessagesUserScroll}
-                        >
+                    )}
+                </AnimatePresence>
+
+                {!isWelcomeMode && (
+                    <motion.div
+                        initial={prefersReducedMotion ? false : { opacity: 0 }}
+                        animate={{ opacity: 1 }}
+                        transition={{ duration: 0.22, ease: EASE }}
+                        className="support-body"
+                        ref={messagesScrollRef}
+                        data-chat-messages-scroll="true"
+                        onScroll={onMessagesScroll}
+                        onWheel={onMessagesUserScroll}
+                        onTouchMove={onMessagesUserScroll}
+                    >
                             {hasOlder && (
                                 <button className="chip mt-4" disabled={handoffBusy} onClick={() => action('older')}>
                                     Earlier messages
@@ -802,29 +838,45 @@ export default function ChatConversationScreen({
                                 </div>
                             )}
                             {waiting && (
-                                <section className="handoff-card">
-                                    <strong>
-                                        <Headset size={19} />
-                                        Your request is with Sales
-                                    </strong>
-                                    <p>
-                                        {thread?.staffConnected === false
-                                            ? 'No specialist is connected right now. Leave a message and the team can reply here.'
-                                            : 'You can keep browsing. A specialist will reply in this conversation.'}
+                                <section className="handoff-card" aria-label="Sales request queued">
+                                    <p className="!mt-0 text-[13.5px] leading-relaxed text-[#27272A]">
+                                        {thread?.shopHours?.configured && thread.shopHours.isOpenNow === false
+                                            ? `Outside studio hours (${thread.shopHours.summary}). Message Sales or attach a photo below and a specialist will reply here when open.`
+                                            : thread?.staffConnected === false
+                                              ? 'Your request is queued. Message Sales or attach a photo below and a specialist will reply in this conversation.'
+                                              : 'Your request is queued. You can keep browsing, or message Sales and attach photos below.'}
                                     </p>
-                                    <div className="support-actions">
-                                        <button onClick={() => inputRef.current?.focus()}>
-                                            <Plus size={15} />
-                                            Add details
+                                    <div className="mt-3 flex flex-col items-start gap-1 border-t border-zinc-200/80 pt-2.5">
+                                        <button
+                                            type="button"
+                                            className="text-[13px] font-semibold text-[#C2410C] hover:underline disabled:opacity-50"
+                                            disabled={handoffBusy}
+                                            onClick={() => action('cancel')}
+                                        >
+                                            Return to AI
                                         </button>
-                                        <button onClick={() => gallery.current?.click()}>
-                                            <Camera size={16} />
-                                            Photo
-                                        </button>
+                                        <small className="text-[11.5px] leading-snug text-[#626269]">
+                                            Withdraws this pending Sales request and keeps your chat history.
+                                        </small>
                                     </div>
-                                    <button className="return-ai" disabled={handoffBusy} onClick={() => action('cancel')}>
-                                        Return to AI
-                                    </button>
+                                </section>
+                            )}
+                            {thread?.linkedBookingId && (
+                                <section className="handoff-card" aria-label="Linked booking">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="text-[13px] font-semibold text-[#18181B]">
+                                            Booking {thread.linkedBookingReference || 'confirmed'}
+                                        </div>
+                                        {authenticated && (
+                                            <a
+                                                href="/customer/dashboard"
+                                                className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 py-1 text-[12px] font-semibold text-[#18181B] hover:border-[#eba684] hover:text-[#C2410C]"
+                                            >
+                                                View booking
+                                                <ArrowUpRight size={13} />
+                                            </a>
+                                        )}
+                                    </div>
                                 </section>
                             )}
                             {reviewing && agentIdentity.kind === 'human' && !closed && (
@@ -927,9 +979,8 @@ export default function ChatConversationScreen({
                                 </motion.div>
                             )}
                             <div ref={endRef} />
-                        </motion.div>
-                    )}
-                </AnimatePresence>
+                    </motion.div>
+                )}
 
                 <AnimatePresence>
                     {leadRequired && !isSalesHandoff && (registrationStep === 'idle' || registrationStep === 'sent') && (
@@ -937,69 +988,115 @@ export default function ChatConversationScreen({
                             initial={{ opacity: 0, height: 0 }}
                             animate={{ opacity: 1, height: 'auto' }}
                             exit={{ opacity: 0, height: 0 }}
-                            className="contact-capture max-h-[54%] overflow-auto shrink-0 border-t !border-gray-100 px-4 py-2"
+                            className="contact-capture max-h-[60%] overflow-auto shrink-0 border-t !border-gray-100 px-4 py-2.5"
                         >
-                            <div className="rounded-[28px] border !border-gray-200 bg-white text-gray-900 p-5 shadow-[0_12px_32px_rgba(15,23,42,0.08)]">
-                                <p className="text-[16px] font-semibold text-[#15171C]">
+                            <div className="rounded-[24px] border !border-gray-200 bg-white p-4 text-gray-900 shadow-[0_12px_32px_rgba(15,23,42,0.08)] sm:p-5">
+                                <div className="flex items-center justify-between gap-2">
+                                    <p className="text-[15.5px] font-semibold text-[#15171C]">
+                                        {contactCapturePurpose === 'handoff'
+                                            ? 'Connect with AutoSPF+ Sales'
+                                            : 'Get a tailored SPF quote'}
+                                    </p>
+                                    {contactCapturePurpose === 'handoff' && (
+                                        <span className="shrink-0 rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                                            Draft
+                                        </span>
+                                    )}
+                                </div>
+                                <p className="mt-1 text-[12.5px] leading-relaxed text-[#52525B]">
                                     {contactCapturePurpose === 'handoff'
-                                        ? 'Connect with AutoSPF+ Sales'
-                                        : 'Get a tailored SPF quote'}
-                                </p>
-                                <p className="mt-1 text-[13px] leading-relaxed text-[#6B7280]">
-                                    {contactCapturePurpose === 'handoff'
-                                        ? 'Share your name and mobile number so Sales can identify and assist you in this conversation.'
+                                        ? 'Sales will see your name, mobile number, and this chat history so you don’t need to repeat your concern.'
                                         : 'Share your contact details and our studio team will follow up with the right protection package for your vehicle.'}
                                 </p>
-                                <div className="mt-3 space-y-2">
-                                    <div className="flex h-12 items-center gap-2 rounded-[14px] border !border-gray-200 bg-gray-50 px-3 transition-colors focus-within:!border-[#C2410C]">
-                                        <User className="h-4 w-4 shrink-0 text-gray-400" />
-                                        <Input
-                                            value={leadName}
-                                            onChange={(e) => onLeadNameChange(e.target.value)}
-                                            aria-label="Your name"
-                                            placeholder="Your name"
-                                            className="h-9 border-0 bg-transparent p-0 text-sm focus-visible:ring-0"
-                                        />
+                                <div className="mt-3 space-y-2.5">
+                                    <div>
+                                        <label
+                                            htmlFor="concierge-lead-name"
+                                            className="mb-1 block text-[12px] font-semibold text-[#27272A]"
+                                        >
+                                            Name
+                                        </label>
+                                        <div className="contact-field-box">
+                                            <User className="h-4 w-4 shrink-0 text-gray-400" aria-hidden="true" />
+                                            <input
+                                                id="concierge-lead-name"
+                                                type="text"
+                                                autoComplete="name"
+                                                value={leadName}
+                                                onChange={(e) => onLeadNameChange(e.target.value)}
+                                                placeholder="Your full name"
+                                                disabled={handoffBusy}
+                                                className="contact-field-input"
+                                            />
+                                        </div>
                                     </div>
-                                    <div className="flex h-12 items-center gap-2 rounded-[14px] border !border-gray-200 bg-gray-50 px-3 transition-colors focus-within:!border-[#C2410C]">
-                                        <PhoneCall className="h-4 w-4 shrink-0 text-gray-400" />
-                                        <Input
-                                            value={leadPhone}
-                                            onChange={(e) => onLeadPhoneChange(e.target.value)}
-                                            type="tel"
-                                            aria-label="Phone number"
-                                            placeholder="Phone number"
-                                            className="h-9 border-0 bg-transparent p-0 text-sm focus-visible:ring-0"
-                                        />
+                                    <div>
+                                        <label
+                                            htmlFor="concierge-lead-phone"
+                                            className="mb-1 block text-[12px] font-semibold text-[#27272A]"
+                                        >
+                                            Mobile number
+                                        </label>
+                                        <div className="contact-field-box">
+                                            <PhoneCall className="h-4 w-4 shrink-0 text-gray-400" aria-hidden="true" />
+                                            <input
+                                                id="concierge-lead-phone"
+                                                type="tel"
+                                                autoComplete="tel"
+                                                value={leadPhone}
+                                                onChange={(e) => onLeadPhoneChange(e.target.value)}
+                                                onKeyDown={(e) => {
+                                                    if (e.key === 'Enter') {
+                                                        e.preventDefault();
+                                                        onLeadSubmit();
+                                                    }
+                                                }}
+                                                placeholder="09XX XXX XXXX"
+                                                disabled={handoffBusy}
+                                                className="contact-field-input"
+                                            />
+                                        </div>
                                     </div>
                                 </div>
-                                <button
-                                    type="button"
-                                    onClick={onLeadSubmit}
-                                    disabled={handoffBusy}
-                                    className="mt-3 flex h-11 w-full items-center justify-center rounded-[14px] text-[13px] font-bold text-white disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
-                                    style={{ backgroundColor: '#c2410c' }}
-                                >
-                                    {contactCapturePurpose === 'handoff'
-                                        ? handoffBusy
-                                            ? 'Connecting...'
-                                            : 'Continue to Sales'
-                                        : 'Submit details'}
-                                </button>
+                                {leadError ? (
+                                    <p
+                                        role="alert"
+                                        className="mt-2.5 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[12px] font-medium text-red-700"
+                                    >
+                                        {leadError}
+                                    </p>
+                                ) : null}
+                                <div className="mt-3.5 flex items-center gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={cancelLead}
+                                        disabled={handoffBusy}
+                                        className="inline-flex h-11 items-center justify-center rounded-[14px] border border-zinc-200 bg-white px-3.5 text-[13px] font-semibold text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
+                                    >
+                                        Cancel
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={onLeadSubmit}
+                                        disabled={handoffBusy}
+                                        className="primary flex-1 !min-h-[44px] !rounded-[14px] text-[13px]"
+                                    >
+                                        {contactCapturePurpose === 'handoff'
+                                            ? handoffBusy
+                                                ? 'Connecting…'
+                                                : 'Continue to Sales'
+                                            : 'Submit details'}
+                                    </button>
+                                </div>
                             </div>
                         </motion.div>
                     )}
                 </AnimatePresence>
 
-                {leadRequired && (
-                    <button onClick={cancelLead} className="support-info" disabled={handoffBusy}>
-                        Cancel
-                    </button>
-                )}
-
                 <motion.footer
                     layout={prefersReducedMotion ? false : 'position'}
-                    transition={{ duration: 0.3, ease: EASE }}
+                    layoutDependency={isWelcomeMode}
+                    transition={{ duration: 0.35, ease: [0.22, 0.72, 0.26, 1] }}
                     className={`concierge-composer-dock ${isWelcomeMode ? 'is-welcome' : 'is-active'}`}
                 >
                     {notice && !isWelcomeMode && (
@@ -1014,6 +1111,12 @@ export default function ChatConversationScreen({
                     )}
                     {closed ? (
                         <div className="support-actions">
+                            {thread?.linkedBookingId && authenticated && (
+                                <a href="/customer/dashboard">
+                                    View booking
+                                    <ArrowUpRight size={14} />
+                                </a>
+                            )}
                             {handoffStatus === 'resolved' && thread?.handedOffAt && (
                                 <button onClick={() => action('reopen')} disabled={handoffBusy}>
                                     Reopen with Sales
@@ -1089,35 +1192,18 @@ export default function ChatConversationScreen({
                                     )}
                                 </div>
                             )}
-                            <div
-                                className={`composer-card ${isWelcomeMode ? 'is-welcome' : 'is-active'} ${inputFocused ? 'is-focused' : ''}`}
-                            >
+                            <div className={`composer-card ${isWelcomeMode ? 'is-welcome' : 'is-active'}`}>
                                 <div className="composer-input-wrap">
-                                    {showOverlayPlaceholder && (
-                                        <div className="composer-placeholder" aria-hidden="true">
-                                            <AnimatePresence mode="wait" initial={false}>
-                                                <motion.span
-                                                    key={placeholderIndex}
-                                                    initial={prefersReducedMotion ? false : { opacity: 0, y: 2 }}
-                                                    animate={{ opacity: 1, y: 0 }}
-                                                    exit={prefersReducedMotion ? undefined : { opacity: 0, y: -2 }}
-                                                    transition={{ duration: 0.24, ease: EASE }}
-                                                >
-                                                    {CONCIERGE_PLACEHOLDERS[placeholderIndex]}
-                                                </motion.span>
-                                            </AnimatePresence>
-                                        </div>
-                                    )}
                                     <textarea
                                         ref={inputRef}
                                         value={input}
                                         onChange={(e) => onInputChange(e.target.value)}
                                         onFocus={onInputFocus}
                                         onBlur={onInputBlur}
-                                        placeholder={showOverlayPlaceholder ? '' : activePlaceholder}
+                                        placeholder={activePlaceholder}
                                         aria-label="Message"
                                         maxLength={4000}
-                                        rows={isWelcomeMode ? 2 : 1}
+                                        rows={1}
                                         disabled={composerDisabled}
                                         onKeyDown={(e) => {
                                             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -1139,7 +1225,7 @@ export default function ChatConversationScreen({
                                             title="Attach photo"
                                             onClick={() => showTools(!tools)}
                                         >
-                                            <Plus size={19} strokeWidth={1.75} />
+                                            <Plus size={21} strokeWidth={1.6} />
                                         </button>
                                         {ai && !leadRequired && !showConnectToSales && (
                                             <button
@@ -1150,7 +1236,7 @@ export default function ChatConversationScreen({
                                                 title="Speak with a Sales Specialist"
                                                 onClick={onHandoff}
                                             >
-                                                <Headset size={17} strokeWidth={1.7} />
+                                                <Headset size={20} strokeWidth={1.6} />
                                             </button>
                                         )}
                                     </div>
@@ -1175,9 +1261,10 @@ export default function ChatConversationScreen({
                                                 disabled={!canSend}
                                                 aria-label="Send message"
                                                 title="Send message"
+                                                onMouseDown={(event) => event.preventDefault()}
                                                 onClick={onSend}
                                             >
-                                                <ArrowUp size={18} strokeWidth={2.2} />
+                                                <ArrowUp size={20} strokeWidth={2} />
                                             </button>
                                         )}
                                     </div>
@@ -1186,8 +1273,6 @@ export default function ChatConversationScreen({
                         </>
                     )}
                 </motion.footer>
-
-                {isWelcomeMode && <div className="welcome-bottom-spacer" aria-hidden="true" />}
 
                 {disclaimerText && (
                     <div className="concierge-disclaimer" role="note">

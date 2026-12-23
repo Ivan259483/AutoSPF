@@ -1,3 +1,4 @@
+import { contextOutdated, availableStarts, bookingPrefill, preferredService, todayManila } from './conciergePreparation';
 import { useEffect, useMemo, useState } from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { CalendarPlus2, Loader2, ShieldCheck, X } from 'lucide-react';
@@ -36,42 +37,15 @@ const VEHICLE_TYPES: { value: VehicleType; label: string }[] = [
   { value: 'highend', label: 'High-end Sedan' },
 ];
 
-const todayIso = () => {
-  const now = new Date();
-  return new Date(now.getTime() - now.getTimezoneOffset() * 60_000)
-    .toISOString()
-    .slice(0, 10);
-};
-
-function vehicleDraft(label: string) {
-  if (!label || label === 'Not provided')
-    return { year: '', make: '', model: '' };
-  const parts = label.trim().split(/\s+/);
-  const year = /^\d{4}$/.test(parts[0] || '') ? parts.shift() || '' : '';
-  return { year, make: parts.shift() || '', model: parts.join(' ') };
-}
-
 export default function BookingFromChatModal({
   conversation,
   onClose,
   onCreated,
 }: Props) {
-  const parsedVehicle = vehicleDraft(conversation.vehicle);
-  const offeredSlot = conversation.offeredSchedule?.[0];
-  const [draft, setDraft] = useState<BookingFromChatDraft>({
-    customerName: conversation.customerName,
-    phone: conversation.phone === 'Not provided' ? '' : conversation.phone,
-    vehicleYear: parsedVehicle.year,
-    vehicleMake: parsedVehicle.make,
-    vehicleModel: parsedVehicle.model,
-    vehicleColor: '',
-    plate: conversation.plate,
-    vehicleType: conversation.selectedVehicleType || '',
-    serviceId: conversation.selectedServiceId || '',
-    bookingDate: offeredSlot?.date || '',
-    bookingTime: offeredSlot?.time || '',
-    notes: conversation.bookingNotes,
-  });
+  const [draft,setDraft]=useState<BookingFromChatDraft>(()=>bookingPrefill(conversation));
+  const [initial]=useState(conversation);
+  const [confirmed,setConfirmed]=useState(false);
+  const stale=contextOutdated(conversation)||initial.copilot?.revision!==conversation.copilot?.revision;
   const [services, setServices] = useState<BackendService[]>([]);
   const [slots, setSlots] = useState<Slot[]>([]);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
@@ -79,12 +53,14 @@ export default function BookingFromChatModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
-  const updateDraft = (field: keyof BookingFromChatDraft, value: string) =>
+  const updateDraft = (field: keyof BookingFromChatDraft, value: string) => {
+    setConfirmed(false);
     setDraft((current) => ({
       ...current,
       [field]: value,
       ...(field === 'bookingDate' ? { bookingTime: '' } : {}),
     }));
+  };
 
   useEffect(() => {
     let active = true;
@@ -93,19 +69,7 @@ export default function BookingFromChatModal({
         if (!active) return;
         const rows = Array.isArray(response?.data) ? response.data : [];
         setServices(rows);
-        const preferred = rows.find((service: BackendService) =>
-          conversation.serviceInterest
-            .toLowerCase()
-            .includes(service.name.toLowerCase()),
-        );
-        setDraft((current) => ({
-          ...current,
-          serviceId: rows.some(
-            (service: BackendService) => service._id === current.serviceId,
-          )
-            ? current.serviceId
-            : (preferred || rows[0])?._id || '',
-        }));
+        setDraft(current=>({...current,serviceId:preferredService(initial,rows)}));
         if (!rows.length)
           setError('No published services are available for booking.');
       })
@@ -114,25 +78,22 @@ export default function BookingFromChatModal({
     return () => {
       active = false;
     };
-  }, [conversation.serviceInterest]);
+  }, [initial]);
 
   useEffect(() => {
     if (!draft.bookingDate) {
+      setLoadingSlots(false);
       setSlots([]);
       return;
     }
     let active = true;
+    setSlots([]);
     setLoadingSlots(true);
     setError('');
     void OrderService.getAvailableSlots(draft.bookingDate)
       .then((response) => {
         if (!active) return;
-        const available = (response.slots || []).filter(
-          (slot) =>
-            slot.status !== 'FULL' &&
-            slot.status !== 'OVER_CAPACITY' &&
-            Number(slot.available) > 0,
-        );
+        const available=availableStarts(response);
         setSlots(available);
         setDraft((current) => ({
           ...current,
@@ -163,7 +124,9 @@ export default function BookingFromChatModal({
     (service) => service._id === draft.serviceId,
   );
   const selectedPrice = selectedService
-    ? getEffectivePrice(selectedService, draft.vehicleType as VehicleType)
+    ? selectedService.packageCode || selectedService.billingGroup === 'ceramic_spf' || /\bspf\s*\d/i.test(selectedService.name)
+      ? getEffectivePrice(selectedService, draft.vehicleType as VehicleType)
+      : selectedService.basePrice
     : 0;
   const registeredCustomer =
     Boolean(conversation.customerId) &&
@@ -181,7 +144,7 @@ export default function BookingFromChatModal({
     draft.bookingTime,
   ];
   const canSubmit =
-    registeredCustomer &&
+    confirmed && !stale && !conversation.linkedBookingId && slots.some(s=>s.time===draft.bookingTime) && registeredCustomer &&
     requiredFields.every((value) => value.trim()) &&
     (selectedPrice ?? 0) > 0 &&
     !submitting &&
@@ -193,7 +156,7 @@ export default function BookingFromChatModal({
             style: 'currency',
             currency: 'PHP',
             maximumFractionDigits: 0,
-          }).format(selectedPrice)
+          }).format(Number(selectedPrice))
         : 'Not configured',
     [selectedPrice],
   );
@@ -206,13 +169,7 @@ export default function BookingFromChatModal({
       const availability = await OrderService.getAvailableSlots(
         draft.bookingDate,
       );
-      const stillAvailable = (availability.slots || []).some(
-        (slot) =>
-          slot.time === draft.bookingTime &&
-          slot.status !== 'FULL' &&
-          slot.status !== 'OVER_CAPACITY' &&
-          Number(slot.available) > 0,
-      );
+      const stillAvailable=availableStarts(availability).some(slot=>slot.time===draft.bookingTime);
       if (!stillAvailable) {
         setDraft((current) => ({ ...current, bookingTime: '' }));
         setError(
@@ -222,6 +179,7 @@ export default function BookingFromChatModal({
       }
       const response = await OrderService.createOrder({
         sourceConversationId: conversation.id,
+        reviewedPrice: selectedPrice,
         customer: conversation.customerId,
         customerName: draft.customerName.trim(),
         customerPhone: draft.phone.trim(),
@@ -292,8 +250,7 @@ export default function BookingFromChatModal({
                   Create booking from chat
                 </DialogPrimitive.Title>
                 <DialogPrimitive.Description className="mt-1 text-xs leading-5 text-slate-500">
-                  Collected details are prefilled. Only missing booking
-                  information is required.
+                  {registeredCustomer?'Registered account':'Guest contact'} · Review the suggested details from chat before creating a booking.
                 </DialogPrimitive.Description>
               </div>
             </div>
@@ -311,7 +268,15 @@ export default function BookingFromChatModal({
               void handleSubmit();
             }}
           >
-            <div className="max-h-[70vh] space-y-5 overflow-y-auto px-5 py-5">
+            <div className="max-h-[calc(95dvh-200px)] space-y-5 overflow-y-auto px-5 py-5">
+              {stale&&<p role="alert" className="rounded-xl bg-amber-50 p-3 text-xs text-amber-900">New information arrived. Reopen this form to review updated details.</p>}
+              {initial.copilot&&<div className="rounded-xl bg-orange-50 px-3 py-2 text-xs leading-5 text-orange-950">
+                <strong>From the conversation</strong> · {initial.copilot.services.join(', ') || initial.serviceInterest}
+                {initial.copilot.selectedPackage?' · '+initial.copilot.selectedPackage:initial.copilot.packages.length?' · Package not confirmed':''}
+                {initial.copilot.schedule&&<p>Requested “{initial.copilot.schedule.originalText}” · Manila time</p>}
+                {initial.vehicleId&&<p>Account vehicle · {initial.vehicle}</p>}
+                {initial.copilot.multiple&&<p>Confirm the intended vehicle before proceeding.</p>}
+              </div>}
               {!registeredCustomer ? (
                 <p
                   role="alert"
@@ -367,6 +332,7 @@ export default function BookingFromChatModal({
                     }
                     className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-blue-400"
                   >
+                    <option value="">Choose a confirmed service</option>
                     {services.map((service) => (
                       <option key={service._id} value={service._id}>
                         {service.name}
@@ -386,7 +352,7 @@ export default function BookingFromChatModal({
                   Appointment date
                   <input
                     type="date"
-                    min={todayIso()}
+                    min={todayManila()}
                     value={draft.bookingDate}
                     onChange={(event) =>
                       updateDraft('bookingDate', event.target.value)
@@ -430,6 +396,10 @@ export default function BookingFromChatModal({
                   {error}
                 </p>
               ) : null}
+              <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
+               <input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)} />
+               The customer confirmed the vehicle, service and appointment details.
+              </label>
               <p className="flex items-start gap-2 text-[11px] leading-5 text-slate-500">
                 <ShieldCheck
                   size={14}

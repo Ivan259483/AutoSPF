@@ -9,6 +9,11 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 process.env.JWT_SECRET ||= 'slot_availability_test_jwt_secret';
 process.env.ENCRYPTION_KEY ||= '12345678901234567890123456789012';
 process.env.NODE_ENV = 'test';
+// Payment proof fixtures must stay inline, even on machines with an uploader configured.
+process.env.CLOUDINARY_CLOUD_NAME = '';
+process.env.CLOUDINARY_API_KEY = '';
+process.env.CLOUDINARY_API_SECRET = '';
+process.env.CLOUDINARY_UPLOAD_PRESET = '';
 process.env.EMAIL_PROVIDER = 'console';
 process.env.RESEND_API_KEY = '';
 process.env.EMAIL_USER = '';
@@ -22,6 +27,7 @@ const { BOOKING_MANAGER_ROLES, STAFF_2FA_AUTH_LEVEL } = await import(
 const { authenticate, authorize } = await import(
   '../middleware/auth.middleware.js'
 );
+const { default: SystemState } = await import('../models/systemState.model.js');
 const { default: ActivityLog } = await import('../models/activityLog.model.js');
 const { default: BookingSlotCounter } = await import(
   '../models/bookingSlotCounter.model.js'
@@ -329,6 +335,7 @@ before(async () => {
 
 beforeEach(async () => {
   await mongoose.connection.db.dropDatabase();
+  await SystemState.create({ mode: 'development' });
   await Promise.all([
     BookingSlotCounter.syncIndexes(),
     Order.syncIndexes(),
@@ -1330,6 +1337,22 @@ test('Sales can create exactly one scheduled booking from a verified Concierge h
     sourceConversationId: conversationId,
     vehicleType: vehicle.vehicleType,
   };
+
+  const anotherAgent = await seedStaffActor('sales');
+  const denied = await requestJson('/api/orders', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + tokenFor(anotherAgent) },
+    body: JSON.stringify(payload),
+  });
+  assert.equal(denied.response.status, 400);
+  const changed = await requestJson('/api/orders', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ ...payload, reviewedPrice: 1 }),
+  });
+  assert.equal(changed.response.status, 409);
+  assert.equal(changed.body.errorCode, 'QUOTE_CHANGED');
+  assert.equal(await Order.countDocuments({ sourceConversationId: conversationId }), 0);
 
   const created = await requestJson('/api/orders', {
     method: 'POST',

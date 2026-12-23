@@ -1,23 +1,4 @@
-export const SUGGESTED_CHAT_PROMPTS = [
-  'SPF packages & pricing',
-  'Book an appointment',
-  'Track my vehicle',
-  'Ceramic coating info',
-] as const;
-
 let localMessageSequence = 0;
-
-type ChatStateMessage = {
-  id?: string;
-  sender: string;
-  metadata?: Record<string, unknown>;
-};
-
-type SuggestedPromptVisibilityInput = {
-  messages: readonly ChatStateMessage[];
-  handoffStatus: string;
-  hasError: boolean;
-};
 
 export function resolveChatSubmission(input: string, explicitMessage?: string): string {
   return (explicitMessage ?? input).trim();
@@ -39,19 +20,20 @@ export function resolveChatSendState(input: string, blocked: boolean) {
   };
 }
 
-export function shouldShowSuggestedChatPrompts({
-  messages,
-  handoffStatus,
-  hasError,
-}: SuggestedPromptVisibilityInput): boolean {
-  if (hasError || handoffStatus !== 'ai_handling' || messages.length !== 1) {
-    return false;
+// A specific question from the service takes precedence over example text.
+export function resolveChatPrompt(message?: { sender: string; metadata?: Record<string, unknown> }) {
+  if (message?.sender === 'system') return 'Type your message…';
+  if (message?.sender !== 'assistant') return undefined;
+  const meta = message.metadata;
+  if (meta?.intent === 'tracker') return 'Booking reference';
+  if (meta?.onboardingStatus === 'submitting') return 'Securing your setup link...';
+  if (meta?.onboardingStatus === 'collecting' || meta?.onboardingStatus === 'failed') {
+    switch (meta.onboardingStep) {
+      case 'firstName': return 'First name';
+      case 'lastName': return 'Last name';
+      case 'email': return 'Email address';
+      case 'phone': return 'Mobile number';
+    }
   }
-
-  const [message] = messages;
-  const isWelcome =
-    message.sender === 'assistant' &&
-    (message.id === 'welcome' || message.metadata?.type === 'concierge_welcome');
-
-  return isWelcome && !messages.some((item) => item.sender === 'user');
+  return undefined;
 }

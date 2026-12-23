@@ -381,11 +381,13 @@ function ConditionalChatWidget() {
     if (isAuthRoute) return null;
     if (isPublicTrackerRoute) return null;
     if (getSafeUserRole(user?.role) === 'sales') return null;
+    const conversationParam = new URLSearchParams(search).get('conversation') || '';
     return (
         <ChatWidget
-            key={(user?.id || 'guest')+(new URLSearchParams(search).get('conversation')||'')}
+            key={(user?.id || 'guest') + conversationParam}
             currentUserName={user?.name}
             isAuthenticated={Boolean(user)}
+            initialOpen={Boolean(conversationParam)}
         />
     );
 }

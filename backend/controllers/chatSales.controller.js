@@ -1,6 +1,15 @@
+import { salesCopilot, salesBrief, salesTools, runSuggestion, verifiedOptions } from '../services/salesCopilot.service.js';
 import User from '../models/user.model.js';
 import ChatConversation from '../models/chatConversation.model.js';
 import ChatMessage from '../models/chatMessage.model.js';
+import ShopAvailability, { normalizeRecurringSchedule } from '../models/shopAvailability.model.js';
+import ScheduledClosure from '../models/scheduledClosure.model.js';
+import {
+  getClockInTimeZone,
+  getEffectiveEmergencyClosureState,
+  SHOP_TIME_ZONE,
+} from '../utils/businessAvailability.utils.js';
+import { logActivity } from '../utils/logActivity.utils.js';
 import {
   assist,
   conflict,
@@ -44,36 +53,106 @@ const sendKnownError = (res, error, next) => {
   return next(error);
 };
 
+const SHORT_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const ORDERED_DOWS = [1, 2, 3, 4, 5, 6, 0];
+
+const toMinutes = (hhmm = '00:00') => {
+  const [h, m] = String(hhmm).split(':').map(Number);
+  return (Number(h) || 0) * 60 + (Number(m) || 0);
+};
+
+const formatClock12 = (hhmm = '') => {
+  const match = String(hhmm).match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return hhmm;
+  let hour = Number(match[1]);
+  const minute = match[2];
+  const suffix = hour >= 12 ? 'PM' : 'AM';
+  hour %= 12;
+  if (hour === 0) hour = 12;
+  return `${hour}:${minute} ${suffix}`;
+};
+
+const buildConfiguredHoursSummary = (schedule = []) => {
+  const byDow = new Map(schedule.map((row) => [row.dow, row]));
+  const groups = [];
+  for (const dow of ORDERED_DOWS) {
+    const row = byDow.get(dow);
+    const label = SHORT_DAYS[dow];
+    const value = row?.open ? `${formatClock12(row.from)}–${formatClock12(row.to)}` : 'Closed';
+    const prev = groups[groups.length - 1];
+    if (prev && prev.value === value) prev.end = label;
+    else groups.push({ start: label, end: label, value });
+  }
+  return groups
+    .map((g) => `${g.start}${g.end !== g.start ? `–${g.end}` : ''}: ${g.value}`)
+    .join(' · ');
+};
+
+async function resolveConfiguredShopHours() {
+  try {
+    const availability = await ShopAvailability.getSingleton();
+    const schedule = normalizeRecurringSchedule(availability?.recurringSchedule);
+    if (!schedule.some((row) => row.open)) return null;
+    const clock = getClockInTimeZone(new Date(), SHOP_TIME_ZONE);
+    const emergency = getEffectiveEmergencyClosureState(availability, clock).emergencyClosed;
+    const dow = new Date(`${clock.date}T12:00:00Z`).getUTCDay();
+    const today = schedule.find((row) => row.dow === dow);
+    let closedToday = false;
+    try {
+      const dayStart = new Date(`${clock.date}T00:00:00+08:00`);
+      const dayEnd = new Date(`${clock.date}T23:59:59.999+08:00`);
+      closedToday = Boolean(
+        await ScheduledClosure.exists({
+          fromDate: { $lte: dayEnd },
+          toDate: { $gte: dayStart },
+        }),
+      );
+    } catch {
+      closedToday = false;
+    }
+    const isOpenNow =
+      !emergency &&
+      !closedToday &&
+      Boolean(today?.open) &&
+      clock.minutes >= toMinutes(today.from) &&
+      clock.minutes < toMinutes(today.to);
+    return {
+      configured: true,
+      isOpenNow,
+      summary: buildConfiguredHoursSummary(schedule),
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function includePresence(result) {
   if (result.conversation?.status !== 'needs_sales') return;
-  const {getIO}=await import('../utils/socket.utils.js');
+  const shopHours = await resolveConfiguredShopHours();
+  if (shopHours) {
+    result.conversation.shopHours = shopHours;
+  }
+  const { getIO } = await import('../utils/socket.utils.js');
   let io;
-  try { io=getIO(); } catch { return; }
+  try {
+    io = getIO();
+  } catch {
+    return;
+  }
   // Connection is not availability. Only a confirmed empty room supports
   // an offline notice. Absence of a socket adapter gives no estimate.
   try {
-    const staff=await io.in('support:staff:all').fetchSockets();
-    result.conversation.staffConnected=staff.length>0;
-  } catch { /* Presence unavailable. The request is still queued. */ }
+    const staff = await io.in('support:staff:all').fetchSockets();
+    result.conversation.staffConnected = staff.length > 0;
+  } catch {
+    /* Presence unavailable. The request is still queued. */
+  }
 }
 
 function publish(id, event, key) {
   notifyChat(id, event, key).catch((error) =>
     console.warn('Chat notification failed', error.code || error.name),
   );
-}
-async function summarize(id, version) {
-  const row = await ChatConversation.findOne({
-    conversationId: id,
-    lifecycleVersion: version,
-  }).lean();
-  if (!row) return;
-  const generatedSummary = await assist(row, 'summary');
-  await ChatConversation.updateOne(
-    { conversationId: id, handedOffAt: row.handedOffAt },
-    { $set: { generatedSummary } },
-  );
-  publish(id, 'summary');
 }
 async function acknowledgeDelivery(req, staff) {
   const conversationId = req.params.conversationId;
@@ -107,9 +186,11 @@ async function write(req, work) {
         .lean();
       if (String(latest?._id) !== req.body.messageId) throw conflict();
     }
+    const adminDeleteOverride = req.method === 'DELETE' && req.user?.role === 'administrator';
     if (
       req.user &&
       req.user.role !== 'customer' &&
+      !adminDeleteOverride &&
       row.assignedSalesId &&
       String(row.assignedSalesId) !== String(req.user.id)
     ) {
@@ -166,8 +247,30 @@ export const assistantTool = async (req, res, next) => {
     if (!row) throw missing();
     if (String(row.assignedSalesId) !== String(req.user.id))
       throw conflict('Accept this conversation first.');
-    const text = await assist(row, req.body?.tool, req.body?.draft);
-    res.json({ text });
+    const {tool, draft, revision, category, previous}=req.body || {};
+    if (typeof tool!=='string' || ['closed','resolved','converted'].includes(row.status)) throw conflict();
+    const context=await salesCopilot(row);
+    if (revision && revision!==context.revision) throw conflict('New messages are available. Refresh the conversation.');
+    let result;
+    if (tool==='pricing') {
+      if(typeof category!=='string') throw conflict();
+      result={options:await verifiedOptions(category,context.budget,context.packages)};
+    } else if (tool==='brief' || tool==='summary') {
+      result=await salesBrief(context);
+      if(tool==='summary')result.text=result.summary;
+    } else if (Object.hasOwn(salesTools,tool)) {
+      result={text:salesTools[tool](context), source:'records'};
+    } else if(tool==='suggest') {
+      result=await runSuggestion(context,typeof previous==='string'?previous.slice(0,1500):'');
+    } else {
+      result={text:await assist(row,tool,draft),source:'groq'};
+    }
+    const [fresh, last]=await Promise.all([
+      ChatConversation.exists({_id:row._id,assignedSalesId:req.user.id,lifecycleVersion:row.lifecycleVersion,status:row.status,handedOffAt:row.handedOffAt}),
+      ChatMessage.findOne({$or:[{conversationId:row.conversationId},{sessionId:row.conversationId}]}).sort({createdAt:-1,_id:-1}).select('_id').lean(),
+    ]);
+    if (!fresh || String(last?._id)!==String(context.cursor?.id)) throw conflict('The conversation changed. Review the latest messages.');
+    res.json({...result,revision:context.revision});
   } catch (error) {
     return sendKnownError(res, error, next);
   }
@@ -227,9 +330,6 @@ export const handoffConversation = async (req, res, next) => {
     if (result.firstHandoff) {
       const { conversationId: id, lifecycleVersion } = result.conversation;
       publish(id, 'handoff', lifecycleVersion);
-      summarize(id, lifecycleVersion).catch((error) => {
-        if (error.status !== 409) console.warn('Summary unavailable', error.name);
-      });
     }
 
     await includePresence(result);
@@ -368,7 +468,26 @@ export const getSalesConversationDetail = async (req, res, next) => {
 
 export const removeSalesConversation = async (req, res, next) => {
   try {
-    const result = await write(req, () => deleteSalesConversation(clean(req.params.conversationId)));
+    const result = await write(req, () =>
+      deleteSalesConversation(clean(req.params.conversationId), req.user),
+    );
+    await logActivity({
+      req,
+      type: 'status_change',
+      module: 'Customer',
+      action: 'Concierge Conversation Deleted',
+      description: `${req.user?.name || 'Sales representative'} permanently deleted Concierge conversation ${result.conversationId}${result.linkedBookingPreserved ? ` (linked booking ${result.linkedBookingReference || result.linkedBookingId} preserved)` : ''}.`,
+      status: 'warning',
+      referenceId: result.conversationId,
+      metadata: {
+        conversationId: result.conversationId,
+        customerName: result.customerName,
+        linkedBookingId: result.linkedBookingId,
+        linkedBookingReference: result.linkedBookingReference,
+        linkedBookingPreserved: result.linkedBookingPreserved,
+        deletedMessages: result.deletedMessages,
+      },
+    });
     publish(req.params.conversationId, 'delete');
     try {
       getIO()
@@ -403,7 +522,16 @@ export const postSalesMessage = async (req, res, next) => {
         senderType: req.body?.senderType,
       }),
     );
-    if (!result.duplicate) publish(req.params.conversationId, 'sales', result.message.id);
+    if (!result.duplicate) {
+      if (result.joinedNow) {
+        publish(
+          req.params.conversationId,
+          'assigned',
+          result.conversation?.updatedAt ? new Date(result.conversation.updatedAt).getTime() : Date.now(),
+        );
+      }
+      publish(req.params.conversationId, 'sales', result.message.id);
+    }
     return res.status(201).json({ success: true, ...result });
   } catch (error) {
     return sendKnownError(res, error, next);

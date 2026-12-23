@@ -81,7 +81,7 @@ const getPublishedSpfServices = async () => {
     isPublished: true,
     name: { $regex: /spf\s*[-_]*(80|89|99|101)/i },
   })
-    .select('name pricing prices basePrice')
+    .select('name pricing prices basePrice catalogCard.fullInclusions')
     .lean();
 
   return services;
@@ -128,6 +128,7 @@ export const buildSpfPricingMatrix = async () => {
     return {
       packageKey,
       name: publishedService?.name || defaults.name,
+      inclusions: publishedService?.catalogCard?.fullInclusions ?? defaults.catalogCard.fullInclusions,
       description: defaults.description,
       duration: defaults.duration,
       byVehicle,
@@ -258,7 +259,7 @@ export const buildCompleteServicePriceListReply = async () => {
 
   return [
     'AutoSPF+ official service price list',
-    'SPF Ceramic Coating packages — promo price by vehicle type:',
+    'SPF Ceramic Coating packages by vehicle type:',
     ...spfRows,
     '',
     'SPF package with Nano Ceramic Window Tint:',
@@ -272,7 +273,6 @@ export const buildCompleteServicePriceListReply = async () => {
     ...ADD_ON_SERVICE_ROWS.map((row) => `• ${row.name}: ${row.price}`),
     ...(publishedOtherRows.length ? ['', 'Other published services:', ...publishedOtherRows] : []),
     '',
-    'Tell me your vehicle type and I can recommend the best AutoSPF+ package for your budget.',
   ].join('\n');
 };
 
