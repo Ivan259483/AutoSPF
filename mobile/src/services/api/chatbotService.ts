@@ -83,7 +83,6 @@ export interface ChatPreview {
   assignedSalesName?: string;
 }
 export interface ChatDetails {
-  staffConnected?: boolean;
   assignedSalesUser?: { name: string; avatarUrl?: string };
   salesReadAt?: string;
   salesDeliveredAt?: string;
@@ -155,7 +154,6 @@ export interface SalesConversationResponse extends ChatDetails {
 }
 
 export interface ChatStreamHandlers {
-  signal?: AbortSignal;
   clientMessageId?: string;
   onActivity?: (text: string) => void;
   onStart?: (payload: { clientMessageId: string; messageId?: string }) => void;
@@ -186,7 +184,8 @@ export const chatbotService = {
     if (!requested && !_sessionId) {
       const { rows: threads } = await this.list();
       sessionId =
-        threads.find((row) => row.conversationId === sessionId)?.conversationId || threads[0]?.conversationId;
+        threads.find((row) => row.conversationId === sessionId)?.conversationId ||
+        threads[0]?.conversationId;
     }
     if (epoch !== sessionEpoch) throw new Error('Session ended');
     if (!sessionId) return this.startNewConversation(source);
@@ -235,24 +234,15 @@ export const chatbotService = {
   },
 
   /** Send a message and receive an AI reply */
-  async sendMessage(
-    message: string,
-    context?: any,
-    clientMessageId?: string,
-    signal?: AbortSignal,
-  ): Promise<ChatSendResponse> {
+  async sendMessage(message: string, context?: any, clientMessageId?: string): Promise<ChatSendResponse> {
     const sessionId = await getSessionId();
-    const response = await apiClient.post<{ success: boolean } & ChatSendResponse>(
-      '/chat/message',
-      {
-        sessionId,
-        message,
-        context,
-        clientMessageId,
-        guestKey: await getGuestKey(),
-      },
-      { signal },
-    );
+    const response = await apiClient.post<{ success: boolean } & ChatSendResponse>('/chat/message', {
+      sessionId,
+      message,
+      context,
+      clientMessageId,
+      guestKey: await getGuestKey(),
+    });
 
     return {
       reply: response.data.reply || 'Sorry, I could not process your message.',
@@ -291,7 +281,6 @@ export const chatbotService = {
 
       const cleanup = () => {
         clearTimeout(startTimeout);
-        handlers.signal?.removeEventListener('abort', abort);
         clearTimeout(timeout);
         socket.off('chat:stream:activity', activity);
         socket.off('chat:stream:start', onStart);
@@ -334,12 +323,6 @@ export const chatbotService = {
       const activity = (event: { clientMessageId: string; text: string }) => {
         if (matches(event)) handlers.onActivity?.(event.text);
       };
-      const abort = () => {
-        cleanup();
-        reject(new Error('Generation stopped.'));
-      };
-      if (handlers.signal?.aborted) return abort();
-      handlers.signal?.addEventListener('abort', abort);
       socket.on('chat:stream:activity', activity);
       socket.on('chat:stream:start', onStart);
       socket.on('chat:stream:delta', onDelta);
@@ -353,12 +336,10 @@ export const chatbotService = {
   /** Save lead info (name + phone) for guest quote requests */
   async saveLead(name: string, phone: string): Promise<{ reply?: string; action?: any }> {
     const sessionId = await getSessionId();
-    const response = await apiClient.post<{ success: boolean; reply?: string; action?: any }>('/chat/lead', {
-      sessionId,
-      name,
-      phone,
-      guestKey: await getGuestKey(),
-    });
+    const response = await apiClient.post<{ success: boolean; reply?: string; action?: any }>(
+      '/chat/lead',
+      { sessionId, name, phone, guestKey: await getGuestKey() },
+    );
     return {
       reply: response.data.reply,
       action: response.data.action,
@@ -393,50 +374,6 @@ export const chatbotService = {
       unreadForCustomer: response.data.conversation.unreadForCustomer,
       messages: response.data.messages || [],
     };
-  },
-
-  async welcomeActions(): Promise<{ vehicle?: string; hasActiveVisit?: boolean }> {
-    return (await apiClient.get('/chat/welcome-actions')).data;
-  },
-
-  async stopReply(conversationId: string, clientMessageId: string) {
-    const { data } = await apiClient.post('/chat/message/stop', {
-      conversationId,
-      clientMessageId,
-      guestKey: await getGuestKey(),
-    });
-    return Boolean(data.stopped);
-  },
-
-  async readPhoto(conversationId: string, messageId: string): Promise<string> {
-    const { data } = await apiClient.post(
-      '/chat/conversations/' +
-        encodeURIComponent(conversationId) +
-        '/photos/' +
-        encodeURIComponent(messageId),
-      { guestKey: await getGuestKey() },
-    );
-    return data.image;
-  },
-
-  async sendPhoto(
-    conversationId: string,
-    uri: string,
-    caption: string,
-    id: string,
-    progress: (percent: number) => void,
-  ) {
-    const form = new FormData();
-    form.append('guestKey', await getGuestKey());
-    form.append('clientMessageId', id);
-    form.append('caption', caption);
-    form.append('photo', { uri, type: 'image/jpeg', name: 'vehicle.jpg' } as unknown as Blob);
-    await apiClient.post('/chat/conversations/' + encodeURIComponent(conversationId) + '/photos', form, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-      onUploadProgress: ({ loaded, total }) => {
-        if (total) progress(Math.round((100 * loaded) / total));
-      },
-    });
   },
 
   async getSalesConversation(before?: string): Promise<SalesConversationResponse> {

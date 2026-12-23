@@ -15,7 +15,6 @@ export const CHAT_CONVERSATION_STATUSES = Object.freeze([
 
 const chatConversationSchema = new mongoose.Schema(
   {
-    stoppedReplies: { type: [String], default: undefined },
     writeToken: String,
     writeUntil: Date,
     lifecycleVersion: { type: Number, default: 0 },

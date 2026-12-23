@@ -29,7 +29,7 @@ export default function ChatAgentAvatar({
     if (showImage) {
         return (
             <div
-                className={`${dim} shrink-0 overflow-hidden rounded-full bg-[#171717]  ${className}`}
+                className={`${dim} shrink-0 overflow-hidden rounded-full bg-[#171717] ring-2 ring-[#F59E0B]/70 shadow-[0_8px_22px_rgba(15,23,42,0.16)] ${className}`}
                 title={identity.displayName}
             >
                 <img
@@ -45,7 +45,7 @@ export default function ChatAgentAvatar({
     if (identity.kind === 'human') {
         return (
             <div
-                className={`${dim} flex shrink-0 items-center justify-center rounded-full bg-[#171717] font-bold leading-none tracking-[0.02em] text-white  ${className}`}
+                className={`${dim} flex shrink-0 items-center justify-center rounded-full bg-[#171717] font-bold leading-none tracking-[0.02em] text-white ring-2 ring-[#F59E0B]/75 shadow-[0_8px_22px_rgba(15,23,42,0.16)] ${className}`}
                 title={identity.displayName}
                 aria-label={identity.displayName}
             >

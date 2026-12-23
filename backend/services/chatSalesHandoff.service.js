@@ -752,7 +752,6 @@ export const getCustomerConversationMessages = async ({
 };
 
 export const sendCustomerConversationMessage = async ({
-  photo,
   clientMessageId,
   conversationId,
   userId,
@@ -792,7 +791,7 @@ export const sendCustomerConversationMessage = async ({
     );
   }
   if (
-    !(photo && status === 'ai_handling') && ![
+    ![
       'needs_sales',
       'in_conversation',
       'waiting_customer',
@@ -823,10 +822,10 @@ export const sendCustomerConversationMessage = async ({
       sessionId: conversationId,
       sender: 'user',
       clientMessageId,
-    }).select('+photoDigest').lean();
+    }).lean();
     if (prior) {
       if (
-        text !== prior.message || prior.photoDigest !== photo?.digest ||
+        text !== prior.message ||
         String(prior.senderId || '') !== String(userId || '')
       )
         throw conflict();
@@ -849,17 +848,16 @@ export const sendCustomerConversationMessage = async ({
     senderId: userId || undefined,
     senderName: conversation.customerName || 'Customer',
     sender: 'user',
-    ...(photo ? {photoBytes:photo.image,photoDigest:photo.digest,metadata:{type:'vehicle_photo'}} : {}),
     message: text,
   });
   const now = created.createdAt || new Date();
   const updated = await ChatConversation.findOneAndUpdate(
     { conversationId },
     {
-      ...(status === 'ai_handling' ? {} : { $inc: { unreadCount: 1 } }),
+      $inc: { unreadCount: 1 },
       $set: {
         status: status === 'waiting_customer' ? 'in_conversation' : status,
-        unreadForSales: status !== 'ai_handling',
+        unreadForSales: true,
         lastMessage: text,
         lastMessagePreview: buildConversationPreview(text),
         lastMessageAt: now,

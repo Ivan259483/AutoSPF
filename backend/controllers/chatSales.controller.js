@@ -44,19 +44,6 @@ const sendKnownError = (res, error, next) => {
   return next(error);
 };
 
-async function includePresence(result) {
-  if (result.conversation?.status !== 'needs_sales') return;
-  const {getIO}=await import('../utils/socket.utils.js');
-  let io;
-  try { io=getIO(); } catch { return; }
-  // Connection is not availability. Only a confirmed empty room supports
-  // an offline notice. Absence of a socket adapter gives no estimate.
-  try {
-    const staff=await io.in('support:staff:all').fetchSockets();
-    result.conversation.staffConnected=staff.length>0;
-  } catch { /* Presence unavailable. The request is still queued. */ }
-}
-
 function publish(id, event, key) {
   notifyChat(id, event, key).catch((error) =>
     console.warn('Chat notification failed', error.code || error.name),
@@ -232,7 +219,6 @@ export const handoffConversation = async (req, res, next) => {
       });
     }
 
-    await includePresence(result);
     return res.status(result.firstHandoff ? 201 : 200).json({
       success: true,
       ...result,
@@ -265,7 +251,6 @@ export const getCustomerMessages = async (req, res, next) => {
       userId: req.user?.id,
       guestKey,
     });
-    await includePresence(result);
     return res.json({ success: true, ...result });
   } catch (error) {
     return sendKnownError(res, error, next);

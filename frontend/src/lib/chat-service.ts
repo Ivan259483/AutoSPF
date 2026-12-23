@@ -46,7 +46,6 @@ interface ChatStreamCallbacks {
 }
 
 interface SendChatMessageInput extends ChatStreamCallbacks {
-  signal?: AbortSignal;
   conversationId: string;
   message: string;
   clientMessageId: string;
@@ -128,7 +127,7 @@ const normalizeRequestError = (
   if (offline) {
     return new ChatRequestError('The browser is offline.', {
       code: 'CHAT_OFFLINE',
-      retryable: true,
+      retryable: false,
       requestId,
     });
   }
@@ -159,15 +158,12 @@ const requestStreamOnce = async (
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     throw new ChatRequestError('The browser is offline.', {
       code: 'CHAT_OFFLINE',
-      retryable: true,
+      retryable: false,
       requestId,
     });
   }
 
   const controller = new AbortController();
-  const cancel=()=>controller.abort();
-  if(input.signal?.aborted)cancel();
-  input.signal?.addEventListener('abort',cancel,{once:true});
   const timeoutId = window.setTimeout(
     () =>
       controller.abort(
@@ -254,7 +250,6 @@ const requestStreamOnce = async (
   } catch (error) {
     throw normalizeRequestError(error, requestId);
   } finally {
-    input.signal?.removeEventListener('abort',cancel);
     window.clearTimeout(timeoutId);
   }
 };
@@ -273,13 +268,12 @@ export const sendChatMessage = async (input: SendChatMessageInput) => {
     try {
       return await requestStreamOnce(input, requestId);
         } catch (error) {
-            if(input.signal?.aborted)throw new ChatRequestError('Generation stopped.',{code:'CHAT_STOPPED',retryable:false});
             lastError = normalizeRequestError(error, requestId);
             // AI_* responses already exhausted the backend's provider retry budget.
             // Browser retries are reserved for transport/proxy interruptions so the
             // two layers cannot multiply one customer action into many AI calls.
             const backendRetryExhausted = lastError.code.startsWith('AI_');
-            if (lastError.code === 'CHAT_OFFLINE' || !lastError.retryable || backendRetryExhausted || attempt >= maxRetries) {
+            if (!lastError.retryable || backendRetryExhausted || attempt >= maxRetries) {
                 throw lastError;
             }
       const fallbackDelay = attempt === 0 ? 700 : 1_500;

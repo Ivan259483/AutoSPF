@@ -21,9 +21,42 @@ export const normalizeConversationStatus = (status = 'ai_handling') => {
 };
 
 export const NEW_THREAD_WELCOME_COPY = Object.freeze({
-  english: 'Welcome to AutoSPF+\n\nHow can I assist you today? I can help with coatings, pricing, bookings and service updates.',
-  tagalog: 'Welcome sa AutoSPF+\n\nAno ang maitutulong ko sa sasakyan mo? Puwede tayong magsimula sa coatings, presyo o booking.',
-  taglish: 'Welcome to AutoSPF+\n\nHow can I assist you today? Puwede kitang tulungan sa coatings, pricing, bookings at service updates.',
+  english: [
+    'Welcome to AutoSPF+ 👋',
+    '',
+    'I can help with:',
+    '• bookings',
+    '• coatings',
+    '• account setup',
+    '• pricing',
+    '• recommendations',
+    '',
+    'How can I assist you today?',
+  ].join('\n'),
+  tagalog: [
+    'Welcome sa AutoSPF+ 👋',
+    '',
+    'Makakatulong ako sa:',
+    '• booking',
+    '• coatings',
+    '• account setup',
+    '• presyo',
+    '• recommendations',
+    '',
+    'Paano kita matutulungan ngayon?',
+  ].join('\n'),
+  taglish: [
+    'Welcome to AutoSPF+ 👋',
+    '',
+    'I can help with:',
+    '• bookings',
+    '• coatings',
+    '• account setup',
+    '• pricing',
+    '• recommendations',
+    '',
+    'How can I assist you today?',
+  ].join('\n'),
 });
 
 export const buildNewThreadWelcomeReply = (language = 'english') =>

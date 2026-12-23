@@ -1,5 +1,3 @@
-import {welcomeActions} from '../services/chatCustomerAnswers.service.js';
-import { postPhoto, readPhoto, receivePhoto } from '../controllers/chatMedia.controller.js';
 import rateLimit from 'express-rate-limit';
 import { requireCustomerThread } from '../services/chatLifecycle.service.js';
 import {
@@ -24,7 +22,6 @@ import {
   saveLead,
   sendMessage,
   sendMessageStream,
-  stopReply,
   verifyPublicTracker,
   getPublicTracker,
 } from '../controllers/chatbot.controller.js';
@@ -96,12 +93,6 @@ const requireSalesChatAccess = [
   (req, res, next) => (req.user ? next() : authenticate(req, res, next)),
   authorize(...BOOKING_MANAGER_ROLES),
 ];
-
-router.post('/conversations/:conversationId/photos', rateLimit({windowMs:60000,limit:12}),receivePhoto,postPhoto);
-router.post('/conversations/:conversationId/photos/:messageId',readPhoto);
-router.post('/sales/conversations/:conversationId/photos/:messageId',...requireSalesChatAccess,readPhoto);
-router.post('/message/stop',stopReply);
-router.get('/welcome-actions',welcomeActions);
 
 router.get('/sales/agents', ...requireSalesChatAccess, agents);
 router.post(
