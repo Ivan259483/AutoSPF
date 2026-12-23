@@ -3,7 +3,6 @@ import Order from '../models/order.model.js';
 import Payment from '../models/payment.model.js';
 import Scan from '../models/aiScan.model.js';
 import Notification from '../models/notification.model.js';
-import ChatMessage from '../models/chatMessage.model.js';
 import { getDateAvailabilitySnapshot, getShopLocalClock } from './slot.service.js';
 import { buildSpfPricingMatrix, formatCurrency, getVehicleLabel } from './chatbotKnowledge.service.js';
 import { getVehiclePricingApiKey } from '../constants/pricingCategories.js';
@@ -21,7 +20,7 @@ const garage = (customer) =>
 export async function welcomeActions(req, res, next) {
   if (req.user?.role !== 'customer') return res.status(403).json({ message: 'Sign in as a customer.' });
   try {
-    const [vehicles, active, priorOrder, priorUserMessage] = await Promise.all([
+    const [vehicles, active] = await Promise.all([
       garage(req.user.id),
       Order.exists({
         ...visibleOrders(req.user.id),
@@ -37,14 +36,8 @@ export async function welcomeActions(req, res, next) {
           ],
         },
       }),
-      Order.exists({ customer: req.user.id }),
-      ChatMessage.exists({ userId: req.user.id, sender: 'user' }),
     ]);
-    res.json({
-      vehicle: vehicles.length === 1 ? vehicleName(vehicles[0]) : '',
-      hasActiveVisit: !!active,
-      isReturning: Boolean(vehicles.length > 0 || active || priorOrder || priorUserMessage),
-    });
+    res.json({ vehicle: vehicles.length === 1 ? vehicleName(vehicles[0]) : '', hasActiveVisit: !!active });
   } catch (error) {
     next(error);
   }

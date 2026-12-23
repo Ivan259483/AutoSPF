@@ -2,14 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  CONCIERGE_AI_DISCLAIMER,
-  CONCIERGE_PLACEHOLDERS,
-  extractCustomerFirstName,
-  getConciergeDisclaimerCopy,
-  resolveWelcomeGreeting,
-  shouldShowConciergeWelcome,
-} from '../src/utils/concierge-welcome.ts';
-import {
   resolveChatSendState,
   resolveChatSubmission,
   shouldShowSuggestedChatPrompts,
@@ -97,34 +89,4 @@ test('suggested prompts stay hidden for restored, error, and Sales conversations
     handoffStatus: 'needs_sales',
     hasError: false,
   }), false);
-});
-
-test('concierge welcome greeting dynamically formats guest, first-time, and returning users', () => {
-  assert.equal(extractCustomerFirstName('Ivan Santos'), 'Ivan');
-  assert.equal(extractCustomerFirstName('ashley'), 'Ashley');
-  assert.equal(extractCustomerFirstName('user@domain.com'), '');
-  assert.equal(
-    resolveWelcomeGreeting({ isAuthenticated: false, fullName: 'Ivan' }),
-    'How can we help with your vehicle?',
-  );
-  assert.equal(
-    resolveWelcomeGreeting({ isAuthenticated: true, fullName: 'Ivan', isReturning: false }),
-    'How can I help you today?',
-  );
-  assert.equal(
-    resolveWelcomeGreeting({ isAuthenticated: true, fullName: 'Harry Lim', isReturning: true, variantIndex: 0 }),
-    'Jumping back in, Harry?',
-  );
-  assert.equal(CONCIERGE_PLACEHOLDERS.length, 7);
-  assert.equal(
-    getConciergeDisclaimerCopy({ handoffStatus: 'ai_handling' }),
-    CONCIERGE_AI_DISCLAIMER,
-  );
-  assert.equal(shouldShowConciergeWelcome({ messages: [], handoffStatus: 'ai_handling' }), true);
-  assert.equal(shouldShowConciergeWelcome({ messages: [welcome], handoffStatus: 'ai_handling' }), true);
-  assert.equal(
-    shouldShowConciergeWelcome({ messages: [welcome, { id: 'u1', sender: 'user' }], handoffStatus: 'ai_handling' }),
-    false,
-  );
-  assert.equal(shouldShowConciergeWelcome({ messages: [welcome], handoffStatus: 'needs_sales' }), false);
 });

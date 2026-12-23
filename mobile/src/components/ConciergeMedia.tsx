@@ -1,8 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Alert, Image, Linking, Modal, Text, TouchableOpacity, View } from 'react-native';
-import { LinearGradient } from 'expo-linear-gradient';
 import Animated, {
-  Easing,
   cancelAnimation,
   useAnimatedStyle,
   useReducedMotion,
@@ -12,122 +10,49 @@ import Animated, {
 } from 'react-native-reanimated';
 import { chatbotService } from '@/services/api/chatbotService';
 
-export const AUTOSPF_LOGO = require('../../assets/images/autospf-logo.png');
-
 const speeds = {
-  idle: 3200,
-  listening: 1400,
-  processing: 900,
-  generating: 1100,
-  connecting: 750,
+  idle: 2200,
+  listening: 980,
+  processing: 580,
+  generating: 760,
+  connecting: 420,
   interrupted: 0,
 };
-
-export function AutoSpfLogoBadge({
-  size = 'sm',
-  state = 'idle',
-}: {
-  size?: 'sm' | 'hero';
-  state?: keyof typeof speeds;
-}) {
-  const pulse = useSharedValue(0);
-  const float = useSharedValue(0);
+export function ConciergeMark({ state }: { state: keyof typeof speeds }) {
+  const light = useSharedValue(1);
   const reduced = useReducedMotion();
-
   useEffect(() => {
     const duration = speeds[state];
-    pulse.value = 0;
-    float.value = 0;
-    if (duration && !reduced) {
-      pulse.value = withRepeat(
-        withTiming(1, { duration, easing: Easing.inOut(Easing.sin) }),
-        -1,
-        true,
-      );
-      if (size === 'hero') {
-        float.value = withRepeat(
-          withTiming(1, { duration: 3600, easing: Easing.inOut(Easing.sin) }),
-          -1,
-          true,
-        );
-      }
-    }
-    return () => {
-      cancelAnimation(pulse);
-      cancelAnimation(float);
-    };
-  }, [state, size, reduced, pulse, float]);
-
-  const isHero = size === 'hero';
-  const badgeStyle = useAnimatedStyle(() => ({
-    transform: isHero
-      ? [
-          { translateY: -4 * float.value },
-          { scale: 1 + 0.018 * pulse.value },
-        ]
-      : [{ scale: 1 + 0.03 * pulse.value }],
-  }));
-  const glowStyle = useAnimatedStyle(() => ({
-    shadowOpacity: state === 'interrupted' ? 0.08 : (isHero ? 0.34 : 0.22) + (isHero ? 0.18 : 0.14) * pulse.value,
-  }));
-
-  const width = isHero ? 124 : 50;
-  const height = isHero ? 82 : 34;
-  const radius = isHero ? 24 : 11;
-
+    light.value = 1;
+    if (duration && !reduced) light.value = withRepeat(withTiming(0.48, { duration }), -1, true);
+    return () => cancelAnimation(light);
+  }, [state, reduced, light]);
+  const glow = useAnimatedStyle(() => ({ opacity: light.value }));
+  const lamp = {
+    height: 3,
+    width: 9,
+    borderRadius: 3,
+    backgroundColor: state === 'interrupted' ? '#b5b5ba' : '#ff883f',
+  };
   return (
-    <Animated.View
-      accessible
-      accessibilityRole="image"
-      accessibilityLabel="AutoSPF+"
-      style={[
-        {
-          width,
-          height,
-          borderRadius: radius,
-          alignItems: 'center',
-          justifyContent: 'center',
-          backgroundColor: '#18181B',
-          shadowColor: state === 'interrupted' ? '#18181B' : '#EA580C',
-          shadowOffset: { width: 0, height: isHero ? 10 : 3 },
-          shadowOpacity: isHero ? 0.36 : 0.24,
-          shadowRadius: isHero ? 26 : 10,
-          elevation: isHero ? 10 : 4,
-        },
-        badgeStyle,
-        glowStyle,
-      ]}
+    <View
+      accessible={false}
+      style={{
+        width: 36,
+        height: 36,
+        borderRadius: 13,
+        backgroundColor: '#18181b',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
     >
-      <LinearGradient
-        colors={['#232329', '#141418']}
-        start={{ x: 0.15, y: 0 }}
-        end={{ x: 0.85, y: 1 }}
-        style={{
-          width,
-          height,
-          borderRadius: radius,
-          borderWidth: 1,
-          borderColor: state === 'interrupted' ? 'rgba(255,255,255,0.12)' : 'rgba(251,146,60,0.28)',
-          alignItems: 'center',
-          justifyContent: 'center',
-          paddingHorizontal: isHero ? 14 : 5,
-          paddingVertical: isHero ? 10 : 4,
-          overflow: 'hidden',
-        }}
-      >
-        <Image
-          source={AUTOSPF_LOGO}
-          resizeMode="contain"
-          accessibilityIgnoresInvertColors
-          style={{ width: '100%', height: '100%' }}
-        />
-      </LinearGradient>
-    </Animated.View>
+      <Animated.View style={[{ flexDirection: 'row', gap: 6 }, glow]}>
+        <View style={[lamp, { transform: [{ rotate: '13deg' }] }]} />
+        <View style={[lamp, { transform: [{ rotate: '-13deg' }] }]} />
+      </Animated.View>
+      <View style={{ width: 12, height: 2, marginTop: 5, borderRadius: 2, backgroundColor: '#b84e20' }} />
+    </View>
   );
-}
-
-export function ConciergeMark({ state = 'idle' }: { state?: keyof typeof speeds }) {
-  return <AutoSpfLogoBadge size="sm" state={state} />;
 }
 
 export function assistantText(message: string) {

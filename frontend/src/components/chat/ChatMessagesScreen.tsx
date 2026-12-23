@@ -42,21 +42,17 @@ export default function ChatMessagesScreen({
   });
   return (
     <div className="history flex min-h-0 flex-1 flex-col">
-      <header className="concierge-topbar docked">
-        <div className="topbar-left">
-          <button className="floating-icon-btn" aria-label="Back" title="Back" onClick={onOpenHome}>
-            <ChevronLeft size={18} strokeWidth={1.8} />
-          </button>
-          <strong className="flex-1 text-[15.5px] font-semibold text-[#18181b]">Conversations</strong>
-        </div>
-        <div className="floating-pill" role="toolbar" aria-label="History controls">
-          <button aria-label="New conversation" title="New conversation" onClick={onAskQuestion}>
-            <Plus size={18} strokeWidth={1.8} />
-          </button>
-          <button onClick={onClose} aria-label="Close chat" title="Close chat">
-            <X size={18} strokeWidth={1.8} />
-          </button>
-        </div>
+      <header className="support-bar">
+        <button aria-label="Back" onClick={onOpenHome}>
+          <ChevronLeft />
+        </button>
+        <strong className="flex-1">Conversations</strong>
+        <button aria-label="New conversation" onClick={onAskQuestion}>
+          <Plus size={20} />
+        </button>
+        <button onClick={onClose} aria-label="Close chat">
+          <X size={20} />
+        </button>
       </header>
       <label>
         <Search size={18} />

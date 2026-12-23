@@ -20,9 +20,7 @@ import {
   type NativeSyntheticEvent,
 } from 'react-native';
 import Animated, {
-  Easing,
   FadeIn,
-  FadeOut,
   cancelAnimation,
   useReducedMotion,
   useSharedValue,
@@ -33,8 +31,9 @@ import Animated, {
 } from 'react-native-reanimated';
 import { KeyboardChatScrollView, KeyboardEvents, KeyboardStickyView } from 'react-native-keyboard-controller';
 import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { AutoSpfLogoBadge, ChatPhoto, assistantText, preparePhoto } from './ConciergeMedia';
+import { ConciergeMark, ChatPhoto, assistantText, preparePhoto } from './ConciergeMedia';
 import { Motion } from '@/constants/motion';
 import { chatRows } from '@/utils/chat-presentation';
 import { useAuth } from '@/context/AuthContext';
@@ -49,15 +48,11 @@ import {
 } from '@/services/api/chatbotService';
 import { Haptics } from '@/utils/haptics';
 import {
-  CONCIERGE_PLACEHOLDERS,
-  getConciergeDisclaimerCopy,
-  resolveWelcomeGreeting,
-  shouldShowConciergeWelcome,
-} from '@/utils/concierge-welcome';
-import {
   createLocalChatMessageId,
   resolveChatSendState,
   resolveChatSubmission,
+  shouldShowSuggestedChatPrompts,
+  SUGGESTED_CHAT_PROMPTS,
 } from '@/utils/chat-screen-state';
 
 type Destination =
@@ -73,18 +68,17 @@ interface ChatScreenProps {
 }
 
 const ACCENT = '#C2410C';
-const ACCENT_FOCUS = '#EA580C';
 const CANVAS = '#FFFFFF';
 const GRAPHITE = '#F7F7F8';
 const TEXT = '#18181B';
 const SECONDARY = '#626269';
-const SUBTLE = '#8A8A93';
-const HAIRLINE = '#E5E5E9';
+const HAIRLINE = '#E4E4E7';
 const LOCAL_WELCOME: ChatMessageRecord = {
   id: 'welcome',
   sender: 'assistant',
   message: 'How can I help?',
 };
+const PROMPT_ICONS = ['layers-outline', 'calendar-outline', 'locate-outline', 'water-outline'] as const;
 const appear = FadeIn.duration(Motion.duration.fast);
 const SALES_POLL_INTERVAL_MS = 5_000;
 const NEAR_BOTTOM_THRESHOLD = 112;
@@ -131,76 +125,86 @@ function Actions({ message, fill }: { message: ChatMessageRecord; fill: (text: s
   );
 }
 
-function RotatingPlaceholder({
-  active,
-  paused,
+function Introduction({
+  welcome,
+  hints,
+  send,
+  fill,
 }: {
-  active: boolean;
-  paused: boolean;
+  welcome: ChatMessageRecord;
+  hints: { vehicle?: string; hasActiveVisit?: boolean };
+  send: (text: string) => void;
+  fill: (text: string) => void;
 }) {
-  const reduced = useReducedMotion();
-  const [index, setIndex] = useState(0);
-  const opacity = useSharedValue(1);
-
-  useEffect(() => {
-    if (!active || paused || reduced) {
-      opacity.value = 1;
-      return;
-    }
-    let swapTimer: ReturnType<typeof setTimeout> | null = null;
-    const timer = setInterval(() => {
-      opacity.value = withTiming(0, { duration: 180 });
-      swapTimer = setTimeout(() => {
-        setIndex((current) => (current + 1) % CONCIERGE_PLACEHOLDERS.length);
-        opacity.value = withTiming(1, { duration: 220 });
-      }, 190);
-    }, 3600);
-    return () => {
-      clearInterval(timer);
-      if (swapTimer) clearTimeout(swapTimer);
-      cancelAnimation(opacity);
-    };
-  }, [active, paused, reduced, opacity]);
-
-  const animStyle = useAnimatedStyle(() => ({ opacity: opacity.value }));
-  if (!active) return null;
+  const { width, height, fontScale } = useWindowDimensions();
+  const compact = height < 660;
+  const paired = width - 52 >= 300 * fontScale;
+  const local = welcome === LOCAL_WELCOME;
+  const [heading, ...body] = welcome.message.split('\n');
   return (
-    <Animated.Text
-      pointerEvents="none"
-      numberOfLines={1}
-      accessible={false}
-      style={[s.placeholderOverlay, animStyle]}
-    >
-      {CONCIERGE_PLACEHOLDERS[index]}
-    </Animated.Text>
-  );
-}
-
-function WelcomeHero({
-  greeting,
-  focused,
-  compact,
-}: {
-  greeting: string;
-  focused: boolean;
-  compact: boolean;
-}) {
-  const reduced = useReducedMotion();
-  return (
-    <Animated.View
-      entering={reduced ? undefined : FadeIn.duration(260)}
-      exiting={reduced ? undefined : FadeOut.duration(200)}
-      style={[s.welcomeHero, compact && s.welcomeHeroCompact]}
-    >
-      <AutoSpfLogoBadge size="hero" state={focused ? 'listening' : 'idle'} />
+    <View style={!compact && s.intro}>
+      <View style={[s.emblem, compact && s.compactEmblem]} accessible={false}>
+        <LinearGradient colors={['#FFB38B', ACCENT, '#D95A2B']} style={s.plusUpright} />
+        <LinearGradient
+          colors={['#EC602B', '#FFC49C', ACCENT]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 1 }}
+          style={s.plusBar}
+        />
+        <LinearGradient
+          colors={['#CB764F', 'transparent']}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 0 }}
+          style={s.reflection}
+        />
+      </View>
       <Text
         selectable
         accessibilityRole="header"
-        style={[s.welcomeGreeting, compact && s.welcomeGreetingCompact]}
+        style={
+          local ? [s.headline, compact && s.smallHeadline] : [s.headline, { fontSize: 24, lineHeight: 30 }]
+        }
       >
-        {greeting}
+        {heading}
       </Text>
-    </Animated.View>
+      {body.length > 0 && (
+        <Text selectable style={[s.support, compact && s.smallSupport]}>
+          {body.join('\n').trim()}
+        </Text>
+      )}
+      {local && (
+        <Text style={[s.support, compact && s.smallSupport]}>
+          Ask about protection, pricing or your next visit.
+        </Text>
+      )}
+      {!!hints.vehicle && <Text style={s.support}>In your garage · {hints.vehicle}</Text>}
+      <Actions message={welcome} fill={fill} />
+      <View style={[s.prompts, compact && s.compactPrompts]}>
+        {SUGGESTED_CHAT_PROMPTS.map((prompt, index) => (
+          <TouchableOpacity
+            key={prompt}
+            accessibilityRole="button"
+            accessibilityLabel={`Send suggested message: ${prompt}`}
+            activeOpacity={0.72}
+            onPress={() => void send(prompt)}
+            style={[s.prompt, paired ? s.pairedPrompt : s.singlePrompt]}
+          >
+            <Ionicons name={PROMPT_ICONS[index]} size={21} color={ACCENT} />
+            <Text style={s.promptLabel}>{prompt}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+      {hints.hasActiveVisit && (
+        <TouchableOpacity
+          accessibilityRole="button"
+          style={s.salesLink}
+          onPress={() => send('Check my reservation')}
+        >
+          <Ionicons name="calendar-outline" size={18} color={ACCENT} />
+          <Text style={s.actionText}>Check my reservation</Text>
+        </TouchableOpacity>
+      )}
+    </View>
   );
 }
 
@@ -246,16 +250,8 @@ const Thread = React.memo(function Thread({
   fill: (text: string) => void;
 }) {
   const reduced = useReducedMotion();
-  // The welcome message is presentation only; hide it once active conversation renders.
-  const rows = React.useMemo(
-    () =>
-      chatRows(
-        messages.filter(
-          (m) => m !== LOCAL_WELCOME && m.id !== 'welcome' && m.metadata?.type !== 'concierge_welcome',
-        ),
-      ),
-    [messages],
-  );
+  // The local introduction is presentation only. Keep all server messages verbatim.
+  const rows = React.useMemo(() => chatRows(messages.filter((m) => m !== LOCAL_WELCOME)), [messages]);
   const [copied, copy] = useState('');
   const [restoredCount] = useState(rows.length);
   if (hidden) return null;
@@ -269,7 +265,7 @@ const Thread = React.memo(function Thread({
           ? 'You'
           : sales
             ? m.senderName
-              ? m.senderName + ' · Sales Specialist'
+              ? m.senderName + ' · Sales'
               : 'AutoSPF+ Sales'
             : system
               ? 'System'
@@ -402,8 +398,7 @@ export default function ChatScreen(props: ChatScreenProps) {
 
 function Conversation({ onClose, initialId, navigate }: ChatScreenProps) {
   const insets = useSafeAreaInsets();
-  const { profile, backendUser, user, token } = useAuth();
-  const reduced = useReducedMotion();
+  const { profile, token } = useAuth();
   const [messages, setMessages] = useState<ChatMessageRecord[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(true);
@@ -417,8 +412,6 @@ function Conversation({ onClose, initialId, navigate }: ChatScreenProps) {
   const [contactName, setContactName] = useState('');
   const [contactPhone, setContactPhone] = useState('');
   const [handoffBusy, setHandoffBusy] = useState(false);
-  const [welcomeSeed, setWelcomeSeed] = useState(0);
-  const [keyboardOpen, setKeyboardOpen] = useState(false);
   const scrollRef = useRef<React.ComponentRef<typeof KeyboardChatScrollView>>(null);
   const phoneRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const contactLayout = useRef({ form: 0, name: 0, phone: 0 });
@@ -647,37 +640,22 @@ function Conversation({ onClose, initialId, navigate }: ChatScreenProps) {
     }
   };
   const capture = showContactCapture && handoffStatus === 'ai_handling';
-  const isWelcomeMode =
-    !loading &&
+  const showSuggestedPrompts =
     !capture &&
-    shouldShowConciergeWelcome({
+    shouldShowSuggestedChatPrompts({
       messages,
       handoffStatus,
       hasError: Boolean(error),
     });
-  const isAuthenticated = Boolean(token || profile?.id || backendUser?.id);
-  const resolvedFullName = profile?.full_name || backendUser?.name || user?.displayName || '';
-  const computedWelcomeGreeting = resolveWelcomeGreeting({
-    isAuthenticated,
-    fullName: resolvedFullName,
-    isReturning: hints.isReturning,
-    variantIndex: welcomeSeed,
-  });
-  const lockedGreetingRef = useRef<{ seed: number; text: string } | null>(null);
-  const welcomeGreeting =
-    (focused || input.length > 0) && lockedGreetingRef.current?.seed === welcomeSeed
-      ? lockedGreetingRef.current.text
-      : ((lockedGreetingRef.current = { seed: welcomeSeed, text: computedWelcomeGreeting }),
-        computedWelcomeGreeting);
 
   // The keyboard controller handles interactive movement. Only follow a change
   // in viewport or message height if the reader was already following the end.
   const followEnd = useCallback(() => {
-    if (isWelcomeMode || !isNearBottomRef.current) return;
+    if (showSuggestedPrompts || !isNearBottomRef.current) return;
     requestAnimationFrame(() => {
       if (isNearBottomRef.current) scrollRef.current?.scrollToEnd({ animated: false });
     });
-  }, [isWelcomeMode]);
+  }, [showSuggestedPrompts]);
 
   // For a short viewport or large type, align the focused field just below
   // its label. Native scrolling clamps this to the end when both fields fit.
@@ -692,18 +670,11 @@ function Conversation({ onClose, initialId, navigate }: ChatScreenProps) {
   }, [fontScale]);
 
   useEffect(() => {
-    const showSub = KeyboardEvents.addListener('keyboardDidShow', () => {
-      setKeyboardOpen(true);
+    const subscription = KeyboardEvents.addListener('keyboardDidShow', () => {
       if (capture && focusedContact.current) revealContact();
       else followEnd();
     });
-    const hideSub = KeyboardEvents.addListener('keyboardDidHide', () => {
-      setKeyboardOpen(false);
-    });
-    return () => {
-      showSub.remove();
-      hideSub.remove();
-    };
+    return () => subscription.remove();
   }, [capture, followEnd, revealContact]);
 
   const handleMessageScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -808,7 +779,7 @@ function Conversation({ onClose, initialId, navigate }: ChatScreenProps) {
     if (sendInFlight.current || !trimmed || sending || loading || handoffBusy) return;
     if ((!isHuman && handoffStatus !== 'ai_handling') || (retry && !previous)) return;
 
-    if (isWelcomeMode) isNearBottomRef.current = true;
+    if (showSuggestedPrompts) isNearBottomRef.current = true;
     sendInFlight.current = true;
     Haptics.primaryPress();
     setInput('');
@@ -1014,7 +985,6 @@ function Conversation({ onClose, initialId, navigate }: ChatScreenProps) {
       setShowContactCapture(false);
       setInput('');
       setDraftHeight(0);
-      setWelcomeSeed((n) => n + 1);
     } catch (err) {
       console.warn('Unable to start a new chat', (err as Error).name);
       setError('Unable to start a new chat right now.');
@@ -1069,9 +1039,7 @@ function Conversation({ onClose, initialId, navigate }: ChatScreenProps) {
             : handoffStatus === 'unknown'
               ? 'Status unavailable'
               : handoffStatus === 'in_conversation'
-                ? details.assignedSalesUser?.name
-                  ? 'Sales Specialist'
-                  : 'Sales representative joined'
+                ? 'Sales representative joined'
                 : null;
   const agent = isHuman && handoffStatus !== 'needs_sales' ? details.assignedSalesUser : undefined;
   const bottom = Math.max(insets.bottom, COMPOSER_KEYBOARD_GAP);
@@ -1079,30 +1047,7 @@ function Conversation({ onClose, initialId, navigate }: ChatScreenProps) {
   // that collapses above the keyboard needs to be subtracted from its lift.
   const opened = bottom - COMPOSER_KEYBOARD_GAP;
   const line = Math.ceil(23 * fontScale);
-  const inputHeight = Math.max(isWelcomeMode ? line * 2 : line, Math.min(draftHeight, line * 4));
-  const disclaimerText = getConciergeDisclaimerCopy({
-    handoffStatus,
-    agentName: agent?.name,
-    isClosed: isClosedConversation,
-  });
-
-  const welcomeSpacerTarget = isWelcomeMode
-    ? keyboardOpen
-      ? 6
-      : Math.max(24, Math.min(Math.round(height * 0.24), 220))
-    : 0;
-  const welcomeSpacer = useSharedValue(welcomeSpacerTarget);
-  useEffect(() => {
-    welcomeSpacer.value = reduced
-      ? welcomeSpacerTarget
-      : withTiming(welcomeSpacerTarget, { duration: 280, easing: Easing.out(Easing.cubic) });
-  }, [welcomeSpacerTarget, reduced, welcomeSpacer]);
-  const welcomeSpacerStyle = useAnimatedStyle(() => ({
-    height: welcomeSpacer.value,
-  }));
-
-  const useRotatingPlaceholder =
-    !photo && handoffStatus === 'ai_handling' && !isClosedConversation && !loading;
+  const inputHeight = Math.max(line, Math.min(draftHeight, line * 4));
 
   return (
     <View
@@ -1184,134 +1129,98 @@ function Conversation({ onClose, initialId, navigate }: ChatScreenProps) {
           </ScrollView>
         </View>
       </Modal>
-      {isWelcomeMode ? (
-        <View style={s.floatingTopbar}>
-          <TouchableOpacity
-            onPress={() => openHistory()}
-            disabled={loading || sending || handoffBusy}
-            accessibilityLabel="Conversation history"
-            accessibilityRole="button"
-            style={s.floatingCircleBtn}
-          >
-            <Ionicons name="time-outline" size={20} color={TEXT} />
-          </TouchableOpacity>
-          <View style={s.floatingPill}>
-            <TouchableOpacity
-              style={s.floatingPillBtn}
-              accessibilityRole="button"
-              accessibilityLabel="New conversation"
-              disabled={sending || loading || handoffBusy}
-              onPress={handleStartNewChat}
-            >
-              <Ionicons name="create-outline" size={19} color={TEXT} />
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={handleClose}
-              style={s.floatingPillBtn}
-              accessibilityRole="button"
-              accessibilityLabel="Close AI assistant"
-            >
-              <Ionicons name="close" size={20} color={TEXT} />
-            </TouchableOpacity>
-          </View>
-        </View>
-      ) : (
-        <View style={s.toolbar}>
-          <TouchableOpacity
-            onPress={handleClose}
-            style={s.tool}
-            accessibilityRole="button"
-            accessibilityLabel="Close AI assistant"
-          >
-            <Ionicons name="chevron-back" size={24} color={TEXT} />
-          </TouchableOpacity>
-          {!agent && (
-            <AutoSpfLogoBadge
-              size="sm"
-              state={
-                error || retry
-                  ? 'interrupted'
-                  : handoffBusy || handoffStatus === 'needs_sales'
-                    ? 'connecting'
-                    : generating
-                      ? showTyping
-                        ? 'processing'
-                        : 'generating'
-                      : focused
-                        ? 'listening'
-                        : 'idle'
-              }
+      <View style={s.toolbar}>
+        <TouchableOpacity
+          onPress={handleClose}
+          style={s.tool}
+          accessibilityRole="button"
+          accessibilityLabel="Close AI assistant"
+        >
+          <Ionicons name="chevron-back" size={24} color={TEXT} />
+        </TouchableOpacity>
+        {!agent && (
+          <ConciergeMark
+            state={
+              error || retry
+                ? 'interrupted'
+                : handoffBusy || handoffStatus === 'needs_sales'
+                  ? 'connecting'
+                  : generating
+                    ? showTyping
+                      ? 'processing'
+                      : 'generating'
+                    : focused
+                      ? 'listening'
+                      : 'idle'
+            }
+          />
+        )}
+        {agent &&
+          (agent.avatarUrl && failedAvatar !== agent.avatarUrl ? (
+            <Image
+              accessibilityLabel={agent.name}
+              style={{ width: 32, height: 32, borderRadius: 16 }}
+              source={{ uri: agent.avatarUrl }}
+              onError={() => setFailedAvatar(agent.avatarUrl || '')}
             />
-          )}
-          {agent &&
-            (agent.avatarUrl && failedAvatar !== agent.avatarUrl ? (
-              <Image
-                accessibilityLabel={agent.name}
-                style={{ width: 34, height: 34, borderRadius: 17 }}
-                source={{ uri: agent.avatarUrl }}
-                onError={() => setFailedAvatar(agent.avatarUrl || '')}
-              />
-            ) : (
-              <View style={s.repAvatar}>
-                <Text style={s.repAvatarText}>
-                  {agent.name
-                    .split(/\s+/)
-                    .slice(0, 2)
-                    .map((word) => word[0])
-                    .join('')
-                    .toUpperCase()}
-                </Text>
-              </View>
-            ))}
-          <View style={s.titleBlock}>
-            <Text accessibilityRole="header" numberOfLines={1} style={s.title}>
-              {agent?.name || (
-                <>
-                  AutoSPF<Text style={s.plus}>+</Text>
-                  {status ? ' Sales' : ' AI'}
-                </>
-              )}
+          ) : (
+            <Text style={s.bylineText}>
+              {agent.name
+                .split(/\s+/)
+                .slice(0, 2)
+                .map((word) => word[0])
+                .join('')
+                .toUpperCase()}
             </Text>
-            {!status && <Text style={s.status}>AI Concierge</Text>}
-            {status && (
-              <Text accessibilityLiveRegion="polite" numberOfLines={1} style={s.status}>
-                {status}
-              </Text>
+          ))}
+        <View style={s.titleBlock}>
+          <Text accessibilityRole="header" style={s.title}>
+            {agent?.name || (
+              <>
+                AutoSPF<Text style={s.plus}>+</Text>
+                {status ? ' Sales' : ' AI'}
+              </>
             )}
-          </View>
-          <TouchableOpacity
-            onPress={() => openHistory()}
-            disabled={loading || sending || handoffBusy}
-            accessibilityLabel="Conversation history"
-            accessibilityRole="button"
-            style={s.tool}
-          >
-            <Ionicons name="time-outline" size={21} color={SECONDARY} />
-          </TouchableOpacity>
-          {width >= 375 && fontScale < 1.3 && (
-            <TouchableOpacity
-              style={s.tool}
-              accessibilityRole="button"
-              accessibilityLabel="New conversation"
-              disabled={sending || loading || handoffBusy}
-              onPress={handleStartNewChat}
-            >
-              <Ionicons name="create-outline" size={20} color={SECONDARY} />
-            </TouchableOpacity>
+          </Text>
+          {!status && <Text style={s.status}>Virtual concierge</Text>}
+          {status && (
+            <Text accessibilityLiveRegion="polite" style={s.status}>
+              {status}
+            </Text>
           )}
+        </View>
+        <TouchableOpacity
+          onPress={() => openHistory()}
+          disabled={loading || sending || handoffBusy}
+          accessibilityLabel="Conversation history"
+          accessibilityRole="button"
+          style={s.tool}
+        >
+          <Ionicons name="time-outline" size={22} color={SECONDARY} />
+        </TouchableOpacity>
+        {width >= 375 && fontScale < 1.3 && (
           <TouchableOpacity
-            onPress={handleRetry}
-            disabled={loading || sending || handoffBusy}
             style={s.tool}
             accessibilityRole="button"
-            accessibilityLabel="Reload conversation"
-            accessibilityHint="Reloads the current conversation from AutoSPF+"
-            accessibilityState={{ disabled: loading }}
+            accessibilityLabel="New conversation"
+            disabled={sending || loading || handoffBusy}
+            onPress={handleStartNewChat}
           >
-            <Ionicons name="refresh-outline" size={20} color={loading ? '#696E77' : SECONDARY} />
+            <Ionicons name="add" size={22} color={SECONDARY} />
           </TouchableOpacity>
-        </View>
-      )}
+        )}
+        <TouchableOpacity
+          onPress={handleRetry}
+          disabled={loading || sending || handoffBusy}
+          style={s.tool}
+          accessibilityRole="button"
+          accessibilityLabel="Reload conversation"
+          accessibilityHint="Reloads the current conversation from AutoSPF+"
+          accessibilityState={{ disabled: loading }}
+        >
+          <Ionicons name="refresh-outline" size={21} color={loading ? '#696E77' : SECONDARY} />
+        </TouchableOpacity>
+      </View>
       <View style={s.region}>
         {loading ? (
           <View style={s.loading}>
@@ -1340,7 +1249,20 @@ function Conversation({ onClose, initialId, navigate }: ChatScreenProps) {
             onScroll={handleMessageScroll}
             onContentSizeChange={followEnd}
           >
-            {(more ?? details.hasOlder) && !isWelcomeMode && (
+            {showSuggestedPrompts && (
+              <Introduction hints={hints} welcome={messages[0]} send={handleSend} fill={setInput} />
+            )}
+            {showSuggestedPrompts && navigate && token && (
+              <TouchableOpacity
+                accessibilityRole="link"
+                style={s.salesLink}
+                onPress={() => navigate('/(customer)/scan')}
+              >
+                <Ionicons name="scan-outline" size={18} color={ACCENT} />
+                <Text style={s.actionText}>Damage scan &amp; AR</Text>
+              </TouchableOpacity>
+            )}
+            {(more ?? details.hasOlder) && (
               <TouchableOpacity
                 style={s.salesLink}
                 disabled={handoffBusy}
@@ -1356,7 +1278,7 @@ function Conversation({ onClose, initialId, navigate }: ChatScreenProps) {
               attach={choosePhoto}
               messages={older.length ? [...older, ...messages] : messages}
               fill={setInput}
-              hidden={isWelcomeMode}
+              hidden={showSuggestedPrompts}
               pendingId={sending && isHuman ? messages[messages.length - 1]?.id : undefined}
               details={details}
               vote={(id, helpful) => perform('vote', { id, helpful })}
@@ -1562,14 +1484,7 @@ function Conversation({ onClose, initialId, navigate }: ChatScreenProps) {
           offset={{ opened }}
           style={[s.footer, { paddingBottom: bottom }]}
         >
-          {isWelcomeMode && (
-            <WelcomeHero
-              greeting={welcomeGreeting}
-              focused={focused}
-              compact={height < 660 || keyboardOpen}
-            />
-          )}
-          {away && !isWelcomeMode && (
+          {away && (
             <TouchableOpacity
               style={s.salesLink}
               accessibilityRole="button"
@@ -1632,6 +1547,22 @@ function Conversation({ onClose, initialId, navigate }: ChatScreenProps) {
             </View>
           ) : (
             <>
+              <View style={s.meta}>
+                {handoffStatus === 'ai_handling' && !offer && (
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    onPress={handleConnectToSales}
+                    disabled={handoffBusy || sending}
+                    style={s.salesLink}
+                  >
+                    <Ionicons name="headset-outline" size={17} color={TEXT} />
+                    <Text style={s.actionText}>{handoffBusy ? 'Connecting…' : 'Connect to Sales'}</Text>
+                  </TouchableOpacity>
+                )}
+                <Text style={[s.notice, s.footerNotice]}>
+                  {isSalesConversation ? 'Messages are shared with AutoSPF+ Sales.' : 'AI can make mistakes.'}
+                </Text>
+              </View>
               {photo && (
                 <View style={s.byline}>
                   <Image source={{ uri: photo.uri }} style={{ width: 48, height: 48, borderRadius: 10 }} />
@@ -1662,106 +1593,61 @@ function Conversation({ onClose, initialId, navigate }: ChatScreenProps) {
                   </TouchableOpacity>
                 </View>
               )}
-              <View
-                style={[
-                  s.composer,
-                  isWelcomeMode && s.composerWelcome,
-                  focused && s.composerFocused,
-                ]}
-              >
-                <View style={s.inputWrap}>
-                  <RotatingPlaceholder
-                    active={useRotatingPlaceholder && input.length === 0}
-                    paused={focused || input.length > 0}
-                  />
-                  <TextInput
-                    value={input}
-                    ref={inputRef}
-                    onFocus={() => setFocused(true)}
-                    onBlur={() => setFocused(false)}
-                    onChangeText={(value) => {
-                      setInput(value);
-                      if (isHuman) live.current?.signal(value);
-                    }}
-                    onContentSizeChange={({ nativeEvent }) =>
-                      setDraftHeight(Math.ceil(nativeEvent.contentSize.height))
-                    }
-                    onSubmitEditing={() => void handleSend()}
-                    returnKeyType="send"
-                    placeholder={
-                      photo
-                        ? 'Add a caption…'
-                        : useRotatingPlaceholder
-                          ? ''
-                          : 'Type your message…'
-                    }
-                    placeholderTextColor={SUBTLE}
-                    style={[s.input, { height: inputHeight }]}
-                    editable={!loading && !handoffBusy && progress === null}
-                    multiline
-                    scrollEnabled={draftHeight > line * 4}
-                    maxLength={500}
-                    keyboardAppearance="light"
-                    selectionColor={ACCENT}
-                    accessibilityLabel={
-                      isSalesConversation ? 'Message AutoSPF+ Sales' : 'Message AutoSPF+ assistant'
-                    }
-                  />
-                </View>
-                <View style={s.composerToolbar}>
-                  <View style={s.composerToolsLeft}>
-                    <TouchableOpacity
-                      style={s.composerToolBtn}
-                      accessibilityRole="button"
-                      accessibilityLabel="Attach photo"
-                      disabled={sendBlocked || !!photo}
-                      onPress={choosePhoto}
-                    >
-                      <Ionicons name="add" size={21} color="#52525B" />
-                    </TouchableOpacity>
-                    {handoffStatus === 'ai_handling' && !offer && (
-                      <TouchableOpacity
-                        style={s.composerToolBtn}
-                        accessibilityRole="button"
-                        accessibilityLabel="Connect to Sales"
-                        onPress={handleConnectToSales}
-                        disabled={handoffBusy || sending}
-                      >
-                        <Ionicons name="headset-outline" size={18} color="#52525B" />
-                      </TouchableOpacity>
-                    )}
+              <View style={[s.composer, focused && { borderColor: ACCENT }]}>
+                <TouchableOpacity
+                  style={s.sendTarget}
+                  accessibilityRole="button"
+                  accessibilityLabel="Attach photo"
+                  disabled={sendBlocked || !!photo}
+                  onPress={choosePhoto}
+                >
+                  <Ionicons name="add" size={24} color={SECONDARY} />
+                </TouchableOpacity>
+                <TextInput
+                  value={input}
+                  ref={inputRef}
+                  onFocus={() => setFocused(true)}
+                  onBlur={() => setFocused(false)}
+                  onChangeText={(value) => {
+                    setInput(value);
+                    if (isHuman) live.current?.signal(value);
+                  }}
+                  onContentSizeChange={({ nativeEvent }) =>
+                    setDraftHeight(Math.ceil(nativeEvent.contentSize.height))
+                  }
+                  onSubmitEditing={() => void handleSend()}
+                  returnKeyType="send"
+                  placeholder={photo ? 'Add a caption…' : 'Type your message…'}
+                  placeholderTextColor={SECONDARY}
+                  style={[s.input, { height: inputHeight }]}
+                  editable={!loading && !handoffBusy && progress === null}
+                  multiline
+                  scrollEnabled={draftHeight > line * 4}
+                  maxLength={500}
+                  keyboardAppearance="light"
+                  selectionColor={ACCENT}
+                  accessibilityLabel={
+                    isSalesConversation ? 'Message AutoSPF+ Sales' : 'Message AutoSPF+ assistant'
+                  }
+                />
+                <TouchableOpacity
+                  onPress={generating ? stop : () => void handleSend()}
+                  disabled={!generating && sendState.disabled}
+                  style={s.sendTarget}
+                  activeOpacity={0.75}
+                  accessibilityRole="button"
+                  accessibilityLabel={generating ? 'Stop generating' : 'Send message'}
+                  accessibilityState={{ disabled: !generating && sendState.disabled }}
+                >
+                  <View style={[s.sendCircle, (generating || sendState.visuallyActive) && s.sendActive]}>
+                    <Ionicons
+                      name={generating ? 'square' : 'arrow-up'}
+                      size={generating ? 15 : 21}
+                      color={generating || sendState.visuallyActive ? CANVAS : SECONDARY}
+                    />
                   </View>
-                  <TouchableOpacity
-                    onPress={generating ? stop : () => void handleSend()}
-                    disabled={!generating && sendState.disabled}
-                    style={s.sendTarget}
-                    activeOpacity={0.75}
-                    accessibilityRole="button"
-                    accessibilityLabel={generating ? 'Stop generating' : 'Send message'}
-                    accessibilityState={{ disabled: !generating && sendState.disabled }}
-                  >
-                    <View
-                      style={[
-                        s.sendCircle,
-                        sendState.visuallyActive && s.sendActive,
-                        generating && s.sendStop,
-                      ]}
-                    >
-                      <Ionicons
-                        name={generating ? 'square' : 'arrow-up'}
-                        size={generating ? 13 : 19}
-                        color={generating || sendState.visuallyActive ? CANVAS : '#A1A1AA'}
-                      />
-                    </View>
-                  </TouchableOpacity>
-                </View>
+                </TouchableOpacity>
               </View>
-              <Animated.View style={welcomeSpacerStyle} />
-              {!!disclaimerText && (
-                <Text style={s.disclaimer} accessibilityRole="text">
-                  {disclaimerText}
-                </Text>
-              )}
             </>
           )}
         </KeyboardStickyView>
@@ -1773,105 +1659,21 @@ function Conversation({ onClose, initialId, navigate }: ChatScreenProps) {
 const s = StyleSheet.create({
   screen: { flex: 1, backgroundColor: CANVAS },
   region: { flex: 1 },
-  floatingTopbar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingTop: 10,
-    paddingBottom: 6,
-    backgroundColor: CANVAS,
-  },
-  floatingCircleBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: CANVAS,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: '#ECECEF',
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.06,
-    shadowRadius: 8,
-    elevation: 2,
-  },
-  floatingPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: CANVAS,
-    borderRadius: 21,
-    paddingHorizontal: 4,
-    paddingVertical: 3,
-    borderWidth: 1,
-    borderColor: '#ECECEF',
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.06,
-    shadowRadius: 8,
-    elevation: 2,
-  },
-  floatingPillBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  repAvatar: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: TEXT,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  repAvatarText: {
-    color: CANVAS,
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  welcomeHero: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 20,
-    paddingBottom: 22,
-    gap: 20,
-  },
-  welcomeHeroCompact: {
-    paddingBottom: 14,
-    gap: 14,
-  },
-  welcomeGreeting: {
-    color: TEXT,
-    fontSize: 27,
-    lineHeight: 33,
-    fontWeight: '500',
-    letterSpacing: -0.5,
-    textAlign: 'center',
-    maxWidth: 340,
-  },
-  welcomeGreetingCompact: {
-    fontSize: 23,
-    lineHeight: 29,
-  },
   toolbar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    minHeight: 60,
+    minHeight: 58,
     paddingHorizontal: 6,
-    paddingVertical: 6,
-    borderBottomColor: '#F0F0F2',
+    paddingVertical: 5,
+    borderBottomColor: HAIRLINE,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    backgroundColor: CANVAS,
   },
-  tool: { width: 42, height: 44, alignItems: 'center', justifyContent: 'center' },
-  titleBlock: { flex: 1, paddingLeft: 10 },
-  title: { fontSize: 15, lineHeight: 20, fontWeight: '600', color: TEXT },
+  tool: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+  titleBlock: { flex: 1, paddingLeft: 6 },
+  title: { fontSize: 16, lineHeight: 21, fontWeight: '700', color: TEXT },
   plus: { color: ACCENT },
-  status: { color: SECONDARY, fontSize: 12, lineHeight: 16 },
+  status: { color: SECONDARY, fontSize: 12, lineHeight: 17 },
   loading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   content: { paddingHorizontal: 20 },
   intro: { paddingTop: 24 },
@@ -1978,87 +1780,34 @@ const s = StyleSheet.create({
   review: { gap: 6, marginTop: 16, borderRadius: 16, backgroundColor: GRAPHITE, padding: 16 },
   composer: {
     backgroundColor: CANVAS,
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    minHeight: 52,
     borderRadius: 22,
     borderWidth: 1,
-    borderColor: '#D9D9DF',
-    paddingHorizontal: 14,
-    paddingTop: 12,
-    paddingBottom: 7,
-    shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.05,
-    shadowRadius: 14,
-    elevation: 2,
-  },
-  composerWelcome: {
-    paddingTop: 14,
-    paddingBottom: 9,
-  },
-  composerFocused: {
-    borderColor: ACCENT_FOCUS,
-    shadowColor: '#EA580C',
-    shadowOpacity: 0.14,
-    shadowRadius: 12,
-    elevation: 3,
-  },
-  inputWrap: {
-    position: 'relative',
-    width: '100%',
-    minHeight: 26,
-  },
-  placeholderOverlay: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    top: 0,
-    fontSize: 15.5,
-    lineHeight: 23,
-    color: '#7C7C84',
+    borderColor: HAIRLINE,
+    paddingLeft: 1,
+    paddingRight: 1,
   },
   input: {
-    width: '100%',
+    flex: 1,
+    marginVertical: 13,
+    marginRight: 8,
     padding: 0,
-    fontSize: 15.5,
+    fontSize: 16,
     lineHeight: 23,
     color: TEXT,
     textAlignVertical: 'top',
     includeFontPadding: false,
   },
-  composerToolbar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 6,
-  },
-  composerToolsLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 2,
-  },
-  composerToolBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  sendTarget: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center' },
+  sendTarget: { width: 48, height: 48, marginBottom: 1, alignItems: 'center', justifyContent: 'center' },
   sendCircle: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: '#F1F1F4',
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: '#F2F2F3',
     alignItems: 'center',
     justifyContent: 'center',
   },
   sendActive: { backgroundColor: ACCENT },
-  sendStop: { backgroundColor: TEXT },
-  disclaimer: {
-    textAlign: 'center',
-    color: SUBTLE,
-    fontSize: 11.5,
-    lineHeight: 16,
-    paddingTop: 10,
-    paddingHorizontal: 8,
-  },
 });

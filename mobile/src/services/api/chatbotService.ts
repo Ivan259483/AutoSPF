@@ -395,7 +395,7 @@ export const chatbotService = {
     };
   },
 
-  async welcomeActions(): Promise<{ vehicle?: string; hasActiveVisit?: boolean; isReturning?: boolean }> {
+  async welcomeActions(): Promise<{ vehicle?: string; hasActiveVisit?: boolean }> {
     return (await apiClient.get('/chat/welcome-actions')).data;
   },
 

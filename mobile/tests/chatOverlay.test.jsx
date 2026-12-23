@@ -41,7 +41,7 @@ jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 47, bottom: 34, left: 0, right: 0 }),
 }));
 const mockScroll = jest.fn();
-const mockKeyboardListeners = {};
+let mockShowKeyboard;
 jest.mock('react-native-keyboard-controller', () => {
   const { View } = require('react-native');
   return {
@@ -51,8 +51,8 @@ jest.mock('react-native-keyboard-controller', () => {
     },
     KeyboardStickyView: (props) => <View testID="footer" {...props} />,
     KeyboardEvents: {
-      addListener: (eventName, callback) => {
-        mockKeyboardListeners[eventName] = callback;
+      addListener: (_, callback) => {
+        mockShowKeyboard = callback;
         return { remove: jest.fn() };
       },
     },
@@ -87,26 +87,19 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-const sendDraft = async (text) => {
-  await fireEvent.changeText(input(), text);
-  await fireEvent.press(screen.getByLabelText('Send message'));
-};
-
-test('minimalist welcome sends once with scan context, streams into one reply and chips only fill the draft', async () => {
+test('a prompt sends once with scan context, streams into one reply and chips only fill the draft', async () => {
   const response = Promise.withResolvers();
   service.sendMessageStream.mockReturnValue(response.promise);
   await AsyncStorage.setItem('@autospf_latest_scan_context', '{"fixture":true}');
   await open([welcome]);
-  expect(screen.getByText('How can we help with your vehicle?')).toBeTruthy();
-  expect(screen.queryByText(welcome.message)).toBeNull();
-  expect(screen.queryByText('Track my vehicle')).toBeNull();
+  expect(screen.getAllByText(welcome.message)).toHaveLength(1);
+  expect(screen.queryByText('How can I help?')).toBeNull();
   await fireEvent.changeText(input(), '   ');
   expect(screen.getByLabelText('Send message')).toBeDisabled();
-  await fireEvent.changeText(input(), price);
-  const sendBtn = screen.getByLabelText('Send message');
+  const button = screen.getByRole('button', { name: 'Send suggested message: ' + price });
   await act(async () => {
-    await fireEvent.press(sendBtn);
-    await fireEvent.press(sendBtn);
+    await fireEvent.press(button);
+    await fireEvent.press(button);
   });
   expect(service.sendMessageStream).toHaveBeenCalledTimes(1);
   expect(Haptics.primaryPress).toHaveBeenCalledTimes(1);
@@ -114,7 +107,7 @@ test('minimalist welcome sends once with scan context, streams into one reply an
   expect(payload).toBe(price);
   expect(context).toEqual({ fixture: true });
   expect(screen.getByText(price)).toBeTruthy();
-  expect(screen.queryByText('How can we help with your vehicle?')).toBeNull();
+  expect(screen.queryByText('Track my vehicle')).toBeNull();
   expect(screen.getByLabelText('AutoSPF+ AI is typing')).toBeTruthy();
   await act(async () => {
     stream.onStart({});
@@ -139,7 +132,7 @@ test('local greeting, multiline composer and non-streaming fallback keep every p
   service.sendMessageStream.mockRejectedValueOnce(new Error('stream unavailable'));
   service.sendMessage.mockResolvedValueOnce({ reply });
   await open();
-  expect(screen.getByText('How can we help with your vehicle?')).toBeTruthy();
+  expect(screen.getByText('How can I help?')).toBeTruthy();
   expect(input().props.multiline).toBe(true);
   expect(input().props.maxLength).toBe(500);
   await fireEvent.changeText(input(), '  Hello\npo  ');
@@ -148,16 +141,16 @@ test('local greeting, multiline composer and non-streaming fallback keep every p
   await fireEvent.press(screen.getByLabelText('Send message'));
   expect(service.sendMessage.mock.calls[0][0]).toBe('Hello\npo');
   expect(screen.getByText(reply, { normalizer: (value) => value })).toBeTruthy();
-  expect(screen.queryByText('How can we help with your vehicle?')).toBeNull();
+  expect(screen.queryByText('How can I help?')).toBeNull();
 });
 
 test('offline retry loads history and opening the keyboard leaves earlier messages in place', async () => {
   service.startSession.mockRejectedValueOnce(new Error('offline fixture'));
   await open([welcome, user, answer]);
-  expect(screen.queryByText('How can we help with your vehicle?')).toBeNull();
+  expect(screen.queryByText('Track my vehicle')).toBeNull();
   await press('Retry');
-  expect(screen.queryByText(welcome.message)).toBeNull();
-  expect(screen.getByText(answer.message)).toBeTruthy();
+  expect(screen.getAllByText(welcome.message)).toHaveLength(1);
+  expect(screen.queryByText('Track my vehicle')).toBeNull();
   const thread = screen.getByTestId('thread');
   expect(thread.props.keyboardLiftBehavior).toBe('whenAtEnd');
   expect(thread.props.offset).toBe(screen.getByTestId('footer').props.offset.opened);
@@ -171,18 +164,13 @@ test('offline retry loads history and opening the keyboard leaves earlier messag
         contentSize: { height: 1300 },
       },
     });
-  service.getSalesConversation.mockResolvedValue({ status: 'ai_handling', messages: [welcome, user, answer] });
-  await act(async () => {
-    scroll(100);
-    mockKeyboardListeners.keyboardDidShow?.();
-  });
+  scroll(100);
+  mockShowKeyboard();
   thread.props.onContentSizeChange();
   jest.advanceTimersByTime(40);
   expect(mockScroll).not.toHaveBeenCalled();
-  await act(async () => {
-    scroll(790);
-    mockKeyboardListeners.keyboardDidShow?.();
-  });
+  scroll(790);
+  mockShowKeyboard();
   jest.advanceTimersByTime(40);
   expect(mockScroll).toHaveBeenCalledTimes(1);
 });
@@ -234,7 +222,7 @@ test('guest validation, handoff, read receipt, Sales reply, resolution and new c
   expect(screen.queryByLabelText('Send message')).toBeNull();
   await press('Start New Chat');
   expect(service.startNewConversation).toHaveBeenCalledWith('mobile');
-  expect(screen.getByText('How can we help with your vehicle?')).toBeTruthy();
+  expect(screen.getByText('Track my vehicle')).toBeTruthy();
 });
 
 test('Sales polling replaces history once per refresh and stops when the screen closes', async () => {
@@ -289,7 +277,7 @@ test('an interrupted request retries with one durable client ID', async () => {
   service.sendMessageStream.mockRejectedValueOnce(new Error('offline'));
   service.sendMessage.mockRejectedValueOnce(new Error('offline'));
   await open([welcome]);
-  await sendDraft(price);
+  await press(price);
   const id = service.sendMessageStream.mock.calls[0][2].clientMessageId;
   expect(service.sendMessage.mock.calls[0][2]).toBe(id);
   service.sendMessageStream.mockResolvedValueOnce({ reply: 'Restored answer' });
@@ -354,8 +342,7 @@ test('stopping a stream cancels only that request without fallback or a late rep
     messages: [welcome],
   });
   await render(<ChatScreen onClose={jest.fn()} />);
-  await waitFor(() => expect(screen.getByLabelText('Message AutoSPF+ assistant')).toBeTruthy());
-  await sendDraft(price);
+  await fireEvent.press(await screen.findByText(price));
   const stream = service.sendMessageStream.mock.calls[0][2];
   await fireEvent.press(await screen.findByLabelText('Stop generating'));
   expect(stream.signal.aborted).toBe(true);
@@ -383,7 +370,7 @@ test('photo retry preserves the caption and submission ID without invoking AI', 
       ],
     });
     await render(<ChatScreen onClose={jest.fn()} />);
-    await waitFor(() => expect(screen.getByLabelText('Attach photo')).toBeTruthy());
+    await screen.findByText(price);
     await fireEvent.press(screen.getByLabelText('Attach photo'));
     const gallery = dialog.mock.calls.at(-1)[2].find((option) => option.text === 'Gallery');
     await act(async () => gallery.onPress());
