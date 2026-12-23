@@ -201,8 +201,6 @@ const chatConversationSchema = new mongoose.Schema(
     ],
     handedOffAt: Date,
     salesJoinedAt: Date,
-    firstSalesReplyAt: Date,
-    lastSalesMessageAt: Date,
   },
   { timestamps: true },
 );

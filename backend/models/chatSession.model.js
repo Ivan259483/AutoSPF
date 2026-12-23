@@ -34,12 +34,6 @@ const chatSessionSchema = new mongoose.Schema(
       type: String,
       enum: ['english', 'tagalog', 'taglish'],
     },
-    // Thread-local conversational hints. Never used as authorization or a booking selection.
-    languagePinned: Boolean,
-    budgetPHP: { type: Number, min: 1 },
-    selectedPackage: String,
-    suspendedIntent: String,
-    lastQuestionTopic: String,
     lastTopic: String,
     lastAnsweredIntent: String,
     lastFallbackAt: Date,

@@ -1,18 +1,15 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {ChatPhoto} from '../../chat/ChatPhoto';
+import ConciergeTools from './ConciergeTools';
+import { conciergeApi } from './conciergeApi';
+import { toast } from 'sonner';
+import { useEffect, useRef, useState } from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import {
-  ArrowDown,
-  ArrowUpRight,
   Bot,
-  CalendarCheck2,
   CalendarClock,
   CalendarPlus2,
   Check,
   ChevronDown,
-  Clock3,
-  Eye,
-  MoreHorizontal,
-  PanelRightOpen,
   PhilippinePeso,
   RotateCcw,
   Send,
@@ -22,44 +19,26 @@ import {
   UserRoundCheck,
   X,
 } from 'lucide-react';
-import { toast } from 'sonner';
-import { ChatPhoto } from '../../chat/ChatPhoto';
-import ConciergeTools from './ConciergeTools';
 import ConversationStatusBadge from './ConversationStatusBadge';
-import { conciergeApi } from './conciergeApi';
-import {
-  deduplicateMessages,
-  deriveConciergeTurnState,
-  formatResolutionReasonLabel,
-  formatUnassignedWaitAge,
-} from './conciergeState';
-import type {
-  ConciergeConversation,
-  ConciergeMessage,
-  ResolutionReason,
-} from './conciergeTypes';
+import type { ConciergeConversation, ConciergeMessage, ResolutionReason } from './conciergeTypes';
 
 type Props = {
   conversation: ConciergeConversation | null;
   currentUserId?: string;
   replyText: string;
   busy?: boolean;
+  onReplyChange: (value: string) => void;
+  onSend: () => void;
+  onResolve: (reason: ResolutionReason) => void;
+  onDelete: () => Promise<boolean>;
+  onReopen: () => void;
+  onCreateBooking: () => void;
+  onTakeConversation: () => void;
+  onSetWaiting: () => void;
+  onSendPricing: () => void;
+  onOfferSchedule: () => void;
   typing: boolean;
   administrator: boolean;
-  replyInputRef?: React.RefObject<HTMLTextAreaElement | null>;
-  onReplyChange: (conversationId: string, value: string) => void;
-  onSend: (conversationId: string) => void;
-  onResolve: (conversationId: string, reason: ResolutionReason) => void;
-  onDelete: (conversationId: string) => Promise<boolean>;
-  onReopen: (conversationId: string) => void;
-  onCreateBooking: (conversationId: string) => void;
-  onViewBooking: (conversation: ConciergeConversation) => void;
-  onTakeConversation: (conversationId: string) => void;
-  onSetWaiting: (conversationId: string) => void;
-  onSendPricing: (conversationId: string) => void;
-  onOfferSchedule: (conversationId: string) => void;
-  onList?:()=>void;
-  onOpenContextDrawer?: () => void;
   onRefresh: () => void;
   onRead: (id: string, messageId: string, deliveredOnly: boolean) => void;
 };
@@ -67,11 +46,11 @@ type Props = {
 const TEMPLATES = [
   {
     label: 'Vehicle information',
-    text: 'Could you share your vehicle make, model, and year so I can check the exact service options for you?',
+    text: 'Could you provide your vehicle make, model, year, and plate number so I can check the correct service options for you?',
   },
   {
     label: 'Scheduling',
-    text: 'What date works best for you? I’ll check live appointment availability before offering a time.',
+    text: 'What date works best for you? I’ll check the live appointment availability before offering a time.',
   },
   {
     label: 'Payment',
@@ -96,88 +75,44 @@ const RESOLUTION_REASONS: { value: ResolutionReason; label: string }[] = [
   { value: 'other', label: 'Other' },
 ];
 
-function MessageBubble({
-  message,
-  thread,
-}: {
-  message: ConciergeMessage;
-  thread?: string;
-}) {
+function MessageBubble({ message,thread }: { message: ConciergeMessage; thread?:string }) {
   if (message.sender === 'system') {
     return (
       <div className="flex justify-center py-1">
-        <span className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-500 shadow-2xs">
+        <span className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[10px] font-semibold text-slate-500 shadow-sm">
           {message.senderName && message.text === 'Sales joined the conversation.'
-            ? `${message.senderName} joined the conversation.`
+            ? message.senderName + ' joined the conversation.'
             : message.text}
         </span>
       </div>
     );
   }
-
-  const isCustomer = message.sender === 'customer';
-  const isAi = message.sender === 'ai';
-  const label = isCustomer
+  const customer = message.sender === 'customer';
+  const label = customer
     ? 'Customer'
-    : isAi
-      ? 'SPFie · AutoSPF+ AI'
-      : `${message.senderName || 'Sales'} · Sales`;
-
+    : message.sender === 'ai'
+      ? 'AutoSPF+ AI'
+      : message.senderName || 'Sales';
   return (
-    <div className={`flex ${isCustomer ? 'justify-start' : 'justify-end'}`}>
-      <div
-        className={`flex max-w-[86%] flex-col sm:max-w-[76%] ${
-          isCustomer ? 'items-start' : 'items-end'
-        }`}
-      >
+    <div className={`flex ${customer ? 'justify-start' : 'justify-end'}`}>
+      <div className={`flex max-w-[86%] flex-col sm:max-w-[76%] ${customer ? 'items-start' : 'items-end'}`}>
         <div className="mb-1 flex items-center gap-1.5 px-1">
-          {isCustomer ? (
+          {customer ? (
             <UserRound size={11} className="text-slate-400" />
-          ) : isAi ? (
-            <Bot size={11} className="text-amber-600" />
+          ) : message.sender === 'ai' ? (
+            <Bot size={11} className="text-blue-500" />
           ) : (
-            <UserRoundCheck size={11} className="text-blue-600" />
+            <UserRoundCheck size={11} className="text-blue-500" />
           )}
-          <span
-            className={`text-[10px] font-bold uppercase tracking-wide ${
-              isAi
-                ? 'text-amber-700'
-                : !isCustomer
-                  ? 'text-blue-700'
-                  : 'text-slate-400'
-            }`}
-          >
-            {label}
-          </span>
+          <span className="text-[10px] font-bold uppercase tracking-wide text-slate-400">{label}</span>
         </div>
-
         <div
-          className={`whitespace-pre-wrap [overflow-wrap:anywhere] rounded-2xl px-4 py-2.5 text-sm leading-6 ${
-            isCustomer
-              ? 'rounded-tl-md bg-slate-100 text-slate-800 ring-1 ring-inset ring-slate-200/70'
-              : isAi
-                ? 'rounded-tr-md border border-amber-200/80 bg-amber-50/55 text-slate-800'
-                : 'rounded-tr-md bg-slate-900 text-white shadow-xs'
-          }`}
+          className={`whitespace-pre-wrap rounded-2xl px-4 py-3 text-sm leading-6 ${customer ? 'rounded-tl-md bg-slate-100 text-slate-700 ring-1 ring-inset ring-slate-200/60' : 'rounded-tr-md bg-slate-900 text-white shadow-sm'}`}
         >
-          {message.photo ? (
-            thread ? (
-              <ChatPhoto thread={thread} id={message.id} staff />
-            ) : (
-              <small className="mb-1 block text-xs opacity-75">
-                Photo visible to the assigned specialist
-              </small>
-            )
-          ) : null}
-          <span>{message.text}</span>{' '}
+          {message.photo && (thread ? <ChatPhoto thread={thread} id={message.id} staff/> : <small className="block">Photo visible to the assigned specialist</small>)}
+          {message.text}
           <span
-            className={`ml-3 inline-block text-[10px] ${
-              isCustomer
-                ? 'text-slate-400'
-                : isAi
-                  ? 'text-slate-500'
-                  : 'text-blue-100'
-            }`}
+            className={`ml-3 inline-block text-[10px] ${customer ? 'text-slate-400' : 'text-blue-100'}`}
           >
             {message.sentAt} {message.receipt}
           </span>
@@ -192,129 +127,67 @@ export default function ConversationPanel({
   currentUserId,
   replyText,
   busy = false,
-  typing,
-  administrator,
-  replyInputRef,
   onReplyChange,
   onSend,
   onResolve,
   onDelete,
   onReopen,
   onCreateBooking,
-  onViewBooking,
   onTakeConversation,
   onSetWaiting,
   onSendPricing,
   onOfferSchedule,
-  onList,onOpenContextDrawer,
+  typing,
+  administrator,
   onRefresh,
   onRead,
 }: Props) {
   const [near, setNear] = useState(true);
-  const nearRef = useRef(true);
-  const initialScrolledForIdRef = useRef<string | null>(null);
-  const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const localTextAreaRef = useRef<HTMLTextAreaElement>(null);
-  const textAreaRef = replyInputRef || localTextAreaRef;
-  const moreMenuRef = useRef<HTMLDivElement>(null);
-
   const [older, setOlder] = useState<ConciergeMessage[]>([]);
-  const [more, setMore] = useState<boolean | undefined>(undefined);
+  const [more, setMore] = useState<boolean>();
   const [paging, setPaging] = useState(false);
-  const [visible, setVisible] = useState(() => !document.hidden);
-  const [templatesOpen, setTemplatesOpen] = useState(false);
-  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const [resolveOpen, setResolveOpen] = useState(false);
-  const [deleteOpen, setDeleteOpen] = useState(false);
-  const [composerFocused, setComposerFocused] = useState(false);
-  const [resolutionReason, setResolutionReason] =
-    useState<ResolutionReason>('question_answered');
-
+  const [visible, setVisible] = useState(!document.hidden);
   useEffect(() => {
     const change = () => setVisible(!document.hidden);
     document.addEventListener('visibilitychange', change);
     return () => document.removeEventListener('visibilitychange', change);
   }, []);
-
-  useEffect(() => {
-    if (!moreMenuOpen) return;
-    const handlePointer = (event: MouseEvent) => {
-      if (moreMenuRef.current && !moreMenuRef.current.contains(event.target as Node)) {
-        setMoreMenuOpen(false);
-      }
-    };
-    const handleKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setMoreMenuOpen(false);
-    };
-    document.addEventListener('mousedown', handlePointer);
-    document.addEventListener('keydown', handleKey);
-    return () => {
-      document.removeEventListener('mousedown', handlePointer);
-      document.removeEventListener('keydown', handleKey);
-    };
-  }, [moreMenuOpen]);
-
-  const allMessages = useMemo(
-    () => (conversation ? deduplicateMessages(older, conversation.messages) : []),
-    [older, conversation],
-  );
   const last = conversation?.messages[conversation.messages.length - 1];
-  const readReceiptRef = useRef('');
-
+  const read = useRef('');
   useEffect(() => {
-    if (
-      !conversation?.unread ||
-      Boolean(conversation.lastMessageAt && last?.createdAt && Date.parse(conversation.lastMessageAt)>Date.parse(last.createdAt)) ||
-      !currentUserId ||
-      currentUserId !== conversation.assignedSalesId ||
-      !last
-    ) {
+    if (!conversation?.unread || !currentUserId || currentUserId !== conversation.assignedSalesId || !last)
       return;
-    }
-    const key = `${conversation.id}:${last.id}:${near && visible ? 'read' : 'delivered'}`;
-    if (key === readReceiptRef.current) return;
-    readReceiptRef.current = key;
+    const key = last.id + (near && visible ? 'read' : 'delivered');
+    if (key === read.current) return;
+    read.current = key;
     onRead(conversation.id, last.id, !near || !visible);
   }, [conversation, currentUserId, last, near, visible, onRead]);
+  const latestMessageRef = useRef<HTMLDivElement>(null);
+  const textAreaRef = useRef<HTMLTextAreaElement>(null);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [resolveOpen, setResolveOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [resolutionReason, setResolutionReason] = useState<ResolutionReason>('question_answered');
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     const textarea = textAreaRef.current;
     if (!textarea) return;
     textarea.style.height = '0px';
-    const compactMin = replyText || composerFocused ? 40 : 34;
-    textarea.style.height = `${Math.min(136, Math.max(compactMin, textarea.scrollHeight))}px`;
-  }, [replyText, composerFocused, textAreaRef]);
+    textarea.style.height = `${Math.min(144, Math.max(44, textarea.scrollHeight))}px`;
+  }, [replyText]);
 
-  const scrollToLatest = (behavior: ScrollBehavior = 'auto') => {
-    const node = scrollContainerRef.current;
-    if (!node) return;
-    nearRef.current = true;
-    setNear(true);
-    node.scrollTo({ top: node.scrollHeight, behavior });
-  };
-
-  useLayoutEffect(() => {
-    if (!conversation || conversation.messages.length === 0) return;
-    if (initialScrolledForIdRef.current !== conversation.id) {
-      initialScrolledForIdRef.current = conversation.id;
-      scrollToLatest('auto');
-      return;
-    }
-    if (nearRef.current) {
-      scrollToLatest('auto');
-    }
-  }, [conversation?.id, last?.id, conversation?.messages.length]);
+  useEffect(() => {
+    if (near) latestMessageRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [conversation?.id, last?.id, near]);
 
   if (!conversation) {
     return (
-      <section className="flex min-h-0 items-center justify-center border-t border-slate-200 bg-slate-50/40 px-6 text-center lg:border-l lg:border-t-0 xl:min-h-0">
+      <section className="flex min-h-[620px] items-center justify-center border-t border-slate-200 bg-slate-50/40 px-6 text-center lg:border-l lg:border-t-0 xl:min-h-0">
         <div>
           <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-blue-50 text-blue-600">
             <Bot size={23} />
           </span>
-          <h2 className="mt-4 text-base font-bold text-slate-900">
-            Select a customer conversation
-          </h2>
+          <h2 className="mt-4 text-base font-bold text-slate-900">Select a customer conversation</h2>
           <p className="mt-1.5 max-w-sm text-sm leading-6 text-slate-500">
             Choose a handoff to review context and continue as Sales.
           </p>
@@ -323,134 +196,61 @@ export default function ConversationPanel({
     );
   }
 
-  const turn = deriveConciergeTurnState(conversation);
-  const resolved = turn.stage === 'resolved';
+  const resolved = conversation.status === 'Resolved';
   const assignedToOther =
     Boolean(conversation.assignedSalesId) &&
     Boolean(currentUserId) &&
     conversation.assignedSalesId !== currentUserId;
-  const unassigned = !conversation.assignedSalesId && !resolved;
-  const canDraft = !resolved && !assignedToOther && Boolean(currentUserId);
-  const canSendReply = canDraft && !unassigned;
-  const canDelete = !assignedToOther || administrator;
-  const canSetWaiting =
-    !resolved &&
-    !unassigned &&
-    !assignedToOther &&
-    turn.hasFirstHumanReply &&
-    conversation.status !== 'Waiting for Customer';
-
-  const waitingDisabledReason = unassigned
-    ? 'Accept conversation first'
-    : assignedToOther
-      ? `Assigned to ${conversation.assignedSalesName}`
-      : !turn.hasFirstHumanReply
-        ? 'Send your first human reply before waiting for customer'
-        : conversation.status === 'Waiting for Customer'
-          ? 'Already marked waiting for customer'
-          : '';
-
-  const disabledComposerExplanation = resolved
-    ? `Conversation resolved${
-        conversation.resolutionReason
-          ? ` (${formatResolutionReasonLabel(conversation.resolutionReason)})`
-          : ''
-      }. Reopen to send a follow-up.`
-    : assignedToOther
-      ? `Assigned to ${conversation.assignedSalesName}. Reply and booking actions are disabled for other specialists.`
-      : unassigned
-        ? replyText.trim()
-          ? 'Draft saved to this conversation — click Accept conversation to send.'
-          : 'You can draft a reply now. Accept conversation before sending to the customer.'
-        : '';
-
-  const waitAgeLabel =
-    turn.stage === 'queued'
-      ? formatUnassignedWaitAge(conversation.handedOffAt)
-      : '';
+  const unassigned = !conversation.assignedSalesId;
+  const canReply = !resolved && !assignedToOther && !!currentUserId;
 
   return (
-    <section className="flex min-h-0 min-w-0 flex-col overflow-hidden border-t border-slate-200 bg-white lg:border-l lg:border-t-0 xl:min-h-0">
-      <header className="shrink-0 border-b border-slate-200 px-4 py-3.5 sm:px-5 lg:px-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+    <section className="flex min-h-[760px] min-w-0 flex-col overflow-hidden border-t border-slate-200 bg-white lg:border-l lg:border-t-0 xl:min-h-0">
+      <header className="shrink-0 border-b border-slate-200 px-5 py-4 lg:px-6">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="flex min-w-0 items-center gap-3">
-            {onList&&<button onClick={onList} className="rounded-lg border px-2 py-1 text-xs font-semibold text-blue-700">‹ Inbox</button>}
-            <span className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-full bg-blue-600 sm:flex text-xs font-black text-white ring-4 ring-blue-50">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-blue-600 text-xs font-black text-white ring-4 ring-blue-50">
               {conversation.initials}
             </span>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="truncate text-sm font-bold text-slate-950">
-                  {conversation.customerName}
-                </h2>
-                <ConversationStatusBadge
-                  status={conversation.status}
-                  label={turn.badgeLabel}
-                  tone={turn.badgeTone}
-                  compact
-                />
-                {turn.hasBooking ? (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
-                    <CalendarCheck2 size={10} />
-                    {conversation.linkedBookingReference || 'Booking linked'}
-                  </span>
-                ) : null}
+                <h2 className="truncate text-sm font-bold text-slate-950">{conversation.customerName}</h2>
+                <ConversationStatusBadge status={conversation.status} compact />
               </div>
-              <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-                <span>
-                  {unassigned
-                    ? `Unassigned · Waiting ${waitAgeLabel.toLowerCase()}`
-                    : assignedToOther
-                      ? `Assigned to ${conversation.assignedSalesName}`
-                      : `Assigned to you (${conversation.assignedSalesName || 'Sales'})`}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>AI paused</span>
-                {resolved && conversation.resolutionReason ? (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      Reason: {formatResolutionReasonLabel(conversation.resolutionReason)}
-                    </span>
-                  </>
-                ) : null}
+              <p className="mt-1 text-[11px] text-slate-500">
+                {conversation.lastCustomerActivityLabel} · {conversation.handoffTimeLabel}
               </p>
             </div>
           </div>
-
-          <div className="flex flex-wrap items-center gap-2 max-sm:gap-1 max-sm:[&>button]:px-2">
-            {/* One clear primary action for the current state */}
-            {unassigned ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {unassigned && !resolved ? (
               <button
                 type="button"
-                onClick={() => onTakeConversation(conversation.id)}
+                onClick={onTakeConversation}
                 disabled={busy}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50"
               >
-                <UserRoundCheck size={14} />
+                <UserRoundCheck size={13} />
                 Accept conversation
               </button>
-            ) : turn.hasBooking ? (
+            ) : null}
+            {!resolved ? (
               <button
                 type="button"
-                onClick={() => onViewBooking(conversation)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40"
+                onClick={onCreateBooking}
+                disabled={busy || assignedToOther || unassigned || Boolean(conversation.linkedBookingId)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
               >
-                <CalendarCheck2 size={14} />
-                View booking
-                <ArrowUpRight size={13} />
+                <CalendarPlus2 size={14} />
+                {conversation.linkedBookingId ? 'Booking created' : 'Create Booking'}
               </button>
-            ) : resolved ? (
+            ) : null}
+            {resolved ? (
               <button
                 type="button"
-                onClick={() => onReopen(conversation.id)}
+                onClick={onReopen}
                 disabled={busy || assignedToOther}
-                title={
-                  assignedToOther
-                    ? `Assigned to ${conversation.assignedSalesName}`
-                    : 'Reopen conversation'
-                }
-                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 disabled:cursor-not-allowed disabled:bg-slate-300"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-50"
               >
                 <RotateCcw size={13} />
                 Reopen
@@ -458,268 +258,145 @@ export default function ConversationPanel({
             ) : (
               <button
                 type="button"
-                onClick={() => onCreateBooking(conversation.id)}
-                disabled={busy || assignedToOther}
-                title={
-                  assignedToOther
-                    ? `Assigned to ${conversation.assignedSalesName}`
-                    : 'Create booking from this conversation'
-                }
-                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-2xs hover:bg-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 disabled:cursor-not-allowed disabled:bg-slate-300"
-              >
-                <CalendarPlus2 size={14} />
-                Create Booking
-              </button>
-            )}
-
-            {/* Keep Resolve prominent once accepted & active; show Reopen beside View booking when resolved */}
-            {!unassigned && !resolved ? (
-              <button
-                type="button"
                 onClick={() => setResolveOpen(true)}
-                disabled={busy || assignedToOther}
-                title={
-                  assignedToOther
-                    ? `Assigned to ${conversation.assignedSalesName}`
-                    : 'Resolve conversation with a reason'
-                }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={busy || unassigned || assignedToOther}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
               >
                 <Check size={13} />
                 Resolve
               </button>
-            ) : resolved && turn.hasBooking ? (
-              <button
-                type="button"
-                onClick={() => onReopen(conversation.id)}
-                disabled={busy || assignedToOther}
-                title={
-                  assignedToOther
-                    ? `Assigned to ${conversation.assignedSalesName}`
-                    : 'Reopen conversation'
-                }
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <RotateCcw size={13} />
-                Reopen
-              </button>
-            ) : null}
-
-            {/* Responsive right-column drawer trigger below xl */}
-            {onOpenContextDrawer ? (
-              <button
-                type="button"
-                onClick={onOpenContextDrawer}
-                aria-label="Customer details and notes"
-                title="Customer details and notes"
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
-              >
-                <PanelRightOpen size={14} />
-                <span className="hidden sm:inline">Details</span>
-              </button>
-            ) : null}
-
-            {/* Secondary actions menu (permanent Delete moved out of main action row) */}
-            <div ref={moreMenuRef} className="relative">
-              <button
-                type="button"
-                onClick={() => setMoreMenuOpen((open) => !open)}
-                aria-haspopup="menu"
-                aria-expanded={moreMenuOpen}
-                aria-label="More conversation actions"
-                title="More actions"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
-              >
-                <MoreHorizontal size={16} />
-              </button>
-
-              {moreMenuOpen ? (
-                <div
-                  role="menu"
-                  aria-label="Secondary conversation actions"
-                  className="absolute right-0 top-[calc(100%+6px)] z-30 w-[min(16rem,65vw)] rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl"
-                >
-                  {!resolved ? (
-                    <>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        disabled={busy || !canSetWaiting}
-                        onClick={() => {
-                          setMoreMenuOpen(false);
-                          onSetWaiting(conversation.id);
-                        }}
-                        className="flex w-full flex-col items-start rounded-lg px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-55"
-                      >
-                        <span className="inline-flex items-center gap-2">
-                          <Clock3 size={13} />
-                          Mark waiting for customer
-                        </span>
-                        {waitingDisabledReason ? (
-                          <span className="mt-0.5 text-[10px] font-normal text-slate-400">
-                            {waitingDisabledReason}
-                          </span>
-                        ) : null}
-                      </button>
-
-                      {!unassigned && !assignedToOther ? (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          disabled={busy || Boolean(conversation.reviewStartedAt)}
-                          onClick={() => {
-                            setMoreMenuOpen(false);
-                            void conciergeApi
-                              .review(conversation.id)
-                              .then(onRefresh)
-                              .catch(() =>
-                                toast.error('Unable to start review. Refresh and check ownership.'),
-                              );
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-55"
-                        >
-                          <Eye size={13} />
-                          {conversation.reviewStartedAt
-                            ? 'Customer notified of review'
-                            : 'Notify customer review started'}
-                        </button>
-                      ) : null}
-                      <div className="my-1 h-px bg-slate-100" />
-                    </>
-                  ) : null}
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    disabled={busy || !canDelete}
-                    onClick={() => {
-                      setMoreMenuOpen(false);
-                      setDeleteOpen(true);
-                    }}
-                    className="flex w-full flex-col items-start rounded-lg px-3 py-2 text-left text-xs font-semibold text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      <Trash2 size={13} />
-                      Delete conversation permanently…
-                    </span>
-                    {!canDelete ? (
-                      <span className="mt-0.5 text-[10px] font-normal text-slate-400">
-                        Only {conversation.assignedSalesName} or an Administrator can delete.
-                      </span>
-                    ) : null}
-                  </button>
-                </div>
-              ) : null}
-            </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setDeleteOpen(true)}
+              disabled={busy}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-red-200 bg-white px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50"
+            >
+              <Trash2 size={13} />
+              Delete
+            </button>
           </div>
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+          <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600">
+            <Bot size={12} />
+            AI paused after handoff
+          </span>
+          {!resolved ? (
+            <button
+              type="button"
+              onClick={onSetWaiting}
+              disabled={
+                busy || assignedToOther || unassigned || conversation.status === 'Waiting for Customer'
+              }
+              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+            >
+              Waiting for customer
+            </button>
+          ) : null}
+          {canReply && !unassigned && (
+            <button
+              className="rounded-lg border px-2 py-1.5 text-[11px]"
+              disabled={busy || !!conversation.reviewStartedAt}
+              onClick={() =>
+                conciergeApi
+                  .review(conversation.id)
+                  .then(onRefresh)
+                  .catch(() => toast.error('Unable to start review. Refresh and check ownership.'))
+              }
+            >
+              {conversation.reviewStartedAt ? 'Review started' : 'Start review'}
+            </button>
+          )}
+          <span className="ml-auto text-[11px] font-medium text-slate-400">
+            {conversation.assignedSalesName
+              ? `Assigned to ${conversation.assignedSalesName}`
+              : 'Unassigned'}
+          </span>
         </div>
       </header>
 
       <div
-        ref={scrollContainerRef}
         onScroll={(e) => {
           const node = e.currentTarget;
-          const isNearBottom = node.scrollHeight - node.clientHeight - node.scrollTop < 80;
-          nearRef.current = isNearBottom;
-          if (isNearBottom !== near) setNear(isNearBottom);
+          setNear(node.scrollHeight - node.clientHeight - node.scrollTop < 80);
         }}
-        className="scrollbar-thin relative flex min-h-0 flex-1 flex-col overflow-y-auto bg-slate-50/25"
+        className="scrollbar-thin flex min-h-0 flex-1 flex-col overflow-y-auto bg-slate-50/20"
       >
-        <div className="mx-auto w-full max-w-4xl space-y-5 px-4 py-6 sm:px-7 lg:px-9">
-          {(more ?? conversation.hasOlder) ? (
-            <div className="flex justify-center">
-              <button
-                type="button"
-                disabled={paging}
-                onClick={async () => {
-                  const node = scrollContainerRef.current;
-                  const prevHeight = node?.scrollHeight || 0;
-                  const cursorId = (older[0] || conversation.messages[0])?.id;
-                  if (!cursorId) return;
-                  setPaging(true);
-                  try {
-                    const page = await conciergeApi.detail(conversation.id, cursorId);
-                    setOlder((curr) => deduplicateMessages(page.messages, curr));
-                    setMore(Boolean(page.hasOlder));
-                    requestAnimationFrame(() => {
-                      if (node) node.scrollTop += node.scrollHeight - prevHeight;
-                    });
-                  } catch {
-                    toast.error('Could not load earlier messages');
-                  } finally {
-                    setPaging(false);
-                  }
-                }}
-                className="rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50 disabled:opacity-50"
-              >
-                {paging ? 'Loading earlier messages…' : 'Load earlier messages'}
-              </button>
-            </div>
-          ) : null}
-
-          {allMessages.length ? (
-            allMessages.map((message, i, all) => {
-              const day =
-                message.createdAt && new Date(message.createdAt).toLocaleDateString();
-              const prevDay =
-                all[i - 1]?.createdAt &&
-                new Date(all[i - 1]!.createdAt!).toLocaleDateString();
+        <div className="mx-auto w-full max-w-4xl space-y-6 px-5 py-8 sm:px-8 lg:px-10">
+          {(more ?? conversation.hasOlder) && (
+            <button
+              disabled={paging}
+              onClick={async (e) => {
+                const node = e.currentTarget.parentElement?.parentElement;
+                const height = node?.scrollHeight || 0;
+                setPaging(true);
+                try {
+                  const page = await conciergeApi.detail(
+                    conversation.id,
+                    (older[0] || conversation.messages[0]).id,
+                  );
+                  setOlder([...page.messages, ...older]);
+                  setMore(!!page.hasOlder);
+                  requestAnimationFrame(() => {
+                    if (node) node.scrollTop += node.scrollHeight - height;
+                  });
+                } catch {
+                  toast.error('Could not load earlier messages');
+                } finally {
+                  setPaging(false);
+                }
+              }}
+            >
+              Earlier messages
+            </button>
+          )}
+          {conversation.messages.length ? (
+            [...older, ...conversation.messages].map((message, i, all) => {
+              const day = message.createdAt && new Date(message.createdAt).toLocaleDateString();
               return (
                 <div key={message.id}>
-                  {day && day !== prevDay ? (
-                    <p className="mb-4 text-center text-[11px] font-medium text-slate-400">
-                      {day}
-                    </p>
-                  ) : null}
-                  <MessageBubble
-                    message={message}
-                    thread={
-                      currentUserId && currentUserId === conversation.assignedSalesId
-                        ? conversation.id
-                        : undefined
-                    }
-                  />
+                  {day && day !== new Date(all[i - 1]?.createdAt || '').toLocaleDateString() && (
+                    <p className="mb-4 text-center text-xs text-slate-500">{day}</p>
+                  )}
+                  <MessageBubble message={message} thread={currentUserId && currentUserId===conversation.assignedSalesId?conversation.id:undefined} />
                 </div>
               );
             })
           ) : (
-            <p className="py-16 text-center text-sm text-slate-400">
-              No messages in this handoff yet.
-            </p>
+            <p className="py-16 text-center text-sm text-slate-400">No messages in this handoff yet.</p>
           )}
-
-          {typing ? (
-            <p role="status" className="text-xs font-medium text-slate-500">
+          {typing && (
+            <p role="status" className="text-xs text-slate-600">
               {conversation.customerName} is typing…
             </p>
-          ) : null}
+          )}
+          <div ref={latestMessageRef} aria-hidden="true" />
         </div>
-
-        {!near && allMessages.length > 0 ? (
-          <div className="sticky bottom-3 mt-auto flex justify-center pb-1">
-            <button
-              type="button"
-              onClick={() => scrollToLatest('smooth')}
-              className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 shadow-md hover:bg-slate-50"
-            >
-              <ArrowDown size={13} />
-              Latest messages
-            </button>
-          </div>
-        ) : null}
       </div>
 
-      <div className="shrink-0 border-t border-slate-200 bg-white px-4 py-3 lg:px-6">
-        {disabledComposerExplanation ? (
-          <p
-            id="concierge-composer-status"
-            className="mx-auto mb-2 w-full max-w-4xl text-[11px] font-medium text-slate-500"
+      <div className="shrink-0 border-t border-slate-200 bg-white p-4 lg:px-6">
+        <div className="mx-auto mb-2 flex w-full max-w-4xl flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={onSendPricing}
+            disabled={!canReply || busy}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
-            {disabledComposerExplanation}
-          </p>
-        ) : null}
-
-        <div className="relative mx-auto w-full max-w-4xl rounded-2xl border border-slate-200 bg-white px-3 py-2 shadow-[0_8px_24px_-20px_rgba(15,23,42,0.3)] focus-within:border-blue-400 focus-within:ring-2 focus-within:ring-blue-500/10">
+            <PhilippinePeso size={13} />
+            Send Pricing
+          </button>
+          <button
+            type="button"
+            onClick={onOfferSchedule}
+            disabled={!canReply || busy}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <CalendarClock size={13} />
+            Offer Schedule
+          </button>
+        </div>
+        <div className="relative mx-auto w-full max-w-4xl rounded-2xl border border-slate-200 bg-white p-3 shadow-[0_12px_32px_-26px_rgba(15,23,42,0.35)] focus-within:border-blue-300 focus-within:ring-2 focus-within:ring-blue-500/10">
           {templatesOpen ? (
             <div className="absolute bottom-[calc(100%+8px)] left-0 z-20 w-full max-w-sm overflow-hidden rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl">
               {TEMPLATES.map((template) => (
@@ -727,15 +404,13 @@ export default function ConversationPanel({
                   key={template.label}
                   type="button"
                   onClick={() => {
-                    onReplyChange(conversation.id, replyText && replyText!=='/'?replyText+'\n'+template.text:template.text);
+                    onReplyChange(template.text);
                     setTemplatesOpen(false);
                     textAreaRef.current?.focus();
                   }}
                   className="block w-full rounded-lg px-3 py-2 text-left hover:bg-slate-50"
                 >
-                  <span className="block text-xs font-bold text-slate-800">
-                    {template.label}
-                  </span>
+                  <span className="block text-xs font-bold text-slate-800">{template.label}</span>
                   <span className="mt-0.5 block line-clamp-1 text-[11px] text-slate-500">
                     {template.text}
                   </span>
@@ -743,94 +418,45 @@ export default function ConversationPanel({
               ))}
             </div>
           ) : null}
-
           <label htmlFor="sales-concierge-reply" className="sr-only">
-            Reply to {conversation.customerName} as Sales
+            Reply as Sales
           </label>
           <textarea
-            ref={textAreaRef as React.RefObject<HTMLTextAreaElement>}
+            ref={textAreaRef}
             id="sales-concierge-reply"
-            aria-describedby={
-              disabledComposerExplanation ? 'concierge-composer-status' : undefined
-            }
             value={replyText}
-            onFocus={() => setComposerFocused(true)}
-            onBlur={() => setComposerFocused(false)}
             onChange={(event) => {
-              onReplyChange(conversation.id, event.target.value);
+              onReplyChange(event.target.value);
               setTemplatesOpen(event.target.value === '/');
             }}
-            disabled={!canDraft || busy}
+            disabled={!canReply || busy}
             onKeyDown={(event) => {
               if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
                 event.preventDefault();
-                if (canSendReply && replyText.trim() && !busy) {
-                  onSend(conversation.id);
-                }
+                onSend();
               }
             }}
             rows={1}
             placeholder={
-              resolved
-                ? 'Conversation is resolved'
-                : assignedToOther
-                  ? `Assigned to ${conversation.assignedSalesName}`
-                  : unassigned
-                    ? 'Draft a reply… (Accept conversation to send)'
-                    : `Reply to ${conversation.customerName}… Type / for templates`
+              assignedToOther
+                ? `Assigned to ${conversation.assignedSalesName}`
+                : 'Reply to customer… Type / for templates'
             }
-            className="max-h-36 min-h-[34px] w-full resize-none overflow-y-auto border-0 bg-transparent px-1 py-1 text-sm leading-6 text-slate-800 outline-none placeholder:text-slate-400 focus:ring-0 disabled:bg-transparent disabled:text-slate-400"
+            className="max-h-36 min-h-11 w-full resize-none overflow-y-auto border-0 bg-transparent px-2 py-2 text-sm leading-6 text-slate-800 outline-none placeholder:text-slate-400 focus:ring-0 disabled:bg-slate-50 disabled:text-slate-400"
           />
-
-          <div className="mt-1 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-1.5">
-            <div className="flex flex-wrap items-center gap-1 max-sm:[&>button]:px-1">
+          <div className="mt-1 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1">
               <button
                 type="button"
-                disabled={!canDraft || busy}
                 onClick={() => setTemplatesOpen((open) => !open)}
-                className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 disabled:opacity-50"
+                className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-slate-500 hover:bg-slate-100"
                 aria-label="Open Sales response templates"
               >
-                <Sparkles size={13} />
+                <Sparkles size={15} />
                 Templates
                 <ChevronDown size={11} />
               </button>
-
-              <button
-                type="button"
-                onClick={() => onSendPricing(conversation.id)}
-                disabled={!canSendReply || busy}
-                title={
-                  unassigned
-                    ? 'Accept conversation before sending pricing'
-                    : assignedToOther
-                      ? `Assigned to ${conversation.assignedSalesName}`
-                      : 'Send catalog pricing'
-                }
-                className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                <PhilippinePeso size={12} />
-                Pricing
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onOfferSchedule(conversation.id)}
-                disabled={!canSendReply || busy}
-                title={
-                  unassigned
-                    ? 'Accept conversation before offering schedules'
-                    : assignedToOther
-                      ? `Assigned to ${conversation.assignedSalesName}`
-                      : 'Offer available schedule slots'
-                }
-                className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                <CalendarClock size={12} />
-                Schedule
-              </button>
-
-              {!resolved && !unassigned && (!assignedToOther || administrator) ? (
+              {!resolved && !unassigned && (!assignedToOther || administrator) && (
                 <ConciergeTools
                   conversation={conversation}
                   draft={replyText}
@@ -838,26 +464,16 @@ export default function ConversationPanel({
                   onRefresh={onRefresh}
                   transferOnly={assignedToOther}
                 />
-              ) : null}
+              )}
             </div>
-
             <button
               type="button"
-              onClick={() => onSend(conversation.id)}
-              disabled={!replyText.trim() || !canSendReply || busy}
-              title={
-                unassigned
-                  ? 'Accept conversation before sending your reply'
-                  : assignedToOther
-                    ? `Assigned to ${conversation.assignedSalesName}`
-                    : !replyText.trim()
-                      ? 'Enter a message to send'
-                      : `Send reply to ${conversation.customerName}`
-              }
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 text-xs font-semibold text-white hover:bg-blue-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
+              onClick={onSend}
+              disabled={!replyText.trim() || !canReply || busy}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
             >
-              {unassigned ? 'Accept to send' : 'Send'}
-              <Send size={13} />
+              Send
+              <Send size={14} />
             </button>
           </div>
         </div>
@@ -870,11 +486,10 @@ export default function ConversationPanel({
             <div className="flex items-start justify-between">
               <div>
                 <DialogPrimitive.Title className="text-base font-bold text-slate-900">
-                  Resolve conversation with {conversation.customerName}
+                  Resolve conversation
                 </DialogPrimitive.Title>
                 <DialogPrimitive.Description className="mt-1 text-xs leading-5 text-slate-500">
-                  Choose a reason for activity history and reporting. The transcript and any
-                  linked booking remain intact.
+                  Choose a reason for activity history and reporting.
                 </DialogPrimitive.Description>
               </div>
               <DialogPrimitive.Close className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100">
@@ -885,11 +500,7 @@ export default function ConversationPanel({
               {RESOLUTION_REASONS.map((reason) => (
                 <label
                   key={reason.value}
-                  className={`flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-2.5 text-sm font-semibold ${
-                    resolutionReason === reason.value
-                      ? 'border-blue-300 bg-blue-50 text-blue-800'
-                      : 'border-slate-200 text-slate-700'
-                  }`}
+                  className={`flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-2.5 text-sm font-semibold ${resolutionReason === reason.value ? 'border-blue-300 bg-blue-50 text-blue-800' : 'border-slate-200 text-slate-700'}`}
                 >
                   <input
                     type="radio"
@@ -914,16 +525,12 @@ export default function ConversationPanel({
               <button
                 type="button"
                 onClick={() => {
-                  onResolve(conversation.id, resolutionReason);
+                  onResolve(resolutionReason);
                   setResolveOpen(false);
                 }}
-                className={`rounded-xl px-4 py-2.5 text-sm font-semibold text-white ${
-                  resolutionReason === 'duplicate_spam'
-                    ? 'bg-red-600 hover:bg-red-700'
-                    : 'bg-blue-600 hover:bg-blue-700'
-                }`}
+                className={`rounded-xl px-4 py-2.5 text-sm font-semibold text-white ${resolutionReason === 'duplicate_spam' ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-600 hover:bg-blue-700'}`}
               >
-                Resolve conversation
+                Resolve
               </button>
             </div>
           </DialogPrimitive.Content>
@@ -937,12 +544,12 @@ export default function ConversationPanel({
             <div className="flex items-start justify-between gap-4">
               <div>
                 <DialogPrimitive.Title className="text-base font-bold text-slate-900">
-                  Permanently delete conversation?
+                  Delete conversation?
                 </DialogPrimitive.Title>
                 <DialogPrimitive.Description className="mt-1.5 text-sm leading-6 text-slate-500">
-                  This permanently removes the conversation, messages, internal notes, and chat
-                  session for <strong>{conversation.customerName}</strong>. Any booking already
-                  created from this conversation and the deletion audit log will be preserved.
+                  This permanently removes the conversation, messages, internal notes, and chat session for{' '}
+                  {conversation.customerName}. Any booking already created from this conversation will be
+                  preserved.
                 </DialogPrimitive.Description>
               </div>
               <DialogPrimitive.Close
@@ -966,8 +573,7 @@ export default function ConversationPanel({
                 type="button"
                 disabled={busy}
                 onClick={() => {
-                  const targetId = conversation.id;
-                  void onDelete(targetId).then((deleted) => {
+                  void onDelete().then((deleted) => {
                     if (deleted) setDeleteOpen(false);
                   });
                 }}

@@ -14,7 +14,6 @@ export type ResolutionReason =
   | 'other';
 
 export type ConciergeMessageContext = {
-  quotedPrice?: number;
   selectedServiceId?: string;
   selectedVehicleType?: string;
   offeredSchedule?: { date: string; time: string }[];
@@ -55,9 +54,7 @@ export type ConciergeConversation = {
   selectedVehicleType?: string;
   offeredSchedule?: { date: string; time: string }[];
   status: ConversationStatus;
-  source: string;
-  copilot?: SalesCopilot;
-  vehicleId?: string;
+  source: 'AI Chatbot';
   lastMessagePreview: string;
   time: string;
   lastActivityLabel: string;
@@ -68,9 +65,6 @@ export type ConciergeConversation = {
   lastCustomerMessageAt?: string;
   handedOffAt?: string;
   salesJoinedAt?: string;
-  firstSalesReplyAt?: string | null;
-  lastSalesMessageAt?: string | null;
-  hasHumanReply?: boolean;
   reviewStartedAt?: string;
   recentBookings?: {
     bookingReference?: string;
@@ -112,42 +106,4 @@ export type BookingFromChatDraft = {
   bookingDate: string;
   bookingTime: string;
   notes: string;
-};
-
-export type QuoteOption = {
-  id:string;
-  code:string;
-  name:string;
-  price:number;
-  fits:boolean|null;
-  belowRange:boolean;
-  changed:boolean;
-  inclusions:string[];
-  warranty:string|null;
-  duration:string|null;
-};
-
-export type CopilotAction = 'accept'|'pricing'|'schedule'|'booking'|'introduce'|'vehicle'|'clarify'|'view'|'history'|'warranty';
-export type SalesCopilot = {
-  revision:string;
-  lastMessageAt?:string;
-  updatedAt:string;
-  summary:string;
-  vehicle?:{year?:string;make?:string;model?:string;category?:string};
-  vehicleLabel:string;
-  plate?:string;
-  category?:string;
-  multiple:boolean;
-  language:string;
-  budgetText:string;
-  services:string[];
-  selectedPackage?:string;
-  packages:{code:string;quote?:{price:number;sender:string;id:string}}[];
-  options:QuoteOption[];
-  unanswered:string[];
-  questions:{topic:string;id:string;answeredBy?:string}[];
-  missing:string[];
-  schedule?:{date?:string;time?:string;part?:string;originalText:string;approximate:boolean};
-  actions:CopilotAction[];
-  suggestion?:string;
 };

@@ -1,10 +1,20 @@
-export const CONCIERGE_PLACEHOLDERS = [
-  'Track my vehicle’s progress...',
-  'When is my next appointment?',
-  'How much is ceramic coating?',
+export const RETURNING_GREETING_TEMPLATES = [
+  (name: string) => `Jumping back in, ${name}?`,
+  (name: string) => `Welcome back, ${name}.`,
+  (name: string) => `How can I help, ${name}?`,
+  (name: string) => `What can I do for your car, ${name}?`,
+  (name: string) => `Ready for your next detail, ${name}?`,
 ] as const;
 
-export const WELCOME_DISCLAIMER = 'AI can make mistakes. Double-check replies.';
+export const CONCIERGE_PLACEHOLDERS = [
+  'Ask me anything about your vehicle...',
+  'Which detailing service suits my car?',
+  'How much is ceramic coating?',
+  'Can you check my appointment?',
+  'Help me choose a detailing package...',
+  "Track my vehicle's progress...",
+  'Can I speak with a Sales Specialist?',
+] as const;
 
 export const CONCIERGE_AI_DISCLAIMER =
   'AI responses may contain errors. Confirm important details with our team.';
@@ -36,8 +46,31 @@ export function extractCustomerFirstName(fullName?: string | null): string {
   return firstToken;
 }
 
-export function resolveWelcomeGreeting(firstName: string): string {
-  return firstName ? `Ready when you are, ${firstName}` : 'Ready when you are';
+export interface ResolveWelcomeGreetingInput {
+  isAuthenticated?: boolean;
+  fullName?: string | null;
+  isReturning?: boolean;
+  variantIndex?: number;
+}
+
+export function resolveWelcomeGreeting({
+  isAuthenticated = false,
+  fullName,
+  isReturning,
+  variantIndex = 0,
+}: ResolveWelcomeGreetingInput): string {
+  if (!isAuthenticated) {
+    return 'How can we help with your vehicle?';
+  }
+
+  const firstName = extractCustomerFirstName(fullName);
+  if (!firstName || isReturning === false) {
+    return 'How can I help you today?';
+  }
+
+  const count = RETURNING_GREETING_TEMPLATES.length;
+  const safeIndex = ((Math.trunc(variantIndex) % count) + count) % count;
+  return RETURNING_GREETING_TEMPLATES[safeIndex](firstName);
 }
 
 export interface ConciergeWelcomeMessage {
@@ -107,42 +140,4 @@ export function getConciergeDisclaimerCopy({
     return `Connected with ${agentName}, AutoSPF+ Sales Specialist.`;
   }
   return 'Connected with AutoSPF+ Sales.';
-}
-
-// All distances are in native layout points inside the screen's safe area.
-export function welcomeLayout(
-  width: number,
-  height: number,
-  nameLength: number,
-  fontScale: number,
-  cardHeight: number,
-) {
-  const compact = height <= 440;
-  const fontSize = Math.min(width * (nameLength > 4 ? 0.07 : 0.0795), compact ? 30 : 36, height * 0.07);
-  const lineHeight = Math.ceil(fontSize * 1.2);
-  const gap = Math.min(width * 0.047, height * 0.0225, 22);
-  const paddingBottom = Math.min(width * 0.067, height * 0.032, 30);
-  // Leave room for the toolbar, a wrapped greeting, and the footer before
-  // allocating space to the mascot, especially with landscape keyboards.
-  const room = height - (compact ? 56 : 64) - cardHeight - 20 - 18 * fontScale - paddingBottom;
-  const scaledLine = lineHeight * Math.min(fontScale, 1.4);
-  const available = room - scaledLine * 2 - gap - 12;
-  const size = Math.min(width * 0.22, height * 0.14, 104, available);
-  return {
-    fontSize,
-    lineHeight,
-    gap,
-    paddingBottom,
-    mascotSize: height > 320 && size >= 36 ? size : 0,
-    showGreeting: room >= scaledLine * (nameLength > 8 || fontScale > 1 ? 2 : 1) + 4,
-  };
-}
-
-// The sticky footer already moves with the keyboard. Center the measured
-// group inside the remaining space, 1.5% above the safe-area midpoint.
-export function welcomeSpacing(height: number, groupHeight: number, footerHeight: number) {
-  'worklet';
-  const centered = height * 0.515 - groupHeight / 2 - footerHeight;
-  const topLimit = height - (height <= 440 ? 56 : 64) - groupHeight - footerHeight - 8;
-  return Math.max(0, Math.min(centered, topLimit));
 }

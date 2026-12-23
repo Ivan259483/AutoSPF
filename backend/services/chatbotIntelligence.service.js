@@ -1,4 +1,3 @@
-import { conversationalText } from '../utils/chatTurn.utils.js';
 import { EXPLICIT_REGISTRATION_INTENT_REGEX } from '../utils/chatConciergeRouting.utils.js';
 
 export const CHAT_LANGUAGES = Object.freeze({
@@ -10,10 +9,10 @@ export const CHAT_LANGUAGES = Object.freeze({
 export const SUPPORTED_CHAT_LANGUAGES = new Set(Object.values(CHAT_LANGUAGES));
 
 const TAGALOG_MARKER_REGEX =
-  /\b(mahal|nmn|sige|teka|sandali|muna|pagisipan|isipan|balikan|kita|medyo|sakto|kaya|hirap|nakakainis|tuloy|ulit|nalang|mura|ano|saan|nasaan|nyo|ninyo|natin|kami|kayo|ako|ko|mo|ka|po|opo|ba|naman|lang|paano|pwede|puwede|gusto|magkano|mgkano|mgkno|magkno|presyo|salamat|marunong|mag|kana|kasi|lokasyon|oras|bukas|sarado|taga|dito|dyan|iyan|yan)\b/i;
+  /\b(ano|saan|nasaan|nyo|ninyo|natin|kami|kayo|ako|ko|mo|ka|po|opo|ba|naman|lang|paano|pwede|puwede|gusto|magkano|presyo|salamat|marunong|mag|kana|kasi|lokasyon|oras|bukas|sarado|taga|dito|dyan|iyan|yan)\b/i;
 
 const ENGLISH_MARKER_REGEX =
-  /\b(wait|hold|budget|compare|location|loc|address|price|pricing|quote|service|services|package|packages|book|booking|schedule|hours|contact|phone|open|where|how|what|you|your|can|do|does|is|are|the|my)\b/i;
+  /\b(location|loc|address|price|pricing|quote|service|services|package|packages|book|booking|schedule|hours|contact|phone|open|where|how|what|you|your|can|do|does|is|are|the|my)\b/i;
 
 const LANGUAGE_SWITCH_PATTERNS = [
   {
@@ -168,7 +167,7 @@ const BUSINESS_INTENT_PATTERNS = [
 ];
 
 const SERVICE_INTEREST_PATTERNS = [
-  { service: 'SPF Ceramic Coating', topic: 'ceramic coating', pattern: /\b(spf(?:80|89|99|101)?|ceramic(?!\s+(?:window\s+)?tint)|coating|graphene|sonax)\b/i },
+  { service: 'SPF Ceramic Coating', topic: 'ceramic coating', pattern: /\b(spf|ceramic|coating|graphene|sonax)\b/i },
   { service: 'Paint Protection Film (PPF)', topic: 'ppf', pattern: /\b(ppf|paint\s+protection\s+film|protection\s+film|clear\s+bra)\b/i },
   { service: 'Nano Ceramic Window Tint', topic: 'tint', pattern: /\b(tint|window\s+tint|nano\s+ceramic\s+tint)\b/i },
   { service: 'Detailing', topic: 'detailing', pattern: /\b(detailing|detail|interior\s+detailing|engine\s+(wash|detailing)|wash)\b/i },
@@ -240,7 +239,7 @@ export const detectMessageLanguage = (message = '') => {
   const text = String(message || '').trim();
   if (!text) return CHAT_LANGUAGES.ENGLISH;
 
-  const hasTagalog = TAGALOG_MARKER_REGEX.test(conversationalText(text));
+  const hasTagalog = TAGALOG_MARKER_REGEX.test(text);
   const hasEnglish = ENGLISH_MARKER_REGEX.test(text);
 
   if (hasTagalog && hasEnglish) return CHAT_LANGUAGES.TAGLISH;
@@ -253,12 +252,9 @@ export const resolveConversationLanguage = (session = {}, message = '') => {
   if (explicitSwitch) return explicitSwitch.language;
 
   const preferred = normalizeLanguagePreference(session?.preferredLanguage);
-  // A chosen language is sticky. An inferred language can change on the next clear cue.
-  if (preferred && (session.languagePinned || !session.lastDetectedLanguage)) return preferred;
-  const detected = detectMessageLanguage(message);
-  if (detected !== 'english') return detected;
-  if (/\b(?:thanks?|thank you|hold on|one moment|brb|wait|expensive|too much|hesitant|unsure|frustrated|i|im|can|my|what|where|how|please|could|would|show|tell|cancel|no|lets|help|do you)\b/i.test(conversationalText(message))) return 'english';
-  return preferred || detected;
+  if (preferred) return preferred;
+
+  return detectMessageLanguage(message);
 };
 
 export const detectDirectAnswerIntent = (message = '') => {
@@ -429,13 +425,11 @@ export const updateConversationMemoryForReply = (session, {
   const continuity = Number(session.conversationContinuityScore) || 0;
 
   session.lastAssistantReplySignature = signature || normalizeReplySignature(reply);
-  if (!metadata.preserveContext) {
-    session.lastAnsweredIntent = metadata.intent || metadata.type || session.lastAnsweredIntent;
-    if (metadata.topic) session.lastTopic = metadata.topic;
-  }
+  session.lastAnsweredIntent = metadata.intent || metadata.type || session.lastAnsweredIntent;
   session.lastDetectedLanguage = metadata.detectedLanguage || language;
   session.preferredLanguage = normalizeLanguagePreference(language) || session.preferredLanguage;
 
+  if (metadata.topic) session.lastTopic = metadata.topic;
 
   if (isFallback) {
     session.lastFallbackAt = new Date();

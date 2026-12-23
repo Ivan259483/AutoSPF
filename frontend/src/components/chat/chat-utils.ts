@@ -103,25 +103,13 @@ export interface ChatAgentIdentity {
 }
 
 export interface ChatConversationThread {
-    reviewStartedAt?: string;
+    reviewStartedAt?:string;
     salesReadAt?: string;
     salesDeliveredAt?: string;
     hasFeedback?: boolean;
-    hasHumanReply?: boolean;
-    firstSalesReplyAt?: string | null;
-    lastSalesMessageAt?: string | null;
-    linkedBookingId?: string | null;
-    linkedBookingReference?: string;
-    resolutionReason?: string;
-    resolvedAt?: string | null;
-    shopHours?: {
-        configured: boolean;
-        isOpenNow: boolean;
-        summary: string;
-    } | null;
     unreadForCustomer?: boolean;
     handedOffAt?: string;
-    staffConnected?: boolean;
+    staffConnected?:boolean;
     offerDismissedAt?: string;
     conversationId: string;
     title: string;
@@ -254,15 +242,13 @@ export function resolveChatAgentIdentity(
     thread?: ChatConversationThread | null,
     messages: ChatMessage[] = []
 ): ChatAgentIdentity {
-    const status = thread?.status;
-    if (!status || status === 'ai_handling' || status === 'needs_sales') {
-        return {
-            kind: 'bot',
-            displayName: status === 'needs_sales' ? 'AutoSPF+ Sales' : 'AutoSPF+',
-            avatarUrl: '',
-            initials: 'A+',
-        };
-    }
+    const hasHumanAgent =
+        Boolean(thread?.assignedSalesUser) ||
+        Boolean(thread?.assignedStaff) ||
+        Boolean(thread?.lastHumanResponder) ||
+        Boolean(thread?.currentAssignedProfile) ||
+        Boolean(thread?.assignedSalesId) ||
+        Boolean(clean(thread?.assignedSalesName));
     const assignedSales = toAgentProfile(
         thread?.assignedSalesUser ||
         thread?.assignedStaff ||
@@ -272,23 +258,31 @@ export function resolveChatAgentIdentity(
         thread?.assignedSalesName,
         thread?.assignedSalesAvatarUrl || thread?.assignedSalesAvatar
     );
-    const hasConfirmedAssignment =
-        Boolean(thread?.assignedSalesId) ||
-        Boolean(clean(thread?.assignedSalesName)) ||
-        Boolean(assignedSales);
-    if (!hasConfirmedAssignment) {
+    const lastHumanResponder =
+        toAgentProfile(thread?.lastHumanResponder) ||
+        getLastHumanResponder(messages) ||
+        toAgentProfile(
+            null,
+            thread?.lastMessageSender === 'sales' ? thread.lastMessageSenderName : '',
+            thread?.lastMessageSender === 'sales' ? thread.lastMessageSenderAvatar : ''
+        );
+    const currentAssignedProfile = toAgentProfile(thread?.currentAssignedProfile);
+    const humanProfile = assignedSales || lastHumanResponder || currentAssignedProfile;
+    const isHumanMode =
+        hasHumanAgent ||
+        Boolean(humanProfile) ||
+        Boolean(thread?.status && thread.status !== 'ai_handling');
+
+    if (!isHumanMode) {
         return {
             kind: 'bot',
-            displayName: 'AutoSPF+ Sales',
+            displayName: 'AutoSPF+',
             avatarUrl: '',
             initials: 'A+',
         };
     }
-    const lastHumanResponder =
-        toAgentProfile(thread?.lastHumanResponder) ||
-        getLastHumanResponder(messages);
-    const humanProfile = assignedSales || lastHumanResponder;
-    const displayName = getProfileName(humanProfile) || clean(thread?.assignedSalesName) || 'AutoSPF+ Sales';
+
+    const displayName = getProfileName(humanProfile) || 'Sales Team';
     return {
         kind: 'human',
         displayName,

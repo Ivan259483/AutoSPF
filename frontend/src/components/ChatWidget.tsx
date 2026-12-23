@@ -1,4 +1,3 @@
-import { resolvePrivateLookup, type TrackerStep } from '@/lib/chat-tracker';
 import {useConciergeSync} from '@/hooks/useConciergeSync';
 import './chat/concierge.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -36,7 +35,10 @@ import {
 } from '@/components/chat/chat-utils';
 import { LauncherBubbleIcon } from '@/components/chat/ChatIcons';
 import { readBackendUserRaw } from '@/lib/auth-storage';
-import { shouldShowConciergeWelcome } from '@/components/chat/concierge-welcome';
+import {
+    resolveWelcomeGreeting,
+    shouldShowConciergeWelcome,
+} from '@/components/chat/concierge-welcome';
 import ChatMessagesScreen from '@/components/chat/ChatMessagesScreen';
 import ChatConversationScreen from '@/components/chat/ChatConversationScreen';
 
@@ -48,6 +50,28 @@ interface ChatWidgetProps {
     className?: string;
     initialOpen?: boolean;
 }
+const QUOTE_INTENT_REGEX = /(quote|price|price\s*list|pricelist|cost|how much|pricing|rate|rates|estimate|presyo|magkano)/i;
+const CUSTOM_QUOTE_LEAD_REGEX = /\b(custom|personalized|send|share|prepare|quotation|formal|for\s+my\s+(car|vehicle)|pa[\s-]*quote|quote\s+for)\b/i;
+const PRICE_LIST_INTENT_REGEX =
+    /\b(price\s*list|pricelist|rate\s*card|pricing\s*table|service\s*menu)\b|\b(send|show|give|provide|share)\b[\s\S]{0,80}\b(prices?|pricing|presyo|rates?)\b|\b(all|complete|full|lahat|buong)\b[\s\S]{0,80}\b(prices?|pricing|presyo|rates?)\b|\b(prices?|pricing|presyo|rates?)\b[\s\S]{0,80}\b(vehicle|vihicle|vechicle|sasakyan|kotse|car|services?)\b/i;
+const TRACKER_INTENT_REGEX = /\b(track|tracker|tracking|status|where\s+is\s+my\s+(car|vehicle)|live\s+tracker|order\s+status|repair\s+status)\b/i;
+const ASPF_REFERENCE_REGEX = /\bASPF-\d{6}-[A-Z0-9]{4}\b/i;
+const REFERENCE_NOT_FOUND_REGEX = /\b(can'?t\s+find|cannot\s+find|cant\s+find|don'?t\s+have|do\s+not\s+have|lost|no\s+(ref|reference)|wala|di\s+ko\s+makita|hindi\s+ko\s+makita)\b/i;
+const REFERENCE_CONFUSION_REGEX = /\b(what(\s+is|'?s)?\s+(that|this|it|ref|reference|appointment\s+reference)|explain|i\s+don'?t\s+know|idk|not\s+sure|where\s+(do|can)\s+i\s+find|how\s+(do|can)\s+i\s+find|ano\s+(yan|yun|iyon|ito)|di\s+ko\s+alam|hindi\s+ko\s+alam)\b/i;
+const LOGIN_PROBLEM_REGEX = /\b(without\s+log[\s-]?in|no\s+log[\s-]?in|can'?t\s+log[\s-]?in|cannot\s+log[\s-]?in|cant\s+log[\s-]?in|unable\s+to\s+log[\s-]?in|di\s+makalogin|hindi\s+makalogin)\b/i;
+const NO_LOGIN_TRACKER_REGEX = /\b(track|tracker|tracking|status)\b[\s\S]{0,80}\b(without\s+log[\s-]?in|no\s+log[\s-]?in|can'?t\s+log[\s-]?in|cannot\s+log[\s-]?in|cant\s+log[\s-]?in|unable\s+to\s+log[\s-]?in|di\s+makalogin|hindi\s+makalogin)\b|\b(without\s+log[\s-]?in|no\s+log[\s-]?in|can'?t\s+log[\s-]?in|cannot\s+log[\s-]?in|cant\s+log[\s-]?in|unable\s+to\s+log[\s-]?in|di\s+makalogin|hindi\s+makalogin)\b[\s\S]{0,80}\b(track|tracker|tracking|status)\b/i;
+const PHONE_NUMBER_REGEX = /(?:\+?63|0)?9\d{9}\b/;
+const GREETING_ONLY_REGEX =
+    /^(?:hi|hello|hey|heya|good\s+(?:morning|afternoon|evening)|kamusta|kumusta)(?:\s+(?:there|po)?)?[\s!.?,]*$/i;
+const SIGNUP_INTENT_REGEX =
+    /^(?:sign\s*up|signup|register)\s*[\s!.?,]*$|\b(create|make|open|start|set\s*up|setup|register|sign\s*up|signup)\b[\s\S]{0,60}\b(account|acct|acc|profile)\b|\b(register\s+me|sign\s+me\s+up|signup\s+ako|pa\s*register|pa[\s-]*register)\b|\b(gawan|gawa|gumawa|igawa|iregister|i-register)\b[\s\S]{0,60}\b(ako|mo|account|acct|acc|profile)\b|\b(gawa|create|make)\s+(an?\s+)?(acc|acct|account)\b|\b(want|need|gusto|gusto\s+ko|i\s+want|i\s+need)\b[\s\S]{0,40}\b(an?\s+)?(account|acct|acc|profile)\b|\b(mag|gusto)\s*[\s-]*register\b/i;
+const TRACKER_REFERENCE_PROMPT = 'Sure! Please enter your Appointment Reference Number to pull up your status.\nIt looks like this: ASPF-XXXXXX-XXXX\nYou can find it in your booking confirmation screen or email.';
+const TRACKER_REFERENCE_EXPLANATION_REPLY = "Your Appointment Reference Number is a unique code we gave you\nwhen you completed your booking.\n\nYou can find it in:\n📧 Your confirmation email from AutoSPF+\n📱 Your booking confirmation screen in the app\n📋 Any SMS we sent after booking\n\nIt looks like: ASPF-260526-EC78\n\nCan't find it? No worries — just share your registered\nmobile number and our team will look it up for you! 🙌";
+const TRACKER_LINK_REPLY = 'Got it! Tap below to view your live tracker 👇\nLog in with your registered account and it loads automatically.';
+const TRACKER_PHONE_LOOKUP_PROMPT = 'No worries — just share your registered mobile number and our team will look it up for you! 🙌';
+const TRACKER_PHONE_LOOKUP_REPLY = 'Thanks! Please log in to your dashboard or let our studio\nteam assist you directly via the option below. 🙌';
+const TRACKER_INVALID_REFERENCE_REPLY = 'That does not look like an AutoSPF+ Appointment Reference Number yet. Please send it in this format: ASPF-XXXXXX-XXXX.';
+
 const CHAT_AUTO_SCROLL_THRESHOLD_PX = 96;
 type ChatScrollLockSnapshot = {
     scrollY: number;
@@ -95,9 +119,25 @@ const historyOffersSalesHandoff = (messages: ChatMessage[],dismissed?:string) =>
     return !!latest?.meta?.salesHandoffOffer?.eligible && (!dismissed || Date.parse(latest.createdAt||'')>Date.parse(dismissed));
 };
 
+interface RegistrationDraft {
+    firstName: string;
+    lastName: string;
+    email: string;
+    phone: string;
+}
+
+type TrackerStep = 'idle' | 'reference' | 'phoneLookup' | 'fallbackReference' | 'fallbackPhone';
+
 interface TrackerDraft {
     bookingReference: string;
 }
+
+const emptyRegistrationDraft = (): RegistrationDraft => ({
+    firstName: '',
+    lastName: '',
+    email: '',
+    phone: '',
+});
 
 const createMessageId = (prefix: string) =>
     `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -108,6 +148,67 @@ interface SendMessageOptions {
     applyActions?: boolean;
     clientMessageId?: string;
 }
+
+const extractBookingReference = (value: string) => {
+    const match = value.match(ASPF_REFERENCE_REGEX);
+    return (match?.[0] || '').toUpperCase();
+};
+
+const normalizePhoneCandidate = (value: string) => value.replace(/[()\-\s.]/g, '');
+
+const extractPhoneNumber = (value: string) => {
+    const normalized = normalizePhoneCandidate(value);
+    return normalized.match(PHONE_NUMBER_REGEX)?.[0] || '';
+};
+
+const looksLikePhoneNumber = (value: string) => Boolean(extractPhoneNumber(value));
+
+const looksLikeReferenceAttempt = (value: string) => {
+    const text = value.trim();
+    if (!text) return false;
+    if (extractBookingReference(text) || /\bASPF\b/i.test(text)) return true;
+    if (looksLikePhoneNumber(text) || REFERENCE_CONFUSION_REGEX.test(text) || REFERENCE_NOT_FOUND_REGEX.test(text)) return false;
+    if (/\b(ref|reference|appointment\s+(number|code)|booking\s+(number|code))\b/i.test(text) && /\d/.test(text)) return true;
+    return /^[A-Z0-9][A-Z0-9\s-]{7,}$/i.test(text) && /\d/.test(text);
+};
+
+const buildTrackerLoginUrl = (reference: string) =>
+    `/login?redirect=/customer/dashboard?ref=${encodeURIComponent(reference)}`;
+
+const getRegistrationPromptForStep = (step: RegistrationStep, draft: RegistrationDraft) => {
+    if (step === 'firstName') return 'May I have your first name?';
+    if (step === 'lastName') return draft.firstName
+        ? `Thanks, ${draft.firstName}. What is your last name?`
+        : 'What is your last name?';
+    if (step === 'email') return 'What email address should we use for your secure setup link?';
+    if (step === 'phone') {
+        return 'What mobile number should we place on your account?';
+    }
+    return '';
+};
+
+const getRegistrationResumePrompt = (step: RegistrationStep, draft: RegistrationDraft) => {
+    if (step === 'lastName' && draft.firstName) {
+        return `Now, thanks ${draft.firstName} — what is your last name?`;
+    }
+    return `Now, ${getRegistrationPromptForStep(step, draft)}`;
+};
+
+const parseTrackerCorrection = (content: string) => {
+    if (!hasCorrectionIntent(content)) return null;
+
+    const reference = extractBookingReference(content);
+    if (reference) {
+        return { field: 'bookingReference' as const, value: reference };
+    }
+
+    const phone = extractPhoneNumber(content);
+    if (phone) {
+        return { field: 'phone' as const, value: phone };
+    }
+
+    return null;
+};
 
 const cleanText = (value: unknown): string =>
     typeof value === 'string' ? value.trim() : '';
@@ -160,26 +261,19 @@ const mergeThreadIdentity = (
     conversation: any = {},
     messages: ChatMessage[] = []
 ): ChatConversationThread => {
-    const nextStatus = conversation.status
-        ? normalizeHandoffStatus(conversation.status)
-        : thread.status;
-    const isUnassignedState =
-        nextStatus === 'ai_handling' ||
-        nextStatus === 'needs_sales' ||
-        (conversation.status && !conversation.assignedSalesId && !conversation.assignedSalesUser);
     const lastMessage = [...messages].reverse().find(message => message.sender !== 'system');
-    const lastHumanResponder = isUnassignedState ? null : getLastHumanResponder(messages);
-    const assignedSalesId = isUnassignedState
-        ? null
-        : (conversation.assignedSalesId ??
-          conversation.assignedSalesUser?.id ??
-          conversation.assignedSalesUser?._id ??
-          thread.assignedSalesId);
+    const lastHumanResponder = getLastHumanResponder(messages);
+    const assignedSalesId =
+        conversation.assignedSalesId ??
+        conversation.assignedSalesUser?.id ??
+        conversation.assignedSalesUser?._id ??
+        thread.assignedSalesId;
 
     return {
-        ...thread,
-        ...conversation,
-        status: nextStatus,
+        ...thread, ...conversation,
+        status: conversation.status
+            ? normalizeHandoffStatus(conversation.status)
+            : thread.status,
         lastMessagePreview:
             conversation.lastMessagePreview ||
             thread.lastMessagePreview,
@@ -187,39 +281,35 @@ const mergeThreadIdentity = (
             conversation.lastMessageAt ||
             thread.lastMessageAt,
         assignedSalesId,
-        assignedSalesName: isUnassignedState
-            ? ''
-            : (cleanText(conversation.assignedSalesName) ||
-              cleanText(conversation.assignedSalesUser?.name) ||
-              thread.assignedSalesName),
-        assignedSalesAvatar: isUnassignedState
-            ? ''
-            : (resolvePayloadAvatar(
+        assignedSalesName:
+            cleanText(conversation.assignedSalesName) ||
+            cleanText(conversation.assignedSalesUser?.name) ||
+            thread.assignedSalesName,
+        assignedSalesAvatar:
+            resolvePayloadAvatar(
                 conversation.assignedSalesUser,
                 conversation.assignedStaff,
                 conversation.assignedSalesId,
                 conversation
-              ) || thread.assignedSalesAvatar),
-        assignedSalesUser: isUnassignedState
-            ? null
-            : (conversation.assignedSalesUser ||
-              (conversation.assignedSalesId && typeof conversation.assignedSalesId === 'object'
-                  ? conversation.assignedSalesId
-                  : null) ||
-              thread.assignedSalesUser),
-        assignedStaff: isUnassignedState
-            ? null
-            : (conversation.assignedStaff || thread.assignedStaff),
-        lastHumanResponder: isUnassignedState
-            ? null
-            : (conversation.lastHumanResponder ||
-              lastHumanResponder ||
-              thread.lastHumanResponder),
-        currentAssignedProfile: isUnassignedState
-            ? null
-            : (conversation.currentAssignedProfile ||
-              conversation.assignedProfile ||
-              thread.currentAssignedProfile),
+            ) ||
+            thread.assignedSalesAvatar,
+        assignedSalesUser:
+            conversation.assignedSalesUser ||
+            (conversation.assignedSalesId && typeof conversation.assignedSalesId === 'object'
+                ? conversation.assignedSalesId
+                : null) ||
+            thread.assignedSalesUser,
+        assignedStaff:
+            conversation.assignedStaff ||
+            thread.assignedStaff,
+        lastHumanResponder:
+            conversation.lastHumanResponder ||
+            lastHumanResponder ||
+            thread.lastHumanResponder,
+        currentAssignedProfile:
+            conversation.currentAssignedProfile ||
+            conversation.assignedProfile ||
+            thread.currentAssignedProfile,
         lastMessageSender:
             lastMessage?.sender ||
             conversation.lastMessageSender ||
@@ -256,11 +346,11 @@ export default function ChatWidget({
     const [isOpen, setIsOpen] = useState(initialOpen);
     const [screen, setScreen] = useState<ChatScreen>('chat');
     const [chatReturnTo, setChatReturnTo] = useState<'home' | 'messages'>('home');
+    const [welcomeSeed, setWelcomeSeed] = useState(0);
     const [messages, setMessages] = useState<ChatMessage[]>([]);
     const [input, setInput] = useState('');
     const [leadName, setLeadName] = useState('');
     const [leadPhone, setLeadPhone] = useState('');
-    const [leadError, setLeadError] = useState('');
     const [leadRequired, setLeadRequired] = useState(false);
     const [pendingMessage, setPendingMessage] = useState<string | null>(null);
     const [isSending, setIsSending] = useState(false);
@@ -268,6 +358,7 @@ export default function ChatWidget({
     const [unread, setUnread] = useState(0);
     const [inputFocused, setInputFocused] = useState(false);
     const [registrationStep, setRegistrationStep] = useState<RegistrationStep>('idle');
+    const [registrationDraft, setRegistrationDraft] = useState<RegistrationDraft>(() => emptyRegistrationDraft());
     const [registrationEmailSent, setRegistrationEmailSent] = useState('');
     const [isResendingSetupEmail, setIsResendingSetupEmail] = useState(false);
     const [trackerStep, setTrackerStep] = useState<TrackerStep>('idle');
@@ -286,8 +377,7 @@ export default function ChatWidget({
     const [away,setAway]=useState(false);
     const [notice,setNotice]=useState('');
     const [activity,setActivity]=useState('');
-    // Keep the signed-in welcome context independent of the greeting and typing state.
-    const welcomeContext = useRef<{vehicle?: string; hasActiveVisit?: boolean; isReturning?: boolean}>({});
+    const [suggestions,setSuggestions]=useState<{vehicle?:string;hasActiveVisit?:boolean;isReturning?:boolean}>({});
     const [draftPhoto,attach]=useState<{file:File;url:string;id:string}|null>(null);
     const [progress,upload]=useState<number|null>(null);
     const [photoError,showPhotoError]=useState('');
@@ -312,35 +402,24 @@ export default function ChatWidget({
         attach(file?{file,url:URL.createObjectURL(file),id:createMessageId('photo')}:null);
     };
     useEffect(()=>()=>{if(draftPhoto)URL.revokeObjectURL(draftPhoto.url)},[draftPhoto]);
-    const activeConversationIdRef = useRef<string | null>(null);
-    useEffect(() => {
-        activeConversationIdRef.current = activeConversationId;
-    }, [activeConversationId]);
-    const handoffGuardRef = useRef(false);
-    const ensuringConversationRef = useRef<Promise<string> | null>(null);
-
     const sendPhoto=async()=>{
         if(!draftPhoto||sendGuardRef.current)return;
-        const boundPhoto = draftPhoto;
-        const boundCaption = input.trim();
         sendGuardRef.current=true;
         forceNextAutoScrollRef.current=true;
         upload(0);showPhotoError('');setIsSending(true);
         try{
-            const conversationId = activeConversationIdRef.current || await ensureActiveConversationId();
+            const conversationId = activeConversationId || await ensureActiveConversationId();
             const form=new FormData();
-            form.set('guestKey',getChatGuestKey());form.set('photo',boundPhoto.file);
-            form.set('clientMessageId',boundPhoto.id);form.set('caption',boundCaption);
+            form.set('guestKey',getChatGuestKey());form.set('photo',draftPhoto.file);
+            form.set('clientMessageId',draftPhoto.id);form.set('caption',input.trim());
             const {data}=await api.post('/chat/conversations/'+conversationId+'/photos',form,{
                 headers:{'Content-Type':'multipart/form-data'},
                 onUploadProgress:({loaded,total})=>{if(total)upload(Math.round(100*loaded/total))}
             });
-            if (!activeConversationIdRef.current || activeConversationIdRef.current === conversationId) {
-                setMessages(current=>current.some(m=>m.id===data.message.id)?current:[...current,...mapApiMessages([data.message])]);
-                choosePhoto();setInput('');setNotice('');
-                if(handoffStatus==='ai_handling')setNotice('Photo saved. Connect to Sales for a specialist review.');
-                refresh(n=>n+1);
-            }
+            setMessages(current=>current.some(m=>m.id===data.message.id)?current:[...current,...mapApiMessages([data.message])]);
+            choosePhoto();setInput('');setNotice('');
+            if(handoffStatus==='ai_handling')setNotice('Photo saved. Connect to Sales for a specialist review.');
+            refresh(n=>n+1);
         }catch{showPhotoError('Photo not sent. Check the file and connection, then retry.')}
         finally{upload(null);setIsSending(false);sendGuardRef.current=false}
     };
@@ -408,19 +487,6 @@ export default function ChatWidget({
         });
     }, [updateAutoScrollIntent]);
 
-    const isWelcomeMode = useMemo(
-        () =>
-            !isSending && shouldShowConciergeWelcome({
-                messages,
-                handoffStatus,
-                hasError: false,
-                leadRequired,
-                registrationStep,
-                trackerStep,
-            }),
-        [messages, handoffStatus, leadRequired, registrationStep, trackerStep, isSending]
-    );
-
     // Keep the tail in view through composer growth, keyboard changes and expansion.
     // A reader who has scrolled up keeps their position.
     useEffect(() => {
@@ -432,7 +498,7 @@ export default function ChatWidget({
         });
         observer.observe(node);
         return () => observer.disconnect();
-    }, [screen, isOpen, isWelcomeMode, scrollChatToBottom, updateAutoScrollIntent]);
+    }, [screen, isOpen, scrollChatToBottom, updateAutoScrollIntent]);
 
     const containChatScrollGesture = useCallback((event: React.WheelEvent | React.TouchEvent) => {
         event.stopPropagation();
@@ -440,28 +506,58 @@ export default function ChatWidget({
 
     const authed = typeof isAuthenticated === 'boolean'
         ? isAuthenticated
-        : typeof window !== 'undefined' &&
-          (Boolean(localStorage.getItem('autospf_token')) ||
-           Boolean(localStorage.getItem('autospf_session_cache')));
+        : typeof window !== 'undefined' && !!localStorage.getItem('autospf_token');
 
     const resolvedUserName = useMemo(() => {
         if (currentUserName?.trim()) return currentUserName.trim();
         if (!authed || typeof window === 'undefined') return '';
         const stored = readBackendUserRaw();
-        if (typeof stored?.name === 'string' && stored.name.trim()) return stored.name.trim();
-        try {
-            const cached = JSON.parse(localStorage.getItem('autospf_session_cache') || 'null');
-            if (typeof cached?.user?.name === 'string') return cached.user.name.trim();
-        } catch {
-            /* ignore */
-        }
-        return '';
+        return typeof stored?.name === 'string' ? stored.name.trim() : '';
     }, [authed, currentUserName]);
 
     const activeThread = useMemo(
         () => conversations.find((thread) => thread.conversationId === activeConversationId) || null,
         [conversations, activeConversationId]
     );
+
+    const isWelcomeMode = useMemo(
+        () =>
+            shouldShowConciergeWelcome({
+                messages,
+                handoffStatus,
+                hasError: false,
+                leadRequired,
+                registrationStep,
+                trackerStep,
+            }),
+        [messages, handoffStatus, leadRequired, registrationStep, trackerStep]
+    );
+
+    const isReturningCustomer = useMemo(() => {
+        if (typeof suggestions.isReturning === 'boolean') return suggestions.isReturning;
+        if (conversations.some((thread) => thread.lastMessageSender === 'user')) return true;
+        return authed ? undefined : false;
+    }, [authed, conversations, suggestions.isReturning]);
+
+    const computedWelcomeGreeting = useMemo(
+        () =>
+            resolveWelcomeGreeting({
+                isAuthenticated: authed,
+                fullName: resolvedUserName,
+                isReturning: isReturningCustomer,
+                variantIndex: welcomeSeed,
+            }),
+        [authed, isReturningCustomer, resolvedUserName, welcomeSeed]
+    );
+
+    const lockedGreetingRef = useRef<{ seed: number; text: string } | null>(null);
+    const welcomeGreeting = useMemo(() => {
+        if ((inputFocused || input.length > 0) && lockedGreetingRef.current?.seed === welcomeSeed) {
+            return lockedGreetingRef.current.text;
+        }
+        lockedGreetingRef.current = { seed: welcomeSeed, text: computedWelcomeGreeting };
+        return computedWelcomeGreeting;
+    }, [computedWelcomeGreeting, input.length, inputFocused, welcomeSeed]);
 
     const agent=activeThread?.assignedSalesUser;
     const agentName=agent?.name || activeThread?.assignedSalesName;
@@ -472,9 +568,7 @@ export default function ChatWidget({
     useEffect(()=>{
         if(!authed || !isOpen)return;
         const request=new AbortController();
-        api.get('/chat/welcome-actions', { signal: request.signal })
-            .then(({ data }) => { welcomeContext.current = data; })
-            .catch(() => { welcomeContext.current = {}; });
+        api.get('/chat/welcome-actions',{signal:request.signal}).then(r=>setSuggestions(r.data)).catch(()=>setSuggestions({}));
         return ()=>request.abort();
     },[authed,isOpen]);
     useEffect(()=>{
@@ -488,40 +582,15 @@ export default function ChatWidget({
         resize(); viewport?.addEventListener('resize',resize);viewport?.addEventListener('scroll',resize);
         return ()=>{viewport?.removeEventListener('resize',resize);viewport?.removeEventListener('scroll',resize)};
     },[isOpen]);
-    const togglePanelSize = () => {
-        if (window.matchMedia('(max-width: 620px)').matches) {
-            setSize(size === 0 ? 2 : 0);
-        } else if (isWelcomeMode) {
-            setSize(size === 0 ? 1 : 0);
-        } else {
-            // Preserve the existing full-screen option for desktop conversations.
-            setSize((size + 1) % 3);
-        }
-    };
-
-    const restoreSavedContact = () => {
-        const stored = authed ? null : localStorage.getItem('autospf_chat_lead');
-        try {
-            const contact = stored ? JSON.parse(stored) : null;
-            setLeadName(contact?.name || '');
-            setLeadPhone(contact?.phone || '');
-        } catch {
-            localStorage.removeItem('autospf_chat_lead');
-            setLeadName('');
-            setLeadPhone('');
-        }
-    };
-
     const resetThreadLocalState = () => {
-        restoreSavedContact();
         choosePhoto();
         setInput('');
         setRegistrationStep('idle');
+        setRegistrationDraft(emptyRegistrationDraft());
         setRegistrationEmailSent('');
         setTrackerStep('idle');
         setTrackerDraft({ bookingReference: '' });
         setLeadRequired(false);
-        setLeadError('');
         setPendingMessage(null);
         setHandoffStatus('ai_handling');
         setShowConnectToSales(false);
@@ -572,7 +641,6 @@ export default function ChatWidget({
                         : thread
                 )
             );
-            if (res.data?.session?.lastAnsweredIntent === 'tracker') setTrackerStep('reference');
             setShowConnectToSales(historyOffersSalesHandoff(hydrated,conversation.offerDismissedAt));
             setDetectedServiceInterest(res.data?.session?.lastServiceInterest || '');
             syncRegistrationFromBackend({ session: res.data?.session });
@@ -647,6 +715,7 @@ export default function ChatWidget({
         setAway(false);
         setActivity('');
         setRequestStatus('idle');
+        setWelcomeSeed((n) => n + 1);
         setChatReturnTo(returnTo);
         setScreen('chat');
         setIsOpen(true);
@@ -666,7 +735,16 @@ export default function ChatWidget({
     useEffect(() => {
         const requested=new URLSearchParams(window.location.search).get('conversation');
         if(requested && /^[a-z0-9_-]{1,180}$/i.test(requested)) {setIsOpen(true);void openConversation(requested);}
-        restoreSavedContact();
+        const stored = authed ? null : localStorage.getItem('autospf_chat_lead');
+        if (stored) {
+            try {
+                const p = JSON.parse(stored);
+                setLeadName(p.name || '');
+                setLeadPhone(p.phone || '');
+            } catch {
+                localStorage.removeItem('autospf_chat_lead');
+            }
+        }
     }, []);
 
     useEffect(() => {
@@ -770,7 +848,6 @@ export default function ChatWidget({
     }, [messages, isOpen, isSending, screen, scrollChatToBottom]);
 
     useEffect(() => {
-        if (!isOpen || screen !== 'chat') setInputFocused(false);
         if (isOpen) {
             setUnread(0);
             if (screen === 'chat' && !isWelcomeMode && window.matchMedia('(pointer:fine)').matches) {
@@ -917,14 +994,19 @@ export default function ChatWidget({
 
     const syncRegistrationFromBackend = (payload: any = {}) => {
         const metadata = payload?.metadata || payload || {};
-        if (metadata.onboardingExited) {
-            setRegistrationStep('idle');
-            return;
-        }
         const onboarding = payload?.onboarding || payload?.session?.onboarding || null;
         const status = metadata.onboardingStatus || onboarding?.status;
         const step = metadata.onboardingStep || onboarding?.step;
         const draft = onboarding?.draft;
+
+        if (draft) {
+            setRegistrationDraft({
+                firstName: draft.firstName || '',
+                lastName: draft.lastName || '',
+                email: draft.email || '',
+                phone: draft.phone || '',
+            });
+        }
 
         if (status === 'sent' || metadata.type === 'account_onboarding_complete') {
             setRegistrationStep('sent');
@@ -950,7 +1032,7 @@ export default function ChatWidget({
         }
     };
 
-    const recoverRegistrationStateAfterError = async (clientMessageId: string) => {
+    const recoverRegistrationStateAfterError = async () => {
         const conversationId = activeConversationId || await ensureActiveConversationId().catch(() => null);
         if (!conversationId) return false;
 
@@ -959,14 +1041,24 @@ export default function ChatWidget({
             meta: { suppressErrorToast: true },
         } as any);
 
-        const saved = res.data?.messages?.find((row: any) =>
-            row.sender === 'assistant' && row.clientMessageId === clientMessageId
-        );
-        if (!saved) return false;
-        syncRegistrationFromBackend({ session: res.data?.session, metadata: saved.metadata });
-        const [reply] = mapApiMessages([saved]);
-        setMessages(prev => prev.some(m => m.id === reply.id) ? prev : [...prev, reply]);
-        return true;
+        syncRegistrationFromBackend({ session: res.data?.session, metadata: res.data?.messages?.at(-1)?.metadata });
+        const lastAssistant = [...(res.data?.messages || [])]
+            .reverse()
+            .find((entry: any) => entry.sender === 'assistant');
+        if (lastAssistant?.message) {
+            const normalized = String(lastAssistant.message).trim();
+            setMessages((prev) => {
+                if (prev.some((msg) => msg.sender === 'assistant' && msg.message.trim() === normalized)) {
+                    return prev;
+                }
+                return [
+                    ...prev,
+                    ...mapApiMessages([lastAssistant]),
+                ];
+            });
+            return true;
+        }
+        return false;
     };
 
     const upsertAssistantMessage = (id: string, message: string) => {
@@ -995,6 +1087,10 @@ export default function ChatWidget({
         setMessages((current) => current.map((message) => (message.id === id ? { ...message, delivery } : message)));
     };
 
+    const appendTrackerAssistant = async (message: string, meta?: ChatMessage['meta']) => {
+        appendAssistant(message,meta);
+    };
+
     const beginRegistration = async (options?: { includeUserMessage?: boolean; triggerMessage?: string }) => {
         setIsSending(true);
         try {
@@ -1009,6 +1105,7 @@ export default function ChatWidget({
             await sendMessage(options?.triggerMessage || 'Create an account');
         } catch {
             setRegistrationStep('firstName');
+            appendAssistant("I'll help you create your AutoSPF+ account.", { type: 'registration' });
             appendAssistant('May I have your first name?', { type: 'registration' });
         } finally {
             setIsSending(false);
@@ -1032,14 +1129,18 @@ export default function ChatWidget({
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [registrationStep]);
 
-    const handleRegistrationInput = async (content: string, clientMessageId: string) => {
+    const handleRegistrationInput = async (content: string) => {
         setIsSending(true);
         try {
-            await sendMessage(content, { clientMessageId });
+            await sendMessage(content);
         } catch {
-            const recovered = await recoverRegistrationStateAfterError(clientMessageId).catch(() => false);
+            const recovered = await recoverRegistrationStateAfterError().catch(() => false);
             if (!recovered) {
-                updateMessageDelivery(clientMessageId, { status: 'failed', retryable: true });
+                const resumeStep = registrationStep === 'submitting' ? 'email' : registrationStep;
+                appendAssistant(
+                    `I could not reach the secure onboarding service right now.\n\n${getRegistrationResumePrompt(resumeStep, registrationDraft)}`,
+                    { type: 'registration' }
+                );
             }
         } finally {
             setIsSending(false);
@@ -1067,10 +1168,58 @@ export default function ChatWidget({
     };
 
     const handleChangeRegistrationEmail = () => {
+        setRegistrationDraft(prev => ({ ...prev, email: '', phone: '' }));
         setRegistrationEmailSent('');
         setRegistrationStep('email');
         appendAssistant('No problem. What email address should I send the secure setup link to instead?', { type: 'registration' });
         inputRef.current?.focus();
+    };
+
+    const appendTrackerLink = async (reference: string) => {
+        setTrackerStep('idle');
+        setTrackerDraft({ bookingReference: '' });
+        await appendTrackerAssistant(TRACKER_LINK_REPLY, {
+            type: 'tracker_link',
+            trackerUrl: buildTrackerLoginUrl(reference),
+            trackerReference: reference,
+        });
+    };
+
+    const beginNoLoginTrackerLookup = async (message: string) => {
+        setLeadRequired(false);
+        setContactCapturePurpose(null);
+        setPendingMessage(null);
+        const reference = extractBookingReference(message);
+        const phone = extractPhoneNumber(message);
+        if (reference && phone) {
+            setTrackerDraft({ bookingReference: reference });
+            setTrackerStep('fallbackPhone');
+            await verifyTrackerLookup(phone, reference);
+            return;
+        }
+        if (reference) {
+            setTrackerDraft({ bookingReference: reference });
+            setTrackerStep('fallbackPhone');
+            await appendTrackerAssistant(`No worries. I can verify it securely without login. Please enter the registered phone number for ${reference}.`);
+            return;
+        }
+        setTrackerDraft({ bookingReference: '' });
+        setTrackerStep('fallbackReference');
+        await appendTrackerAssistant('No worries. I can verify it securely without login. Please enter your Appointment Reference Number first.\nIt looks like this: ASPF-XXXXXX-XXXX');
+    };
+
+    const beginTrackerLookup = async (message: string) => {
+        setLeadRequired(false);
+        setContactCapturePurpose(null);
+        setPendingMessage(null);
+        const reference = extractBookingReference(message);
+        if (reference) {
+            await appendTrackerLink(reference);
+            return;
+        }
+        setTrackerDraft({ bookingReference: '' });
+        setTrackerStep('reference');
+        await appendTrackerAssistant(TRACKER_REFERENCE_PROMPT);
     };
 
     const appendTrackerResult = (tracker: PublicTrackerSummary, trackerUrl: string) => {
@@ -1120,65 +1269,127 @@ export default function ChatWidget({
     };
 
     const handleTrackerInput = async (content: string) => {
-        const lookup = resolvePrivateLookup(trackerStep, content, trackerDraft.bookingReference);
-        // Release the old step before dispatch. A fresh server prompt may set it again.
-        setTrackerStep('idle');
-        setTrackerDraft({ bookingReference: '' });
-        if (!lookup) return false;
+        const correction = parseTrackerCorrection(content);
+        if (correction) {
+            if (correction.field === 'bookingReference') {
+                if (trackerStep === 'fallbackReference' || trackerStep === 'fallbackPhone') {
+                    setTrackerDraft({ bookingReference: correction.value });
+                    setTrackerStep('fallbackPhone');
+                    await appendTrackerAssistant(
+                        `Got it! Updated your appointment reference to ${correction.value}.\nNow, what registered mobile number should we verify?`
+                    );
+                    return;
+                }
 
-        if (lookup.kind === 'verify') {
-            await verifyTrackerLookup(lookup.phone, lookup.bookingReference);
-        } else if (lookup.kind === 'requestReference') {
-            setTrackerStep('fallbackReference');
-            appendAssistant('To check without signing in, please enter your Appointment Reference Number.');
-        } else if (lookup.kind === 'requestPhone') {
-            setTrackerDraft({ bookingReference: lookup.bookingReference });
-            setTrackerStep('fallbackPhone');
-            appendAssistant('Please enter the mobile number registered for this booking.');
-        } else {
-            appendAssistant('That mobile number looks incomplete. You can restart tracking or sign in to check your dashboard.');
+                appendAssistant(`Got it! Updated your appointment reference to ${correction.value}.`);
+                await appendTrackerLink(correction.value);
+                return;
+            }
+
+            if (correction.field === 'phone') {
+                if (trackerDraft.bookingReference) {
+                    appendAssistant(`Got it! Updated your registered mobile number to ${correction.value}.`);
+                    await verifyTrackerLookup(correction.value);
+                    return;
+                }
+
+                setTrackerStep('fallbackReference');
+                setTrackerDraft({ bookingReference: '' });
+                await appendTrackerAssistant(
+                    `Got it! Updated your registered mobile number to ${correction.value}.\nNow, please enter your Appointment Reference Number so I can verify it.`
+                );
+                return;
+            }
         }
-        return true;
+
+        if (trackerStep === 'reference') {
+            if (NO_LOGIN_TRACKER_REGEX.test(content) || LOGIN_PROBLEM_REGEX.test(content)) {
+                await beginNoLoginTrackerLookup(content);
+                return;
+            }
+
+            if (REFERENCE_CONFUSION_REGEX.test(content)) {
+                await appendTrackerAssistant(TRACKER_REFERENCE_EXPLANATION_REPLY);
+                return;
+            }
+
+            if (REFERENCE_NOT_FOUND_REGEX.test(content)) {
+                setTrackerStep('phoneLookup');
+                await appendTrackerAssistant(TRACKER_PHONE_LOOKUP_PROMPT);
+                return;
+            }
+
+            const reference = extractBookingReference(content);
+            if (reference) {
+                await appendTrackerLink(reference);
+                return;
+            }
+
+            if (looksLikePhoneNumber(content)) {
+                setTrackerStep('idle');
+                setTrackerDraft({ bookingReference: '' });
+                await appendTrackerAssistant(TRACKER_PHONE_LOOKUP_REPLY);
+                return;
+            }
+
+            if (looksLikeReferenceAttempt(content)) {
+                await appendTrackerAssistant(TRACKER_INVALID_REFERENCE_REPLY);
+                return;
+            }
+
+            await appendTrackerAssistant(TRACKER_REFERENCE_EXPLANATION_REPLY);
+            return;
+        }
+
+        if (trackerStep === 'phoneLookup') {
+            setTrackerStep('idle');
+            setTrackerDraft({ bookingReference: '' });
+            await appendTrackerAssistant(TRACKER_PHONE_LOOKUP_REPLY);
+            return;
+        }
+
+        if (trackerStep === 'fallbackReference') {
+            const reference = extractBookingReference(content);
+            if (!reference) {
+                await appendTrackerAssistant('Please enter a valid AutoSPF+ Appointment Reference Number in this format: ASPF-XXXXXX-XXXX.');
+                return;
+            }
+            setTrackerDraft({ bookingReference: reference });
+            setTrackerStep('fallbackPhone');
+            await appendTrackerAssistant(`Thanks. Now enter the registered phone number for ${reference}.`);
+            return;
+        }
+
+        if (trackerStep === 'fallbackPhone') {
+            await verifyTrackerLookup(content);
+        }
     };
 
     const ensureActiveConversationId = async (): Promise<string> => {
-        if (activeConversationIdRef.current) return activeConversationIdRef.current;
         if (activeConversationId) return activeConversationId;
-        if (ensuringConversationRef.current) return ensuringConversationRef.current;
-        const pending = (async () => {
-            const res = await api.post('/chat/conversations', {
-                guestKey: getChatGuestKey(),
-                source: 'web',
-            });
-            const conversation = res.data?.conversation as ChatConversationThread;
-            const hydrated = mapApiMessages(res.data?.messages || []);
+        const res = await api.post('/chat/conversations', {
+            guestKey: getChatGuestKey(),
+            source: 'web',
+        });
+        const conversation = res.data?.conversation as ChatConversationThread;
+        const hydrated = mapApiMessages(res.data?.messages || []);
 
-            if (!conversation?.conversationId) {
-                throw new Error('Missing conversationId');
-            }
-            activeConversationIdRef.current = conversation.conversationId;
-            setConversations((prev) => [
-                mergeThreadIdentity(conversation, conversation, hydrated),
-                ...prev.filter((item) => item.conversationId !== conversation.conversationId),
-            ]);
-            setActiveConversationId(conversation.conversationId);
-            setStoredActiveConversationId(conversation.conversationId);
-            setMessages((current) => (current.length > 0 ? current : hydrated));
-            setOlder(Boolean(res.data.hasOlder));
-            setHandoffStatus(normalizeHandoffStatus(conversation.status));
-            setShowConnectToSales(false);
-            setDetectedServiceInterest(res.data?.session?.lastServiceInterest || '');
-            syncRegistrationFromBackend({ session: res.data?.session });
-            return conversation.conversationId;
-        })();
-        ensuringConversationRef.current = pending;
-        try {
-            return await pending;
-        } finally {
-            if (ensuringConversationRef.current === pending) {
-                ensuringConversationRef.current = null;
-            }
+        if (!conversation?.conversationId) {
+            throw new Error('Missing conversationId');
         }
+        setConversations((prev) => [
+            mergeThreadIdentity(conversation, conversation, hydrated),
+            ...prev.filter((item) => item.conversationId !== conversation.conversationId),
+        ]);
+        setActiveConversationId(conversation.conversationId);
+        setStoredActiveConversationId(conversation.conversationId);
+        setMessages((current) => (current.length > 0 ? current : hydrated));
+        setOlder(Boolean(res.data.hasOlder));
+        setHandoffStatus(normalizeHandoffStatus(conversation.status));
+        setShowConnectToSales(false);
+        setDetectedServiceInterest(res.data?.session?.lastServiceInterest || '');
+        syncRegistrationFromBackend({ session: res.data?.session });
+        return conversation.conversationId;
     };
 
     const sendMessage = async (content: string, options: SendMessageOptions = {}) => {
@@ -1259,28 +1470,20 @@ export default function ChatWidget({
                     serviceName: data.action.serviceName,
                 });
             }
-            const privateLookup = trackerStep === 'fallbackPhone' || trackerStep === 'fallbackReference';
-            const keepStep = data.metadata?.preserveContext || ['acknowledge', 'thanks'].includes(data.metadata?.type);
-            if (applyActions && privateLookup && (keepStep || ['tracker_resume', 'tracker_explanation', 'tracker_invalid'].includes(data.metadata?.type))) {
-                setTrackerStep(trackerStep);
-                setTrackerDraft(trackerDraft);
-            } else if (applyActions && data?.action?.type === 'tracker_prompt') {
+            if (applyActions && data?.action?.type === 'tracker_prompt') {
                 setTrackerStep('reference');
                 setTrackerDraft({ bookingReference: '' });
-            }
-            if (applyActions && !data?.leadRequired && !keepStep) {
-                dismissContactCapture();
             }
             if (applyActions && data?.leadRequired) {
                 setLeadRequired(true);
                 setContactCapturePurpose('quote');
-                setPendingMessage(pending => pending && data.metadata?.resumed ? pending : content);
+                setPendingMessage(content);
             }
             if (applyActions && shouldOfferSalesHandoff(content, data)) {
                 setShowConnectToSales(true);
             }
             setMessages(current => current.map(m => m.id === assistantId
-                ? { ...m, meta: data.metadata, actionChips:data.actionChips }
+                ? { ...m, meta: {type:data.metadata?.type}, actionChips:data.actionChips }
                 : m));
             setActivity('');setRequestStatus('success');
         } catch (error) {
@@ -1293,15 +1496,6 @@ export default function ChatWidget({
             generation.current=null;
             generate(false);
         }
-    };
-
-    const dismissContactCapture = () => {
-        if (!leadRequired) return;
-        restoreSavedContact();
-        setLeadError('');
-        setContactCapturePurpose(null);
-        setLeadRequired(false);
-        setPendingMessage(null);
     };
 
     const handleSendInternal = async (overrideText?: string) => {
@@ -1374,18 +1568,72 @@ export default function ChatWidget({
             return;
         }
 
+        if (registrationStep === 'submitting') {
+            if (/\b(try\s+again|retry|resend|ulitin|subukan\s+muli)\b/i.test(trimmed)) {
+                await handleRegistrationInput(trimmed);
+                return;
+            }
+            return;
+        }
+
         if (registrationStep === 'sent' && hasCorrectionIntent(trimmed)) {
-            await handleRegistrationInput(trimmed, optimisticMessageId);
+            await handleRegistrationInput(trimmed);
             return;
         }
 
         if (registrationStep !== 'idle' && registrationStep !== 'sent') {
-            await handleRegistrationInput(trimmed, optimisticMessageId);
+            await handleRegistrationInput(trimmed);
             return;
         }
 
-        if (await handleTrackerInput(trimmed)) {
-            dismissContactCapture();
+        if (trackerStep !== 'idle') {
+            await handleTrackerInput(trimmed);
+            return;
+        }
+
+        if (NO_LOGIN_TRACKER_REGEX.test(trimmed)) {
+            await beginNoLoginTrackerLookup(trimmed);
+            return;
+        }
+
+        if (!authed && TRACKER_INTENT_REGEX.test(trimmed)) {
+            await beginTrackerLookup(trimmed);
+            return;
+        }
+
+        if (!authed && !GREETING_ONLY_REGEX.test(trimmed) && SIGNUP_INTENT_REGEX.test(trimmed)) {
+            setIsSending(true);
+            updateMessageDelivery(optimisticMessageId, { status: 'sending' });
+            try {
+                await sendMessage(trimmed, { clientMessageId: optimisticMessageId });
+                updateMessageDelivery(optimisticMessageId, { status: 'sent' });
+            } catch {
+                if (SIGNUP_INTENT_REGEX.test(trimmed)) {
+                    await beginRegistration({ triggerMessage: trimmed });
+                    updateMessageDelivery(optimisticMessageId, { status: 'sent' });
+                }
+            } finally {
+                setIsSending(false);
+            }
+            return;
+        }
+
+        const needsLead =
+            !authed &&
+            !leadName &&
+            !leadPhone &&
+            QUOTE_INTENT_REGEX.test(trimmed) &&
+            CUSTOM_QUOTE_LEAD_REGEX.test(trimmed) &&
+            !PRICE_LIST_INTENT_REGEX.test(trimmed);
+        if (needsLead) {
+            setLeadRequired(true);
+            setContactCapturePurpose('quote');
+            setPendingMessage(trimmed);
+            appendMessage({
+                id: createMessageId('assistant'),
+                sender: 'assistant',
+                message: 'Before I can provide a quote, please share your name and phone number.',
+            });
             return;
         }
 
@@ -1472,10 +1720,8 @@ export default function ChatWidget({
 
     const performHandoff = async (contact?: { name: string; phone: string }) => {
         const lastUserMessage = [...messages].reverse().find(m => m.sender === 'user')?.message;
-        if (handoffGuardRef.current || handoffBusy || handoffStatus !== 'ai_handling') return false;
-        handoffGuardRef.current = true;
+        if (handoffBusy || handoffStatus !== 'ai_handling') return;
         setHandoffBusy(true);
-        setLeadError('');
         try {
             const conversationId = await ensureActiveConversationId();
             const res = await api.post('/chat/handoff', {
@@ -1492,7 +1738,7 @@ export default function ChatWidget({
                         customerPhone: contact.phone,
                     }
                     : {}),
-            }, { meta: { suppressErrorToast: true } } as any);
+            });
             if (res.data?.success) {
                 const nextStatus = normalizeHandoffStatus(res.data?.conversation?.status);
                 const hydrated = mapApiMessages(res.data?.messages || []);
@@ -1500,7 +1746,6 @@ export default function ChatWidget({
                 setHandoffStatus(nextStatus);
                 setShowConnectToSales(false);
                 setLeadRequired(false);
-                setLeadError('');
                 setContactCapturePurpose(null);
                 setPendingMessage(null);
                 setConversations((current) =>
@@ -1519,6 +1764,7 @@ export default function ChatWidget({
                             : thread,
                     ),
                 );
+                toast.success('You are now connected to AutoSPF+ Sales.');
                 return true;
             }
         } catch (error: any) {
@@ -1526,17 +1772,11 @@ export default function ChatWidget({
                 setLeadRequired(true);
                 setContactCapturePurpose('handoff');
                 setPendingMessage(null);
-                setLeadError(
-                    error?.response?.data?.message ||
-                        'Please share your name and a valid Philippine mobile number.',
-                );
+                toast.info('Share your name and mobile number to connect to Sales.');
                 return false;
             }
-            const errMsg = error?.response?.data?.message || 'Unable to connect to Sales right now.';
-            if (leadRequired) setLeadError(errMsg);
-            else toast.error(errMsg);
+            toast.error('Unable to connect to Sales right now.');
         } finally {
-            handoffGuardRef.current = false;
             setHandoffBusy(false);
         }
         return false;
@@ -1545,16 +1785,10 @@ export default function ChatWidget({
     const handleLeadSubmit = async () => {
         const name = leadName.trim();
         const phone = leadPhone.trim();
-        const compactPhone = phone.replace(/[\s().-]/g, '');
-        if (!name || name.replace(/[^a-zA-Z\u00C0-\u024F]/g, '').length < 2) {
-            setLeadError('Please enter your name (at least 2 letters).');
+        if (!name || !phone) {
+            toast.error('Please enter your name and phone number.');
             return;
         }
-        if (!/^(?:\+?63|0)9\d{9}$/.test(compactPhone)) {
-            setLeadError('Please enter a valid Philippine mobile number (09XX XXX XXXX).');
-            return;
-        }
-        setLeadError('');
 
         if (contactCapturePurpose === 'handoff') {
             const connected = await performHandoff({ name, phone });
@@ -1585,14 +1819,13 @@ export default function ChatWidget({
             }
             setPendingMessage(null);
         } catch {
-            setLeadError('Unable to save your contact details. Please try again.');
+            toast.error('Unable to save lead details.');
         }
     };
 
     const handleHandoff = async () => {
-        if (handoffGuardRef.current || handoffBusy || handoffStatus !== 'ai_handling') return;
+        if (handoffBusy || handoffStatus !== 'ai_handling') return;
         if (!authed && (!leadName.trim() || !leadPhone.trim())) {
-            setLeadError('');
             setLeadRequired(true);
             setContactCapturePurpose('handoff');
             setPendingMessage(null);
@@ -1606,92 +1839,35 @@ export default function ChatWidget({
     };
 
     const action=async (name:string,body:Record<string,unknown>={})=>{
-        if(handoffGuardRef.current||handoffBusy||!activeConversationId) return;
-        const targetId = activeConversationId;
-        handoffGuardRef.current = true;
+        if(handoffBusy||!activeConversationId) return;
         setHandoffBusy(true);
         setNotice('');
-        const base='/chat/conversations/'+targetId;
+        const base='/chat/conversations/'+activeConversationId;
         const payload={...body,guestKey:getChatGuestKey()};
         try {
             if(name==='older'){
                 const node=messagesScrollRef.current;
                 const height=node?.scrollHeight||0;
                 const res=await api.get(base+'/messages',{params:{guestKey:getChatGuestKey(),before:messages[0].id}});
-                if (activeConversationIdRef.current === targetId) {
-                    setMessages(current=>[...mapApiMessages(res.data.messages),...current]);
-                    setOlder(res.data.hasOlder);
-                    requestAnimationFrame(()=>{if(node)node.scrollTop+=node.scrollHeight-height});
-                }
+                setMessages(current=>[...mapApiMessages(res.data.messages),...current]);
+                setOlder(res.data.hasOlder);
+                requestAnimationFrame(()=>{if(node)node.scrollTop+=node.scrollHeight-height});
             } else {
-                if(name==='vote') await api.patch(base+'/messages/'+body.id+'/vote',payload,{meta:{suppressErrorToast:true}} as any);
-                else await api.post(base+'/actions/'+name,payload,{meta:{suppressErrorToast:true}} as any);
+                if(name==='vote') await api.patch(base+'/messages/'+body.id+'/vote',payload);
+                else await api.post(base+'/actions/'+name,payload);
                 if(name!=='vote')setShowConnectToSales(false);
                 if(name==='feedback')setNotice('Thank you for your feedback.');
-                if (name === 'cancel' || name === 'reopen') {
-                    const syncRes = await api.get(base + '/messages', {
-                        params: { guestKey: getChatGuestKey() },
-                        meta: { suppressErrorToast: true },
-                    } as any);
-                    if (activeConversationIdRef.current === targetId && syncRes.data?.conversation) {
-                        const nextStatus = normalizeHandoffStatus(syncRes.data.conversation.status);
-                        const hydrated = mapApiMessages(syncRes.data.messages || []);
-                        setMessages(hydrated);
-                        setHandoffStatus(nextStatus);
-                        setConversations((curr) =>
-                            curr.map((t) =>
-                                t.conversationId === targetId
-                                    ? mergeThreadIdentity({ ...t, status: nextStatus }, syncRes.data.conversation, hydrated)
-                                    : t,
-                            ),
-                        );
-                    }
-                }
                 refresh(n=>n+1);
             }
-        }catch (error: any){
-            const conflict409 = error?.response?.status === 409;
-            if (conflict409 && name === 'cancel') {
-                setNotice(
-                    error?.response?.data?.message ||
-                        'A Sales specialist has already accepted this conversation.',
-                );
-                try {
-                    const syncRes = await api.get(base + '/messages', {
-                        params: { guestKey: getChatGuestKey() },
-                        meta: { suppressErrorToast: true },
-                    } as any);
-                    if (activeConversationIdRef.current === targetId && syncRes.data?.conversation) {
-                        const nextStatus = normalizeHandoffStatus(syncRes.data.conversation.status);
-                        const hydrated = mapApiMessages(syncRes.data.messages || []);
-                        setMessages(hydrated);
-                        setHandoffStatus(nextStatus);
-                        setConversations((curr) =>
-                            curr.map((t) =>
-                                t.conversationId === targetId
-                                    ? mergeThreadIdentity({ ...t, status: nextStatus }, syncRes.data.conversation, hydrated)
-                                    : t,
-                            ),
-                        );
-                    }
-                } catch {
-                    /* fallback to revision poll */
-                }
-            } else {
-                setNotice('Unable to update this conversation. Please try again.');
-            }
-            refresh(n=>n+1);
-        }
-        finally{handoffGuardRef.current=false;setHandoffBusy(false)}
+        }catch{setNotice('Unable to update this conversation. Please try again.');refresh(n=>n+1)}
+        finally{setHandoffBusy(false)}
     };
 
     const chatInputPlaceholder =
         handoffStatus === 'unknown' || handoffStatus === 'resolved' || handoffStatus === 'converted'
             ? 'This conversation is resolved'
-            : handoffStatus === 'needs_sales'
-                ? 'Message Sales…'
-                : sales
-                    ? 'Type your message…'
+            : sales
+                ? 'Type your message…'
         : registrationStep === 'firstName' ? 'First name'
             : registrationStep === 'lastName' ? 'Last name'
                 : registrationStep === 'email' ? 'Email address'
@@ -1699,6 +1875,7 @@ export default function ChatWidget({
                         : registrationStep === 'submitting' ? 'Securing your setup link...'
                             : registrationStep === 'sent' ? 'Email sent. Ask me anything'
                                 : trackerStep === 'reference' ? 'Booking reference'
+                                    : trackerStep === 'phoneLookup' ? 'Registered mobile number'
                                         : trackerStep === 'fallbackReference' ? 'Appointment reference'
                                             : trackerStep === 'fallbackPhone' ? 'Registered phone number'
                                         : 'Type your message…';
@@ -1734,15 +1911,13 @@ export default function ChatWidget({
                         {screen === 'chat' && (
                             <ChatConversationScreen
                                 isWelcomeMode={isWelcomeMode}
+                                welcomeGreeting={welcomeGreeting}
                                 photo={draftPhoto?.url} photoError={photoError} progress={progress}
                                 choosePhoto={choosePhoto} stop={generating?stop:undefined} authenticated={authed}
                                 activity={activity} onHistory={()=>setScreen('messages')} onMinimize={()=>setIsOpen(false)}
-                                cancelLead={() => {
-                                    dismissContactCapture();
-                                    if (contactCapturePurpose === 'quote') void handleSend('Cancel');
-                                }}
+                                cancelLead={()=>{setContactCapturePurpose(null);setLeadRequired(false);setPendingMessage(null)}}
                                 action={action} notice={notice} hasOlder={hasOlder}
-                                onExpand={togglePanelSize} size={size} thread={activeThread}
+                                onExpand={()=>setSize(n=>(n+1)%3)} size={size} thread={activeThread}
                                 away={away} jump={()=>{shouldAutoScrollRef.current=true;scrollChatToBottom()}}
                                 typing={typing} offline={offline}
                                 messages={messages}
@@ -1762,7 +1937,6 @@ export default function ChatWidget({
                                 leadRequired={leadRequired}
                                 leadName={leadName}
                                 leadPhone={leadPhone}
-                                leadError={leadError}
                                 currentUserName={resolvedUserName}
                                 messagesScrollRef={messagesScrollRef}
                                 endRef={endRef}
@@ -1777,14 +1951,8 @@ export default function ChatWidget({
                                 onSend={() => void (draftPhoto?sendPhoto():handleSend())}
                                 onSuggestionSelect={(message) => void handleSend(message)}
                                 onRetryMessage={(messageId) => void handleRetryMessage(messageId)}
-                                onLeadNameChange={(val) => {
-                                    setLeadName(val);
-                                    if (leadError) setLeadError('');
-                                }}
-                                onLeadPhoneChange={(val) => {
-                                    setLeadPhone(val);
-                                    if (leadError) setLeadError('');
-                                }}
+                                onLeadNameChange={setLeadName}
+                                onLeadPhoneChange={setLeadPhone}
                                 onLeadSubmit={() => void handleLeadSubmit()}
                                 onHandoff={() => void handleHandoff()}
                                 onStartNewChat={() => startFreshWelcome(chatReturnTo)}

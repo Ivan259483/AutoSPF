@@ -1,12 +1,10 @@
-import api from '@/lib/api';
-import { contextOutdated, availableStarts, preferredService, todayManila } from './conciergePreparation';
-import type { QuoteOption } from './conciergeTypes';
 import { useEffect, useMemo, useState } from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { CalendarClock, Loader2, PhilippinePeso, Send, X } from 'lucide-react';
 import { DetailService } from '@/lib/detail-service-api';
 import { OrderService, type AvailableSlotsResponse } from '@/lib/order-service';
 import {
+  getEffectivePrice,
   type BackendService,
   type VehicleType,
 } from '@/hooks/useServices';
@@ -24,7 +22,6 @@ type ConciergeActionModalProps = {
   busy?: boolean;
   onClose: () => void;
   onSend: (
-    conversationId: string,
     message: string,
     context: ConciergeMessageContext,
   ) => Promise<void> | void;
@@ -40,6 +37,13 @@ const VEHICLE_TYPES: { value: VehicleType; label: string }[] = [
   { value: 'highend', label: 'High-end Sedan' },
 ];
 
+const todayIso = () => {
+  const now = new Date();
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60_000)
+    .toISOString()
+    .slice(0, 10);
+};
+
 const peso = (value: number) =>
   new Intl.NumberFormat('en-PH', {
     style: 'currency',
@@ -54,20 +58,15 @@ export default function ConciergeActionModal({
   onClose,
   onSend,
 }: ConciergeActionModalProps) {
-  const [initial]=useState(conversation);
-  const info=initial.copilot;
-  const stale=contextOutdated(conversation)||info?.revision!==conversation.copilot?.revision;
-  const [options,setOptions]=useState<QuoteOption[]>([]);
-  const [alternatives,setAlternatives]=useState<string[]>([]);
   const [services, setServices] = useState<BackendService[]>([]);
   const [serviceId, setServiceId] = useState(
-    '',
+    conversation.selectedServiceId || '',
   );
   const [vehicleType, setVehicleType] = useState<VehicleType | ''>(
-    info?.multiple?'':(info?.vehicle?.category || conversation.selectedVehicleType || '') as VehicleType | '',
+    (conversation.selectedVehicleType as VehicleType) || '',
   );
   const [date, setDate] = useState(
-    info?.schedule?.date || (info?.schedule?'':conversation.offeredSchedule?.[0]?.date || todayManila()),
+    conversation.offeredSchedule?.[0]?.date || todayIso(),
   );
   const [slots, setSlots] = useState<Slot[]>([]);
   const [selectedTimes, setSelectedTimes] = useState<string[]>([]);
@@ -76,68 +75,75 @@ export default function ConciergeActionModal({
   const [message, setMessage] = useState('');
 
   const selectedService = services.find((service) => service._id === serviceId);
-  const selectedOption=options.find(p=>p.id===serviceId);
-  const spf=Boolean(selectedService?.packageCode || /\bspf\s*\d/i.test(selectedService?.name||''));
   const selectedPrice = selectedService && vehicleType
-    ? spf?selectedOption?.price:selectedService.basePrice
+    ? getEffectivePrice(selectedService, vehicleType)
     : null;
 
   useEffect(() => {
-    if(mode!=='pricing')return;
-    let active=true;
-    setLoading(true);setOptions([]);setError('');
-    void Promise.all([
-      DetailService.getPublishedServices(),
-      vehicleType ? api.post('/chat/sales/conversations/'+initial.id+'/assist',{tool:'pricing',category:vehicleType,revision:info?.revision}) : null,
-    ]).then(([response,result])=>{
-      if(!active)return;
-      const rows:BackendService[]=response.data||[];
-      setServices(rows);setOptions(result?.data.options||[]);
-      setServiceId(current=>current || preferredService(initial,rows));
-      if(!rows.length)setError('No published services are available.');
-    }).catch(()=>active&&setError('Current prices unavailable. Refresh the conversation and try again.'))
-    .finally(()=>active&&setLoading(false));
-    return ()=>{active=false};
-  },[initial,info,vehicleType,mode]);
+    if (mode !== 'pricing') return;
+    let active = true;
+    setLoading(true);
+    void DetailService.getPublishedServices()
+      .then((response) => {
+        if (!active) return;
+        const rows = Array.isArray(response?.data) ? response.data : [];
+        setServices(rows);
+        const preferred = rows.find((service: BackendService) =>
+          conversation.serviceInterest
+            .toLowerCase()
+            .includes(service.name.toLowerCase()),
+        );
+        setServiceId((current) =>
+          rows.some((service: BackendService) => service._id === current)
+            ? current
+            : (preferred || rows[0])?._id || '',
+        );
+        setError(rows.length ? '' : 'No published services are available.');
+      })
+      .catch(() => active && setError('Could not load the service catalog.'))
+      .finally(() => active && setLoading(false));
+    return () => {
+      active = false;
+    };
+  }, [conversation.serviceInterest, mode]);
 
-  useEffect(()=>{
-    if(mode!=='schedule')return;
-    let active=true;
-    setLoading(Boolean(date));setError('');setSelectedTimes([]);setSlots([]);setAlternatives([]);
-    async function check(){
-      if(!date)return;
-      const response=await OrderService.getAvailableSlots(date);
-      if(!active)return;
-      const starts=availableStarts(response);
-      setSlots(starts);
-      if(starts.length)return;
-      setError(response.message||response.closureReason||'No appointment times are available on this date.');
-      if(response.emergencyClosed || date<todayManila())return;
-      const dates:string[]=[];
-      const next=new Date(date+'T00:00:00Z');
-      for(let i=1;i<=7 && active && dates.length<2;i++){
-        next.setUTCDate(next.getUTCDate()+1);
-        const value=next.toISOString().slice(0,10);
-        if(availableStarts(await OrderService.getAvailableSlots(value)).length)dates.push(value);
-      }
-      if(active)setAlternatives(dates);
-    }
-    void check().catch(()=>active&&setError('Could not verify available times. Choose another date or try again.'))
-      .finally(()=>active&&setLoading(false));
-    return ()=>{active=false};
-  },[date,mode]);
+  useEffect(() => {
+    if (mode !== 'schedule' || !date) return;
+    let active = true;
+    setLoading(true);
+    setSelectedTimes([]);
+    void OrderService.getAvailableSlots(date)
+      .then((response) => {
+        if (!active) return;
+        const available = (response.slots || []).filter(
+          (slot) =>
+            slot.status !== 'FULL' &&
+            slot.status !== 'OVER_CAPACITY' &&
+            Number(slot.available) > 0,
+        );
+        setSlots(available);
+        setError(
+          response.unavailable || !available.length
+            ? response.message ||
+                response.closureReason ||
+                'No valid appointment slots are available on this date.'
+            : '',
+        );
+      })
+      .catch(
+        () =>
+          active && setError('Could not load live appointment availability.'),
+      )
+      .finally(() => active && setLoading(false));
+    return () => {
+      active = false;
+    };
+  }, [date, mode]);
 
   const generatedMessage = useMemo(() => {
     if (mode === 'pricing') {
       if (!selectedService || selectedPrice == null || selectedPrice <= 0) return '';
-      const label=VEHICLE_TYPES.find(type=>type.value===vehicleType)?.label;
-      const local=info?.language && info.language!=='english';
-      const items=selectedOption?.inclusions.slice(0,3).join(' • ');
-      return [selectedService.name+' · '+label+' · '+peso(selectedPrice),
-        items&&(local?'Kasama ang ':'Includes ')+items,
-        selectedOption?.warranty,
-        local?'Para sa quotation lang po ito.':'This is a quotation only.'
-      ].filter(Boolean).join('\n');
+      return `Hi ${conversation.customerName}, the current price for ${selectedService.name} for a ${VEHICLE_TYPES.find((type) => type.value === vehicleType)?.label.toLowerCase()} is ${peso(selectedPrice)}. Would you like me to check available appointment times for you?`;
     }
     if (!date || !selectedTimes.length) return '';
     const formattedDate = new Intl.DateTimeFormat('en-PH', {
@@ -152,26 +158,25 @@ export default function ConciergeActionModal({
     mode,
     selectedPrice,
     selectedService,
-    info,selectedOption,
     selectedTimes,
     vehicleType,
   ]);
 
   useEffect(() => setMessage(generatedMessage), [generatedMessage]);
 
-  const canSend = Boolean(generatedMessage && message.trim()) && !busy && !loading && !error && !stale;
+  const canSend = Boolean(message.trim()) && !busy && !loading && !error;
   const title =
-    mode === 'pricing' ? 'Prepare quotation' : 'Offer available schedule';
+    mode === 'pricing' ? 'Send current pricing' : 'Offer available schedule';
   const messageContext: ConciergeMessageContext =
     mode === 'pricing'
-      ? { selectedServiceId: serviceId, selectedVehicleType: vehicleType, quotedPrice:selectedPrice??undefined }
+      ? { selectedServiceId: serviceId, selectedVehicleType: vehicleType }
       : { offeredSchedule: selectedTimes.map((time) => ({ date, time })) };
 
   return (
     <DialogPrimitive.Root open onOpenChange={(open) => !open && onClose()}>
       <DialogPrimitive.Portal>
         <DialogPrimitive.Overlay className="fixed inset-0 z-[70] bg-slate-950/35 backdrop-blur-[2px]" />
-        <DialogPrimitive.Content className="fixed left-1/2 top-1/2 z-[71] w-[calc(100%-2rem)] max-w-xl text-slate-900 -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl focus:outline-none">
+        <DialogPrimitive.Content className="fixed left-1/2 top-1/2 z-[71] w-[calc(100%-2rem)] max-w-xl -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl focus:outline-none">
           <header className="flex items-start justify-between border-b border-slate-100 px-5 py-4">
             <div className="flex items-start gap-3">
               <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
@@ -186,10 +191,9 @@ export default function ConciergeActionModal({
                   {title}
                 </DialogPrimitive.Title>
                 <DialogPrimitive.Description className="mt-1 text-xs leading-5 text-slate-500">
-                  Recipient: <strong className="font-semibold text-slate-700">{conversation.customerName}</strong> ·{' '}
                   {mode === 'pricing'
                     ? 'Prices come from the published service catalog.'
-                    : 'Times come from live appointment availability.'}
+                    : 'Times come from the same availability controls used by appointments.'}
                 </DialogPrimitive.Description>
               </div>
             </div>
@@ -201,10 +205,7 @@ export default function ConciergeActionModal({
             </DialogPrimitive.Close>
           </header>
 
-          <div className="max-h-[calc(95dvh-195px)] space-y-4 overflow-y-auto px-5 py-5">
-            {stale && <p role="alert" className="rounded-xl bg-orange-50 px-4 py-3 text-xs text-orange-900">Newer messages are available. Reopen this tool to use the latest details.</p>}
-            {mode==='schedule'&&info?.schedule&&<p className="rounded-xl bg-blue-50 px-4 py-3 text-xs text-blue-950">Requested “{info.schedule.originalText}” · Manila time · No reservation</p>}
-            {mode==='pricing'&&<p className="text-xs font-semibold text-slate-700">{info?.services.join(', ') || initial.serviceInterest} · {info?.vehicleLabel||initial.vehicle}{info?.budgetText&&' · '+info.budgetText}</p>}
+          <div className="max-h-[70vh] space-y-4 overflow-y-auto px-5 py-5">
             {mode === 'pricing' ? (
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="text-xs font-semibold text-slate-600">
@@ -214,7 +215,6 @@ export default function ConciergeActionModal({
                     onChange={(event) => setServiceId(event.target.value)}
                     className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-blue-400"
                   >
-                    <option value="">Select a service or package</option>
                     {services.map((service) => (
                       <option key={service._id} value={service._id}>
                         {service.name}
@@ -239,33 +239,16 @@ export default function ConciergeActionModal({
                     ))}
                   </select>
                 </label>
-                {!!options.length && (spf || (!selectedService && (!info?.services.length || info.services.includes('Ceramic coating')))) && <div className="space-y-1.5 sm:col-span-2">
-                  <h3 className="text-xs font-semibold text-slate-600">Ceramic coating packages</h3>
-                  {options.map(p=><button type="button" key={p.id} aria-pressed={serviceId===p.id} onClick={()=>setServiceId(p.id)}
-                    className={'flex w-full flex-wrap items-center gap-2 rounded-xl border px-3 py-2.5 text-left text-xs text-slate-800 '+(serviceId===p.id?'border-blue-500 bg-blue-50':'border-slate-200 hover:bg-slate-50')}>
-                    <span className="flex-1 font-semibold">{p.name}</span>
-                    {p.changed&&<span className="text-amber-800">Earlier quote differs</span>}
-                    {p.fits!==null&&<span className={p.fits?'rounded-md bg-emerald-50 px-2 py-1 font-medium text-emerald-800':'text-slate-500'}>{p.belowRange?'Below range':p.fits?'Within budget':'Above budget'}</span>}
-                    <strong className="w-16 text-right tabular-nums">{peso(p.price)}</strong>
-                  </button>)}
-                </div>}
                 {selectedService ? (
                   <div className="sm:col-span-2 rounded-xl border border-blue-100 bg-blue-50 px-4 py-3">
                     <p className="text-[10px] font-bold uppercase tracking-wide text-blue-600">
-                      Quotation total · Current catalog price
+                      Current catalog price
                     </p>
                     <p className="mt-1 text-xl font-black text-blue-950">
                       {(selectedPrice ?? 0) > 0
                         ? peso(selectedPrice)
                         : 'Not configured'}
                     </p>
-                    {selectedOption&&<div className="mt-2 text-xs leading-5 text-slate-700">
-                     <details><summary className="cursor-pointer font-semibold">Package inclusions</summary>
-                      {selectedOption.inclusions.map(item=><p key={item}>{item}</p>)}
-                     </details>
-                     <p>{selectedOption.warranty||'Warranty terms need studio confirmation.'}</p>
-                     {selectedOption.duration&&<p>Service duration · {selectedOption.duration}</p>}
-                    </div>}
                   </div>
                 ) : null}
               </div>
@@ -275,7 +258,7 @@ export default function ConciergeActionModal({
                   Appointment date
                   <input
                     type="date"
-                    min={todayManila()}
+                    min={todayIso()}
                     value={date}
                     onChange={(event) => setDate(event.target.value)}
                     className="mt-1.5 h-10 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-blue-400"
@@ -285,8 +268,6 @@ export default function ConciergeActionModal({
                   className="mt-3 flex flex-wrap gap-2"
                   aria-label="Available appointment times"
                 >
-                  {!date&&<p className="text-xs">Confirm the preferred date with the customer first.</p>}
-                  {date===info?.schedule?.date&&info?.schedule?.time&&slots.length>0&&<p className="w-full text-xs font-semibold text-blue-800">{slots.some(s=>s.time===info.schedule?.time)?'Requested time is open now. Select it to offer it.':'Requested time unavailable. Other openings on this date'}</p>}
                   {slots.map((slot) => {
                     const selected = selectedTimes.includes(slot.time);
                     return (
@@ -297,10 +278,9 @@ export default function ConciergeActionModal({
                           setSelectedTimes((current) =>
                             selected
                               ? current.filter((time) => time !== slot.time)
-                              : current.length<5?[...current, slot.time]:current,
+                              : [...current, slot.time],
                           )
                         }
-                        disabled={!selected&&selectedTimes.length>=5}
                         aria-pressed={selected}
                         className={`rounded-lg border px-3 py-2 text-xs font-semibold ${selected ? 'border-blue-600 bg-blue-600 text-white' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}
                       >
@@ -327,10 +307,6 @@ export default function ConciergeActionModal({
               </p>
             ) : null}
 
-            {!!alternatives.length&&<div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-700">
-              Other dates with openings
-              {alternatives.map(value=><button key={value} onClick={()=>setDate(value)} className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-blue-800">{value}</button>)}
-            </div>}
             <label className="block text-xs font-semibold text-slate-600">
               Message preview
               <textarea
@@ -354,7 +330,7 @@ export default function ConciergeActionModal({
             <button
               type="button"
               disabled={!canSend}
-              onClick={() => void onSend(conversation.id, message.trim(), messageContext)}
+              onClick={() => void onSend(message.trim(), messageContext)}
               className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300"
             >
               {busy ? (

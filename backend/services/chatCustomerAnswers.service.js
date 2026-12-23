@@ -5,7 +5,7 @@ import Scan from '../models/aiScan.model.js';
 import Notification from '../models/notification.model.js';
 import ChatMessage from '../models/chatMessage.model.js';
 import { getDateAvailabilitySnapshot, getShopLocalClock } from './slot.service.js';
-import { packagePrices } from './chatShopAnswers.service.js';
+import { buildSpfPricingMatrix, formatCurrency, getVehicleLabel } from './chatbotKnowledge.service.js';
 import { getVehiclePricingApiKey } from '../constants/pricingCategories.js';
 
 const vehicleName = (v) => [v.year, v.make, v.model].filter(Boolean).join(' ');
@@ -52,7 +52,7 @@ export async function welcomeActions(req, res, next) {
 
 // Scope is taken exclusively from authenticated middleware. Neither model output
 // nor client-supplied IDs can change it. Return only displayable data.
-export async function customerAnswer({ text, user, session, language, activity, profile, compareBudget = false }) {
+export async function customerAnswer({ text, user, session, language, activity, profile }) {
   const customer = user?.role === 'customer' ? user.id : null;
   const local = language !== 'english';
   const result = (type, reply, sales = false) => ({ type, reply, sales });
@@ -231,7 +231,7 @@ export async function customerAnswer({ text, user, session, language, activity, 
   const dateReply =
     session.lastAnsweredIntent === 'availability_date' &&
     /^\s*(?:\d{4}-\d{2}-\d{2}|today|tomorrow|ngayon|bukas)\s*[.!]?$/i.test(text);
-  if (dateReply || /\b(slots?|availability|available (?:appointments?|times?|schedules?)|(?:free|available|bakante)(?: (?:ba|po|kayo|on|for))* (?:today|tomorrow|bukas|ngayon|\d{4}-\d{2}-\d{2})|may bakante)\b/i.test(text)) {
+  if (dateReply || /\b(slots?|availability|available (?:appointments?|times?|schedules?))\b/i.test(text)) {
     const today = getShopLocalClock().date;
     const date =
       text.match(/\b\d{4}-\d{2}-\d{2}\b/)?.[0] ||
@@ -261,14 +261,14 @@ export async function customerAnswer({ text, user, session, language, activity, 
         : 'I found no bookable times for ' + date + '. Try another date.',
     );
   }
-  const pricing = /\b(prices?|pricing|magkano|mgkno|magkno|mgkano|presyo|estimate|how much|hm|cost|rates?)\b/i.test(text);
+  const pricing = /\b(prices?|pricing|magkano|presyo|estimate|how much|cost|rates?)\b/i.test(text);
   const estimateReply =
     session.lastAnsweredIntent === 'pricing_question' &&
     profile?.vehicleType &&
     text.length <= 100 &&
     !/\b(?:book|cancel|schedule|track|reschedule|wash|ppf|tint|wrap|payment)\b/i.test(text);
   if (
-    compareBudget || estimateReply ||
+    estimateReply ||
     (pricing &&
       !/\b(ppf|tint|wrapping|repaint|list|menu|polish|wash)\b/i.test(text) &&
       /\b(spf|ceramic|coating|service estimate|packages?)\b/i.test(text))
@@ -291,12 +291,24 @@ export async function customerAnswer({ text, user, session, language, activity, 
           : 'What model or vehicle type should I use for the estimate?',
       );
     activity?.('Checking ceramic coating packages…');
-    const vehicle = [profile?.model && text.match(/\b(?:19|20)\d\d\b/)?.[0], name].filter(Boolean).join(' ');
-    return result('package_options', await packagePrices({
-      vehicleType: key, vehicle, language,
-      budget: compareBudget ? session.budgetPHP : undefined,
-      selected: !compareBudget && /\bspf\s*(?:80|89|99|101)\b/i.test(text) ? session.lastPackageInterest : undefined,
-    }));
+    const packages = await buildSpfPricingMatrix();
+    const prices = packages
+      .filter((p) => p.byVehicle[key]?.base > 0)
+      .map((p) => '• ' + p.name + ' · ' + formatCurrency(p.byVehicle[key].base));
+    if (!prices.length) return unavailable();
+    const vehicle = [profile?.model && text.match(/\b(?:19|20)\d\d\b/)?.[0], name || getVehicleLabel(key)]
+      .filter(Boolean)
+      .join(' ');
+    return result(
+      'package_options',
+      [
+        (local ? 'Para sa ' : 'Ceramic coating for ') + vehicle,
+        prices.join('\n'),
+        local
+          ? 'Depende sa kondisyon ng pintura kung kailangan ng paint correction. May coating na ba ngayon?'
+          : 'Paint condition affects whether correction is needed. Does your vehicle already have a coating?',
+      ].join('\n\n'),
+    );
   }
   return null;
 }

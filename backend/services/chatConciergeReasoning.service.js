@@ -1,4 +1,3 @@
-import { responseRules } from './chatShopAnswers.service.js';
 import { sanitizeChatReply } from '../utils/chatReplyFormat.utils.js';
 import {
   callGroqChatCompletions,
@@ -12,7 +11,6 @@ export const GROQ_REASONING_CONFIDENCE_FLOOR = Number(
 );
 
 export const mapOnboardingStateLabel = (session = {}) => {
-  if (session.onboarding?.intent === 'PAUSED') return 'NONE';
   const status = session?.onboarding?.status;
   const step = session?.onboarding?.step;
 
@@ -29,7 +27,6 @@ export const mapOnboardingStateLabel = (session = {}) => {
 };
 
 export const resolveConversationMode = (session = {}) => {
-  if (session.onboarding?.intent === 'PAUSED') return 'GENERAL_CONCIERGE';
   const status = session?.onboarding?.status;
   if (['collecting', 'submitting', 'sent', 'failed'].includes(status)) {
     return 'ACTIVE_ONBOARDING';
@@ -95,8 +92,7 @@ export const buildConversationalState = ({
   knowledge = {},
   context = null,
 } = {}) => {
-  const onboarding = isOnboardingContext(session) ? session.onboarding : null;
-  const draft = onboarding?.draft || {};
+  const draft = session?.onboarding?.draft || {};
 
   return {
     conversation_mode: resolveConversationMode(session),
@@ -108,24 +104,19 @@ export const buildConversationalState = ({
       phone: draft.phone || session.leadPhone || null,
     },
     onboarding: {
-      status: onboarding?.status || null,
-      step: onboarding?.step || null,
-      last_error: onboarding?.lastError || null,
-      last_successful_step: onboarding?.lastSuccessfulStep || null,
-      last_submitted_field: onboarding?.lastSubmittedField || null,
-      last_submitted_value: onboarding?.lastSubmittedValue || null,
-      secure_setup_email_sent: onboarding?.status === 'sent',
+      status: session?.onboarding?.status || null,
+      step: session?.onboarding?.step || null,
+      last_error: session?.onboarding?.lastError || null,
+      last_successful_step: session?.onboarding?.lastSuccessfulStep || null,
+      last_submitted_field: session?.onboarding?.lastSubmittedField || null,
+      last_submitted_value: session?.onboarding?.lastSubmittedValue || null,
+      secure_setup_email_sent: session?.onboarding?.status === 'sent',
     },
     session_memory: {
       last_intent: session?.lastIntent || null,
       last_topic: session?.lastTopic || null,
       last_vehicle_label: session?.lastVehicleLabel || null,
       last_service_interest: session?.lastServiceInterest || null,
-      last_vehicle_type: session.lastVehicleType || null,
-      last_package: session.lastPackageInterest || null,
-      budget_php: session.budgetPHP || null,
-      previous_question_about: session.lastQuestionTopic || null,
-      suspended_intent: session.suspendedIntent || null,
       preferred_language: language,
     },
     business_context: knowledge?.businessContext || {},
@@ -150,7 +141,7 @@ const buildReasoningSystemPrompt = () => [
   'Never invent prices. Never collect passwords in chat. Never claim a specialist unless the customer explicitly asked for a human.',
   'Support English, Tagalog, and Taglish naturally based on preferred_language.',
   'Stay inside AutoSPF+ automotive services, bookings, pricing, packages, tracker, and account setup.',
-  responseRules,
+  'Max 90 words unless listing verified prices from pricing_summary.',
 ].join('\n');
 
 const buildReasoningUserPrompt = (state) =>
@@ -185,11 +176,11 @@ export const buildPostSentOnboardingReply = (draft = {}) => {
  */
 const buildGreetingReasoningSystemPrompt = () => [
   'You are AutoSPF+ Concierge writing the customer-visible greeting reply.',
-  responseRules,
+  'Return plain text only. No markdown. Premium, calm, automotive concierge tone.',
   'Read greeting_intent, welcome_already_sent, recent_assistant_messages, and user_message from the JSON state.',
   'If welcome_already_sent or greeting_cooldown_active is true:',
   '- Do NOT repeat "Welcome to AutoSPF+" or resend the full services bullet list.',
-  '- Use a short, natural follow-up (max 30 words), e.g. "Hi again! How can I help?"',
+  '- Use a short, natural follow-up (max 30 words), e.g. "Hey 👋 What can I help you with today?" or "Hi there 👋 Need help with bookings, coatings, or pricing?"',
   '- Vary wording from recent_assistant_messages; never copy the previous assistant line verbatim.',
   'If welcome_already_sent is false, one concise welcome is fine; still avoid long repetitive templates.',
   'Support English, Tagalog, and Taglish based on session_memory.preferred_language.',
