@@ -8,14 +8,10 @@ import crypto from 'crypto';
 import { config } from '../config/environment.js';
 import { getPublicAppUrl } from '../config/publicApp.js';
 
-const FROM_NAME = process.env.EMAIL_FROM_NAME || 'AutoSPF+';
-const FROM_EMAIL = (
-  String(config.emailProvider || '').toLowerCase() === 'resend'
-    ? process.env.RESEND_FROM_EMAIL || process.env.EMAIL_FROM_ADDRESS
-    : process.env.EMAIL_FROM_ADDRESS || process.env.EMAIL_USER
-) || 'verify@autospf.shop';
+const FROM_NAME = config.emailFromName;
+const FROM_EMAIL = config.emailFromAddress;
 const FROM = `"${FROM_NAME}" <${FROM_EMAIL}>`;
-const DEFAULT_REPLY_TO = process.env.EMAIL_REPLY_TO || process.env.SUPPORT_EMAIL || 'support@autospf.shop';
+const DEFAULT_REPLY_TO = config.emailReplyTo;
 
 let resend = null;
 let smtpTransporter = null;
@@ -143,7 +139,7 @@ function getEmailLogoUrl() {
 }
 
 function getSupportEmail() {
-  return (process.env.SUPPORT_EMAIL || 'support@autospf.shop').trim();
+  return config.supportEmail;
 }
 
 /** Email-safe accent strip at top of card (no CSS gradients on outer clients). */
@@ -182,7 +178,7 @@ function buildIdempotencyKey(kind, id) {
 
 function smtpMessageId(idempotencyKey) {
   if (!idempotencyKey) return undefined;
-  const domain = String(FROM_EMAIL).split('@')[1] || 'autospf.shop';
+  const domain = String(FROM_EMAIL).split('@')[1] || 'autospf.site';
   const digest = crypto.createHash('sha256').update(idempotencyKey).digest('hex').slice(0, 32);
   return `<${digest}@${domain}>`;
 }

@@ -1,8 +1,20 @@
 import dns from 'node:dns/promises';
 
-const domain = (process.env.EMAIL_DOMAIN || process.argv[2] || 'autospf.shop').replace(/^@/, '').trim();
+const domain = (process.env.EMAIL_DOMAIN || process.argv[2] || 'autospf.site').replace(/^@/, '').trim();
 
-const checks = [
+// AutoSPF's Resend dashboard uses two CNAMEs for SPF and return path.
+// Preserve the original TXT/MX diagnostics for other, legacy domains.
+const usesResendCnames = domain.toLowerCase() === 'autospf.site';
+const sendingChecks = usesResendCnames ? [
+  { name: 'send', target: 'send.forge.rmta.net' },
+  { name: 'rsend', target: 'rsend-apne1.forge.rmta.net' },
+].map(({ name, target }) => ({
+  label: 'Resend CNAME',
+  host: `${name}.${domain}`,
+  type: 'CNAME',
+  validate: (records) => records.some((record) => record.toLowerCase().replace(/\.$/, '') === target),
+  expected: target,
+})) : [
   {
     label: 'SPF TXT',
     host: `send.${domain}`,
@@ -17,6 +29,10 @@ const checks = [
     validate: (records) => records.some((record) => /feedback-smtp\..+\.amazonses\.com/i.test(record.exchange)),
     expected: 'MX priority 10 to feedback-smtp.<region>.amazonses.com',
   },
+];
+
+const checks = [
+  ...sendingChecks,
   {
     label: 'DKIM TXT',
     host: `resend._domainkey.${domain}`,
@@ -26,10 +42,11 @@ const checks = [
   },
   {
     label: 'DMARC TXT',
+    allowMissing: usesResendCnames,
     host: `_dmarc.${domain}`,
     type: 'TXT',
     validate: (records) => records.some((record) => /^v=DMARC1/i.test(record) && /\bp=(none|quarantine|reject)\b/i.test(record)),
-    expected: 'v=DMARC1; p=none; rua=mailto:dmarc@autospf.shop; adkim=s; aspf=r; pct=100',
+    expected: 'Recommended: v=DMARC1 with p=none, quarantine, or reject',
   },
 ];
 
@@ -37,6 +54,7 @@ const flattenTxt = (records) => records.map((parts) => parts.join(''));
 
 async function resolveRecords(type, host) {
   if (type === 'TXT') return flattenTxt(await dns.resolveTxt(host));
+  if (type === 'CNAME') return dns.resolveCname(host);
   if (type === 'MX') return dns.resolveMx(host);
   throw new Error(`Unsupported DNS type: ${type}`);
 }
@@ -55,8 +73,9 @@ for (const check of checks) {
     console.log(`  Expected: ${check.expected}`);
     console.log(`  Found: ${JSON.stringify(records)}\n`);
   } catch (error) {
-    failures += 1;
-    console.log(`FAIL ${check.label} (${check.host})`);
+    const missingOptional = check.allowMissing && ['ENODATA', 'ENOTFOUND'].includes(error.code);
+    if (!missingOptional) failures += 1;
+    console.log(`${missingOptional ? 'WARN' : 'FAIL'} ${check.label} (${check.host})`);
     console.log(`  Expected: ${check.expected}`);
     console.log(`  Found: ${error.code || error.message}\n`);
   }
@@ -67,4 +86,4 @@ if (failures > 0) {
   process.exit(1);
 }
 
-console.log('All email DNS checks passed.');
+console.log('Required email DNS checks passed.');

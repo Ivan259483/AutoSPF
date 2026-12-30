@@ -1,4 +1,5 @@
 import dotenv from 'dotenv';
+import { resolveEmailAddresses } from './emailAddresses.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -59,6 +60,8 @@ if (missingSecrets.length > 0) {
   );
   process.exit(1);
 }
+
+const emailProvider = determineEmailProvider();
 
 export const config = {
   port: process.env.PORT || 3000,
@@ -146,9 +149,9 @@ export const config = {
   })(),
 
   // Email Configuration
-  emailProvider: determineEmailProvider(),
+  emailProvider,
   emailFromName: process.env.EMAIL_FROM_NAME || 'AutoSPF+',
-  emailFromAddress: process.env.EMAIL_FROM_ADDRESS || 'verify@autospf.shop',
+  ...resolveEmailAddresses(emailProvider),
   emailUser: process.env.EMAIL_USER || '',
   emailPassword: process.env.EMAIL_PASSWORD || '',
   emailSendTimeoutMs: Math.max(3000, parseInt(process.env.EMAIL_SEND_TIMEOUT_MS || '8000', 10)),
